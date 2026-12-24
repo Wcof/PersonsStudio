@@ -518,6 +518,55 @@ fn claim_view(request: &Value, state: &Value) -> Value {
     request.clone()
 }
 
+const HANDOFF_MAX_BYTES: u64 = 1024 * 1024;
+const HANDOFF_CONTENT_BYTES: usize = 16 * 1024;
+
+/// 只认 `.pm-studio/handoffs/<name>.md` 这一个层级；任何符号链接、越界路径或超限文件都不内联。
+fn inline_handoff_content(root: &Path, request: &Value) -> Option<(String, bool)> {
+    let relative = request["target"]["file"].as_str()?;
+    if relative.is_empty()
+        || relative.contains('\\')
+        || relative.contains('\0')
+        || relative.starts_with('/')
+    {
+        return None;
+    }
+    let parts = relative.split('/').collect::<Vec<_>>();
+    if parts.len() != 3 || parts[0] != ".pm-studio" || parts[1] != "handoffs" {
+        return None;
+    }
+    let name = parts[2];
+    if name.len() <= 3 || name == "." || name == ".." || !name.to_ascii_lowercase().ends_with(".md")
+    {
+        return None;
+    }
+    let base = request["project_root"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| normalize_root(root));
+    let base = base.canonicalize().ok()?;
+    let target = crate::workspace::checked_path(&base, relative).ok()?;
+    let metadata = fs::symlink_metadata(&target).ok()?;
+    if metadata.file_type().is_symlink()
+        || !metadata.file_type().is_file()
+        || metadata.len() > HANDOFF_MAX_BYTES
+    {
+        return None;
+    }
+    let canonical = target.canonicalize().ok()?;
+    if !canonical.starts_with(&base) {
+        return None;
+    }
+    let bytes = fs::read(&target).ok()?;
+    if bytes.len() > HANDOFF_MAX_BYTES as usize {
+        return None;
+    }
+    let content = String::from_utf8(bytes).ok()?;
+    let truncated = content.len() > HANDOFF_CONTENT_BYTES;
+    let content = truncate_utf8(content, HANDOFF_CONTENT_BYTES);
+    Some((content, truncated))
+}
+
 fn filter_requests(state: &Value, kind: Option<&str>, status: Option<&str>) -> Vec<Value> {
     state["requests"]
         .as_array()
@@ -569,24 +618,40 @@ fn canvas_requests(root: &Path) -> Vec<Value> {
 
 fn canvas_bridge(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value> {
     let target = input.target.clone().unwrap_or(Value::Null);
-    let directory = target
+    let mut directory = target
         .get("directory")
         .and_then(Value::as_str)
-        .ok_or_else(|| {
-            StudioError::new(
-                "INVALID_INPUT",
-                "canvas 派单需要 target.directory",
-                "传入目标原型目录的相对路径",
-            )
-        })?;
+        .map(str::to_owned);
     let action = match input.action.as_deref().unwrap_or("list") {
         "force_release" => "release",
         other => other,
     };
-    design::design_requests(
+    if directory.is_none() && action == "claim" {
+        let file = target
+            .get("file")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                input
+                    .id
+                    .as_deref()
+                    .and_then(|id| find_canvas_request_file(root, id))
+            });
+        directory = file
+            .as_deref()
+            .and_then(|file| locate_canvas_directory(root, file));
+    }
+    let directory = directory.ok_or_else(|| {
+        StudioError::new(
+            "INVALID_INPUT",
+            "canvas 派单需要 target.directory",
+            "传入目标原型目录的相对路径",
+        )
+    })?;
+    let mut result = design::design_requests(
         root,
         DesignRequestsInput {
-            directory: directory.to_owned(),
+            directory: directory.clone(),
             action: Some(action.to_owned()),
             id: input.id.clone(),
             status: input.status.clone(),
@@ -619,7 +684,109 @@ fn canvas_bridge(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Va
                         .collect()
                 }),
         },
-    )
+    )?;
+    if action == "claim" {
+        enrich_canvas_claim_context(root, &directory, &mut result)?;
+    }
+    Ok(result)
+}
+
+fn find_canvas_request_file(root: &Path, id: &str) -> Option<String> {
+    let base = root.join(".pm-studio/canvas");
+    let entries = fs::read_dir(base).ok()?;
+    for entry in entries.flatten() {
+        let Ok(bytes) = fs::read(entry.path().join("requests.json")) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if let Some(item) = value["requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"].as_str() == Some(id))
+            && let Some(file) = item["file"].as_str()
+        {
+            return Some(file.to_owned());
+        }
+    }
+    None
+}
+
+fn locate_canvas_directory(root: &Path, file: &str) -> Option<String> {
+    if file.is_empty() || file.contains('\\') || file.contains('\0') {
+        return None;
+    }
+    let canonical = root.canonicalize().ok()?;
+    let workspace = crate::workspace::Workspace::open_readonly(root).ok()?;
+    let artifacts = workspace.data_path("artifacts");
+    if let Ok(path) = crate::workspace::checked_path(&canonical, &format!("{artifacts}/{file}"))
+        && path.is_file()
+        && let Some(parent) = Path::new(&format!("{artifacts}/{file}")).parent()
+    {
+        return Some(parent.to_string_lossy().to_string());
+    }
+    let files = workspace.files(&artifacts).ok()?;
+    for path in files {
+        if path.rsplit('/').next() == Some(file) {
+            return path
+                .rsplit_once('/')
+                .map(|(directory, _)| directory.to_owned());
+        }
+    }
+    None
+}
+
+fn enrich_canvas_claim_context(
+    root: &Path,
+    directory: &str,
+    result: &mut Value,
+) -> StudioResult<()> {
+    let file = result["request"]["file"].as_str().unwrap_or("").to_owned();
+    let relative = format!("{}/{}", directory.trim_end_matches('/'), file);
+    let path = crate::workspace::checked_path(root, &relative)?;
+    let metadata = fs::symlink_metadata(&path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 16 * 1024 * 1024
+    {
+        return Err(StudioError::new(
+            "PATH_REJECTED",
+            file,
+            "canvas 目标必须是项目内的普通 HTML 文件",
+        ));
+    }
+    let bytes = fs::read(&path)?;
+    let current_file_hash = digest(&bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    let record_hash = result["request"]["file_hash"].as_str().unwrap_or("");
+    let mut stale = record_hash != current_file_hash;
+    if result["resolved_targets"]
+        .as_array()
+        .is_some_and(|targets| targets.iter().any(|target| target["ok"] != true))
+    {
+        stale = true;
+    }
+    if let Some(snippet) = result["request"]["snippet"].as_str()
+        && !snippet.is_empty()
+        && !text.contains(snippet)
+    {
+        stale = true;
+    }
+    result["current_file_hash"] = json!(current_file_hash);
+    result["stale"] = json!(stale);
+    let context = json!({
+        "file": file,
+        "current_file_hash": current_file_hash,
+        "targets": result["request"]["targets"],
+        "resolved_targets": result["resolved_targets"],
+        "subtree": result.get("subtree").cloned().unwrap_or(json!([])),
+    });
+    let mut context_text = serde_json::to_string(&context)?;
+    if context_text.len() > 4096 {
+        context_text = truncate_utf8(context_text, 4096);
+    }
+    result["target_context"] = json!(context_text);
+    Ok(())
 }
 
 /// 统一工作台派单总线的唯一入口。
@@ -820,6 +987,10 @@ pub fn handle(root: &Path, input: &WorkbenchRequestsInput) -> StudioResult<Value
                             }
                         }
                     }
+                }
+                if let Some((content, truncated)) = inline_handoff_content(root, &request) {
+                    out["handoff_content"] = json!(content);
+                    out["handoff_truncated"] = json!(truncated);
                 }
                 Ok(out)
             }

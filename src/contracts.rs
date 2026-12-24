@@ -78,6 +78,108 @@ pub fn validate_id(id: &str) -> StudioResult<()> {
 pub struct FileChange {
     pub path: String,
     pub content: String,
+    /// 可选二进制编码：省略表示 UTF-8 文本；`base64` / `hex` 用于参考图等二进制文件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// 事务删除标记；为 true 时 content 必须为空，提交时删除目标文件。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+impl FileChange {
+    pub fn bytes(&self) -> StudioResult<Vec<u8>> {
+        match self.encoding.as_deref() {
+            None => Ok(self.content.as_bytes().to_vec()),
+            Some("hex") => {
+                let content = self.content.trim();
+                if !content.len().is_multiple_of(2) {
+                    return Err(StudioError::new(
+                        "INVALID_ENCODING",
+                        &self.path,
+                        "十六进制文件内容长度必须为偶数",
+                    ));
+                }
+                let mut bytes = Vec::with_capacity(content.len() / 2);
+                for index in (0..content.len()).step_by(2) {
+                    let byte =
+                        u8::from_str_radix(&content[index..index + 2], 16).map_err(|_| {
+                            StudioError::new(
+                                "INVALID_ENCODING",
+                                &self.path,
+                                "文件内容不是合法的十六进制",
+                            )
+                        })?;
+                    bytes.push(byte);
+                }
+                Ok(bytes)
+            }
+            Some("base64") => decode_base64(&self.content).ok_or_else(|| {
+                StudioError::new("INVALID_ENCODING", &self.path, "文件内容不是合法的 base64")
+            }),
+            Some(other) => Err(StudioError::new(
+                "INVALID_ENCODING",
+                other,
+                "FileChange.encoding 仅支持 base64 或 hex；省略表示文本",
+            )),
+        }
+    }
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() || !cleaned.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(cleaned.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u8;
+    for byte in cleaned {
+        if byte == b'=' {
+            break;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+            buffer &= (1u32 << bits).saturating_sub(1);
+        }
+    }
+    Some(bytes)
+}
+
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        output.push(TABLE[(first >> 2) as usize] as char);
+        output.push(TABLE[(((first & 3) << 4) | (second >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            output.push(TABLE[(((second & 15) << 2) | (third >> 6)) as usize] as char);
+        } else {
+            output.push('=');
+        }
+        if chunk.len() > 2 {
+            output.push(TABLE[(third & 63) as usize] as char);
+        } else {
+            output.push('=');
+        }
+    }
+    output
 }
 
 /// 一组变更绑定读取修订和操作 ID，用于冲突检测与幂等提交。

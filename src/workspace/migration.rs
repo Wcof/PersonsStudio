@@ -63,6 +63,9 @@ pub fn prepare(workspace: &Workspace, input: ImportInput) -> StudioResult<serde_
                 access_status: AccessStatus::Obtained,
             }),
             body: content.clone(),
+            domain: None,
+            assets: Vec::new(),
+            template: None,
         });
         let sections = if path.ends_with(".md") {
             markdown_sections(&content)
@@ -108,6 +111,9 @@ pub fn prepare(workspace: &Workspace, input: ImportInput) -> StudioResult<serde_
                 revisit_when: None,
                 source: None,
                 body,
+                domain: None,
+                assets: Vec::new(),
+                template: None,
             });
         }
         imported.push(serde_json::json!({"path":path,"digest":content_digest,"source_id":source_id,"fields":mapping}));
@@ -121,6 +127,8 @@ pub fn prepare(workspace: &Workspace, input: ImportInput) -> StudioResult<serde_
     changes.push(FileChange {
         path: workspace.data_path(&format!("imports/{report_id}.json")),
         content: serde_json::to_string_pretty(&report)?,
+        encoding: None,
+        deleted: false,
     });
     let preview = workspace.prepare(&ChangeSet {
         operation_id: input.operation_id,
@@ -258,10 +266,14 @@ pub fn promote(
         FileChange {
             path: ".pm-studio/project.json".into(),
             content: serde_json::to_string_pretty(&config)?,
+            encoding: None,
+            deleted: false,
         },
         FileChange {
             path: workspace.data_path("scope-transition.json"),
             content: serde_json::to_string_pretty(&input)?,
+            encoding: None,
+            deleted: false,
         },
     ];
     Ok(serde_json::to_value(workspace.commit(ChangeSet {

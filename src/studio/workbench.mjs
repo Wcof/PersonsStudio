@@ -1,6 +1,7 @@
 import { el, box, btn, small, chip, date, icon, label } from './elements.mjs';
 import { brand, globalTabs } from './topnav.mjs';
 import { createPluginFrame, enabledPluginViews, pluginPermissionLabel } from './plugin_host.mjs';
+import { showHandoffBar } from './handoff_bar.mjs';
 
 const pluginName = (home, id) =>
   home?.plugins?.find((plugin) => plugin.id === id)?.name || id;
@@ -369,7 +370,7 @@ function dispatchBar(home, handlers) {
     if (!prompt) return;
     const target = project.value;
     input.value = '';
-    await handlers.onAction(
+    const result = await handlers.onAction(
       'workbench_requests',
       {
         action: 'create',
@@ -379,6 +380,7 @@ function dispatchBar(home, handlers) {
       },
       '已向 Agent 派单',
     );
+    showHandoffBar(result, { targetSummary: prompt });
   };
   return el(
     'section',
@@ -394,6 +396,51 @@ let activeHomeFrames = [];
 export function disposeWorkbenchFrames() {
   for (const frame of activeHomeFrames) frame.destroy?.();
   activeHomeFrames = [];
+}
+
+function workbenchStats(home, projects, metrics) {
+  const activeProjects =
+    metrics.find((metric) => metric.key === 'pm-tasks:projects_active')?.value ??
+    projects.length;
+  const stats = [
+    ['未读通知', home.counts?.notifications_unread ?? 0, '条', (home.counts?.notifications_unread ?? 0) > 0],
+    ['Agent 任务待处理', home.counts?.tasks_action ?? 0, '项', (home.counts?.tasks_action ?? 0) > 0],
+    ['未完成待办', home.counts?.todos_open ?? 0, '项', (home.counts?.todos_open ?? 0) > 0],
+    ['活跃项目', activeProjects, '个', false],
+  ];
+  return el(
+    'section',
+    'wb-stats-section',
+    el('h2', 'wb-stats-title', '统计指标'),
+    el(
+      'div',
+      'wb-stats',
+      stats.map(([title, value, unit, warning]) =>
+        el(
+          'div',
+          'wb-stat' + (warning ? ' warning' : ''),
+          small(title),
+          el('strong', '', String(value), el('span', 'wb-unit', unit)),
+        ),
+      ),
+    ),
+  );
+}
+
+function workbenchGreeting(now) {
+  const hour = now.getHours();
+  const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
+  const dateText = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    weekday: 'long',
+  }).format(now);
+  return box(
+    'wb-intro',
+    box('wb-greeting', el('h1', '', '工作台'), small(greeting + ' · ' + dateText)),
+  );
 }
 
 export function workbenchView(home, handlers) {
@@ -429,48 +476,10 @@ export function workbenchView(home, handlers) {
       ),
     );
   }
-  const now = new Date();
-  const hour = now.getHours();
-  const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
-  const dateText = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'long',
-  }).format(now);
+  const intro = workbenchGreeting(new Date());
   const projects = home.projects || [];
   const metrics = home.metrics || [];
-  const activeProjects =
-    metrics.find((metric) => metric.key === 'pm-tasks:projects_active')?.value ??
-    projects.length;
-  const stats = [
-    ['未读通知', home.counts?.notifications_unread ?? 0, '条', (home.counts?.notifications_unread ?? 0) > 0],
-    ['Agent 任务待处理', home.counts?.tasks_action ?? 0, '项', (home.counts?.tasks_action ?? 0) > 0],
-    ['未完成待办', home.counts?.todos_open ?? 0, '项', (home.counts?.todos_open ?? 0) > 0],
-    ['活跃项目', activeProjects, '个', false],
-  ];
-  const intro = box(
-    'wb-intro',
-    box('wb-greeting', el('h1', '', '工作台'), small(greeting + ' · ' + dateText)),
-  );
-  const statsView = el(
-    'section',
-    'wb-stats-section',
-    el('h2', 'wb-stats-title', '统计指标'),
-    el(
-      'div',
-      'wb-stats',
-      stats.map(([title, value, unit, warning]) =>
-        el(
-          'div',
-          'wb-stat' + (warning ? ' warning' : ''),
-          small(title),
-          el('strong', '', String(value), el('span', 'wb-unit', unit)),
-        ),
-      ),
-    ),
-  );
+  const statsView = workbenchStats(home, projects, metrics);
   const warning = home.warnings?.length
     ? box('notice', home.warnings.map((item) => box('', item)))
     : null;

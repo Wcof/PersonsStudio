@@ -58,7 +58,7 @@ export function read(file, max = limit) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
 }
 
-// 零内部依赖的 HTML <style> 扫描与 6 类 Design Token 提取（与 source.mjs 保持完全一致，由单测锁死）。
+// 只读目录与编辑器共用同一套样式扫描和 Token 偏移计算。
 const rawHtmlBlocks = new Set(['script', 'style', 'textarea', 'title', 'noscript', 'template', 'iframe', 'xmp']);
 function scanStyleSheetsInHtml(html, onStyle) {
   const token = /<!--[\s\S]*?(?:-->|$)|<([a-z][\w:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
@@ -78,7 +78,7 @@ function scanStyleSheetsInHtml(html, onStyle) {
   }
 }
 
-function classifyDesignToken(name, raw) {
+export function classifyDesignToken(name, raw) {
   if (!/^--[a-zA-Z0-9-]+$/.test(name) || name === '--pm-locked') return null;
   if (!raw || raw.length > 240 || /[{}<>\\]|@import|url\s*\(/i.test(raw)) return null;
   if (/^#[a-f0-9]{3}(?:[a-f0-9]{3})?$/i.test(raw)) {
@@ -118,6 +118,47 @@ function classifyDesignToken(name, raw) {
   return null;
 }
 
+function declarationEnd(noComments, cursor, bodyEnd) {
+  let end = cursor;
+  let quote = null;
+  let paren = 0;
+  while (end < bodyEnd) {
+    const ch = noComments[end];
+    if (quote) {
+      if (ch === '\\') end++;
+      else if (ch === quote) quote = null;
+      end++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    if (ch === '(') paren++;
+    if (ch === ')') paren = Math.max(0, paren - 1);
+    if (ch === ';' && paren === 0) break;
+    end++;
+  }
+  return end;
+}
+
+function readToken(css, segment, cursor) {
+  const colon = segment.indexOf(':');
+  if (colon <= 0) return null;
+  const rawName = segment.slice(0, colon).trim();
+  const afterColon = segment.slice(colon + 1);
+  const leadingWs = afterColon.length - afterColon.trimStart().length;
+  const rawVal = afterColon.trim();
+  const classified = classifyDesignToken(rawName, rawVal);
+  if (!classified) return null;
+  const valOffset = cursor + colon + 1 + leadingWs;
+  return {
+    name: rawName,
+    category: classified.category,
+    value: classified.value,
+    raw: css.slice(valOffset, valOffset + rawVal.length),
+    length: rawVal.length,
+    offset: valOffset,
+  };
+}
+
 export function extractTokens(css, html = false) {
   const out = [];
   if (html) {
@@ -135,47 +176,9 @@ export function extractTokens(css, html = false) {
     const bodyEnd = group.index + group[0].lastIndexOf('}');
     let cursor = bodyStart;
     while (cursor < bodyEnd) {
-      let end = cursor;
-      let quote = null;
-      let paren = 0;
-      while (end < bodyEnd) {
-        const ch = noComments[end];
-        if (quote) {
-          if (ch === '\\') end++;
-          else if (ch === quote) quote = null;
-        } else if (ch === '"' || ch === "'") {
-          quote = ch;
-        } else if (ch === '(') {
-          paren++;
-        } else if (ch === ')') {
-          paren = Math.max(0, paren - 1);
-        } else if (ch === ';' && paren === 0) {
-          break;
-        }
-        end++;
-      }
-      const segment = noComments.slice(cursor, end);
-      const colon = segment.indexOf(':');
-      if (colon > 0) {
-        const rawName = segment.slice(0, colon).trim();
-        const afterColon = segment.slice(colon + 1);
-        const leadingWs = afterColon.length - afterColon.trimStart().length;
-        const rawVal = afterColon.trim();
-        if (rawVal) {
-          const classified = classifyDesignToken(rawName, rawVal);
-          if (classified) {
-            const valOffset = cursor + colon + 1 + leadingWs;
-            out.push({
-              name: rawName,
-              category: classified.category,
-              value: classified.value,
-              raw: css.slice(valOffset, valOffset + rawVal.length),
-              length: rawVal.length,
-              offset: valOffset,
-            });
-          }
-        }
-      }
+      const end = declarationEnd(noComments, cursor, bodyEnd);
+      const token = readToken(css, noComments.slice(cursor, end), cursor);
+      if (token) out.push(token);
       cursor = end + 1;
     }
   }
@@ -277,6 +280,69 @@ export function actorColor(id) {
 }
 
 // 活动标记是可丢弃的短期投影；损坏标记不影响原稿和设计工作区。
+function validateGeneration(value) {
+  ensure(
+    obj(value) &&
+      value.schema_version === 1 &&
+      ['begin', 'update', 'end', 'cancel'].includes(value.phase) &&
+      Number.isSafeInteger(value.at) &&
+      typeof value.label === 'string' &&
+      [...value.label].length <= 120 &&
+      Array.isArray(value.files) &&
+      value.files.length <= 64 &&
+      value.files.every((item) => typeof item === 'string' && item.length <= 2048) &&
+      Array.isArray(value.targets) &&
+      value.targets.length <= 64 &&
+      value.targets.every((item) => obj(item) && value.files.includes(item.file)),
+  );
+}
+
+function generationActor(value, id) {
+  const rawActor = obj(value.actor) ? value.actor : {};
+  const actorId =
+    typeof rawActor.id === 'string' && rawActor.id.trim() ? rawActor.id.trim().slice(0, 64) : id.slice(0, 8);
+  const actorName =
+    typeof rawActor.name === 'string' && rawActor.name.trim()
+      ? rawActor.name.trim().slice(0, 40)
+      : typeof value.run_id === 'string' && value.run_id.trim()
+        ? value.run_id.trim().slice(0, 40)
+        : 'Agent';
+  const color = validColor(rawActor.color) ? rawActor.color : actorColor(actorId);
+  return { id: actorId, name: actorName, color };
+}
+
+function generationGeometry(value) {
+  let board = null;
+  if (obj(value.board)) {
+    const bTitle =
+      typeof value.board.title === 'string' && value.board.title.trim()
+        ? value.board.title.trim().slice(0, 120)
+        : null;
+    const bSize = validSize(value.board.size) ? value.board.size : null;
+    if (bTitle || bSize) board = { ...(bTitle ? { title: bTitle } : {}), ...(bSize ? { size: bSize } : {}) };
+  }
+  let bounds = null;
+  if (
+    obj(value.bounds) &&
+    ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(value.bounds[k])) &&
+    value.bounds.width >= 1 &&
+    value.bounds.height >= 1 &&
+    value.bounds.width <= 16000 &&
+    value.bounds.height <= 16000
+  ) {
+    bounds = {
+      x: Math.round(value.bounds.x),
+      y: Math.round(value.bounds.y),
+      width: Math.round(value.bounds.width),
+      height: Math.round(value.bounds.height),
+    };
+  }
+  return {
+    ...(board ? { board } : {}),
+    ...(bounds ? { bounds } : {}),
+  };
+}
+
 export function readGeneration(base, relative) {
   const { base: home, location } = catalog(base, relative);
   const folder = path.join(home, location, 'generation');
@@ -290,20 +356,7 @@ export function readGeneration(base, relative) {
   for (const name of fs.readdirSync(folder).filter((item) => /^[a-f0-9]{64}\.json$/.test(item)).sort()) {
     try {
       const value = JSON.parse(read(path.join(folder, name), 256 * 1024));
-      ensure(
-        obj(value) &&
-          value.schema_version === 1 &&
-          ['begin', 'update', 'end', 'cancel'].includes(value.phase) &&
-          Number.isSafeInteger(value.at) &&
-          typeof value.label === 'string' &&
-          [...value.label].length <= 120 &&
-          Array.isArray(value.files) &&
-          value.files.length <= 64 &&
-          value.files.every((item) => typeof item === 'string' && item.length <= 2048) &&
-          Array.isArray(value.targets) &&
-          value.targets.length <= 64 &&
-          value.targets.every((item) => obj(item) && value.files.includes(item.file)),
-      );
+      validateGeneration(value);
       const id = name.slice(0, -5);
       const ttl =
         Number.isSafeInteger(value.ttl_ms) && value.ttl_ms >= 1000 && value.ttl_ms <= 60_000
@@ -313,49 +366,13 @@ export function readGeneration(base, relative) {
             : 60_000;
       const age = Date.now() - value.at;
       if (age < -5000 || age > ttl) continue;
-      const rawActor = obj(value.actor) ? value.actor : {};
-      const actorId =
-        typeof rawActor.id === 'string' && rawActor.id.trim() ? rawActor.id.trim().slice(0, 64) : id.slice(0, 8);
-      const actorName =
-        typeof rawActor.name === 'string' && rawActor.name.trim()
-          ? rawActor.name.trim().slice(0, 40)
-          : typeof value.run_id === 'string' && value.run_id.trim()
-            ? value.run_id.trim().slice(0, 40)
-            : 'Agent';
-      const color = validColor(rawActor.color) ? rawActor.color : actorColor(actorId);
       const action = validAction.has(value.action) ? value.action : 'update';
-      let board = null;
-      if (obj(value.board)) {
-        const bTitle =
-          typeof value.board.title === 'string' && value.board.title.trim()
-            ? value.board.title.trim().slice(0, 120)
-            : null;
-        const bSize = validSize(value.board.size) ? value.board.size : null;
-        if (bTitle || bSize) board = { ...(bTitle ? { title: bTitle } : {}), ...(bSize ? { size: bSize } : {}) };
-      }
-      let bounds = null;
-      if (
-        obj(value.bounds) &&
-        ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(value.bounds[k])) &&
-        value.bounds.width >= 1 &&
-        value.bounds.height >= 1 &&
-        value.bounds.width <= 16000 &&
-        value.bounds.height <= 16000
-      ) {
-        bounds = {
-          x: Math.round(value.bounds.x),
-          y: Math.round(value.bounds.y),
-          width: Math.round(value.bounds.width),
-          height: Math.round(value.bounds.height),
-        };
-      }
       output.push({
         ...value,
         id,
-        actor: { id: actorId, name: actorName, color },
+        actor: generationActor(value, id),
         action,
-        ...(board ? { board } : {}),
-        ...(bounds ? { bounds } : {}),
+        ...generationGeometry(value),
         committed: value.committed === true,
         ttl_ms: ttl,
       });
@@ -400,9 +417,7 @@ function inventory(root) {
   return { hashes, content };
 }
 
-export function discover(root, tokenExtractor = extractTokens) {
-  const { hashes, content } = inventory(root);
-  const names = Object.keys(hashes);
+function readCanvasConfig(content) {
   const config = content.has('canvas.json') ? JSON.parse(content.get('canvas.json')) : { version: 1 };
   ensure(
     config?.version === 1 &&
@@ -412,6 +427,13 @@ export function discover(root, tokenExtractor = extractTokens) {
       Array.isArray(config.links ?? []),
     'canvas.json 版本或清单不正确',
   );
+  return config;
+}
+
+export function discover(root, tokenExtractor = extractTokens) {
+  const { hashes, content } = inventory(root);
+  const names = Object.keys(hashes);
+  const config = readCanvasConfig(content);
   const files = names.filter((n) => !n.includes('/') && /\.html?$/i.test(n));
   const pages = [...(config.pages ?? [])];
   for (const file of files) if (!pages.some((p) => p.file === file)) pages.push({ file });

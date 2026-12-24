@@ -20,9 +20,11 @@ async fn main() {
 
 async fn run() -> StudioResult<()> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let pretty = args.iter().any(|arg| arg == "--pretty");
+    args.retain(|arg| arg != "--pretty");
     if args.is_empty() || args == ["--help"] {
         println!(
-            "PM Studio\n\npm-studio [--root PATH] studio [PROJECT ...] [--no-open]\npm-studio [--root PATH] tools\npm-studio [--root PATH] call TOOL --input JSON|@FILE|-\npm-studio [--root PATH] workbench-data --input JSON|@FILE|-\npm-studio [--root PATH] workbench-action TOOL --input JSON|@FILE|-\npm-studio [--root PATH] canvas DIR [--no-open | --feedback]\npm-studio [--root PATH] serve\npm-studio [--root PATH] diagnostics [--task ID [--run ID]]\npm-studio [--root PATH] observe-hook --input -\npm-studio --version\n\n未指定 --root 时使用当前目录。JSON 输出供脚本与 Agent 调用。输入 - 从 stdin 读取。工具 schema 可通过 tools 查看。"
+            "PM Studio\n\npm-studio [--root PATH] [--pretty] studio [PROJECT ...] [--no-open]\npm-studio [--root PATH] [--pretty] tools [--profile core|full]\npm-studio [--root PATH] [--pretty] call TOOL --input JSON|@FILE|-\npm-studio [--root PATH] [--pretty] workbench-data --input JSON|@FILE|-\npm-studio [--root PATH] [--pretty] workbench-action TOOL --input JSON|@FILE|-\npm-studio [--root PATH] canvas DIR [--no-open | --feedback]\npm-studio [--root PATH] serve\npm-studio [--root PATH] [--pretty] diagnostics [--task ID [--run ID]]\npm-studio [--root PATH] observe-hook --input -\npm-studio [--root PATH] studio-set-gate-mode --input JSON|@FILE|-\npm-studio --version\n\n未指定 --root 时使用当前目录。默认输出紧凑 JSON（加 --pretty 格式化输出）。输入 - 从 stdin 读取。工具 schema 可通过 tools 查看。"
         );
         return Ok(());
     }
@@ -58,7 +60,7 @@ async fn run() -> StudioResult<()> {
             let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&api::execute(&root, "workbench_home", arguments)?)?
+                format_json(&api::execute(&root, "workbench_home", arguments)?, pretty)?
             );
         }
         [command, tool, flag, input] if command == "workbench-action" && flag == "--input" => {
@@ -68,16 +70,19 @@ async fn run() -> StudioResult<()> {
             let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&observability::execute(
-                    &root,
-                    tool,
-                    arguments,
-                    Invocation {
-                        transport: "cli",
-                        client: None,
-                        request_id: None,
-                    }
-                )?)?
+                format_json(
+                    &observability::execute(
+                        &root,
+                        tool,
+                        arguments,
+                        Invocation {
+                            transport: "cli",
+                            client: None,
+                            request_id: None,
+                        }
+                    )?,
+                    pretty
+                )?
             );
         }
         [command, flag, input] if command == "studio-doc-read" && flag == "--input" => {
@@ -85,7 +90,27 @@ async fn run() -> StudioResult<()> {
             let input: pm_studio::doc::DocReadInput = serde_json::from_value(arguments)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&pm_studio::doc::doc_read(&root, &input)?)?
+                format_json(&pm_studio::doc::doc_read(&root, &input)?, pretty)?
+            );
+        }
+        [command, flag, input] if command == "studio-doc-scaffold" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let template = arguments["template"].as_str().ok_or_else(usage)?;
+            println!(
+                "{}",
+                format_json(
+                    &pm_studio::doc::doc_create_scaffold(&root, template)?,
+                    pretty
+                )?
+            );
+        }
+        [command, flag, input] if command == "studio-set-gate-mode" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let input: pm_studio::workspace::GateModeInput = serde_json::from_value(arguments)?;
+            let mut workspace = pm_studio::workspace::Workspace::open(&root)?;
+            println!(
+                "{}",
+                format_json(&workspace.set_gate_mode(input.gate_mode)?, pretty)?
             );
         }
         [command, flag, input] if command == "doc-edit-ui" && flag == "--input" => {
@@ -93,7 +118,34 @@ async fn run() -> StudioResult<()> {
             let input: pm_studio::doc::DocEditInput = serde_json::from_value(arguments)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&pm_studio::doc::doc_edit_ui(&root, &input)?)?
+                format_json(&pm_studio::doc::doc_edit_ui(&root, &input)?, pretty)?
+            );
+        }
+        [command, flag, input] if command == "studio-doc-diff" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let path = arguments["path"].as_str().ok_or_else(usage)?;
+            println!(
+                "{}",
+                format_json(&pm_studio::doc::studio_doc_diff(&root, path)?, pretty)?
+            );
+        }
+        [command, flag, input] if command == "studio-doc-bundle" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let path = arguments["path"].as_str().ok_or_else(usage)?;
+            println!(
+                "{}",
+                format_json(&pm_studio::doc::studio_doc_bundle(&root, path)?, pretty)?
+            );
+        }
+        [command, flag, input] if command == "studio-doc-baseline-reset" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let path = arguments["path"].as_str().ok_or_else(usage)?;
+            println!(
+                "{}",
+                format_json(
+                    &pm_studio::doc::studio_doc_baseline_reset(&root, path)?,
+                    pretty
+                )?
             );
         }
         [command, flag, input] if command == "studio-record-decide" && flag == "--input" => {
@@ -103,9 +155,39 @@ async fn run() -> StudioResult<()> {
             let rationale = arguments["rationale"].as_str();
             println!(
                 "{}",
-                serde_json::to_string_pretty(&pm_studio::memory::record_decide(
-                    &root, id, decision, rationale
-                )?)?
+                format_json(
+                    &pm_studio::memory::record_decide(&root, id, decision, rationale)?,
+                    pretty
+                )?
+            );
+        }
+        [command, flag, input] if command == "studio-source-asset-upload" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            println!(
+                "{}",
+                format_json(
+                    &pm_studio::memory::studio_source_asset_upload(&root, &arguments)?,
+                    pretty
+                )?
+            );
+        }
+        [command, flag, input] if command == "studio-source-asset-remove" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            println!(
+                "{}",
+                format_json(
+                    &pm_studio::memory::studio_source_asset_remove(&root, &arguments)?,
+                    pretty
+                )?
+            );
+        }
+        [command, flag, input] if command == "studio-artifact-signoff" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let input: pm_studio::delivery::signoff::SignoffInput =
+                serde_json::from_value(arguments)?;
+            println!(
+                "{}",
+                format_json(&pm_studio::delivery::signoff::apply(&root, &input)?, pretty)?
             );
         }
         [command, flag, input] if command == "studio-retro-record" && flag == "--input" => {
@@ -114,9 +196,10 @@ async fn run() -> StudioResult<()> {
             let body = arguments["body"].as_str().ok_or_else(usage)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&pm_studio::memory::retro_record(
-                    &root, title, body
-                )?)?
+                format_json(
+                    &pm_studio::memory::retro_record(&root, title, body)?,
+                    pretty
+                )?
             );
         }
         [command, directory, flags @ ..] if command == "canvas" => {
@@ -132,13 +215,16 @@ async fn run() -> StudioResult<()> {
         [command, task_flag, task] if command == "diagnostics" && task_flag == "--task" => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&observability::diagnostics_for(
-                    &root,
-                    DiagnosticsInput {
-                        task_id: Some(task.clone()),
-                        run_id: None
-                    }
-                )?)?
+                format_json(
+                    &observability::diagnostics_for(
+                        &root,
+                        DiagnosticsInput {
+                            task_id: Some(task.clone()),
+                            run_id: None
+                        }
+                    )?,
+                    pretty
+                )?
             );
         }
         [command, task_flag, task, run_flag, run]
@@ -146,19 +232,22 @@ async fn run() -> StudioResult<()> {
         {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&observability::diagnostics_for(
-                    &root,
-                    DiagnosticsInput {
-                        task_id: Some(task.clone()),
-                        run_id: Some(run.clone())
-                    }
-                )?)?
+                format_json(
+                    &observability::diagnostics_for(
+                        &root,
+                        DiagnosticsInput {
+                            task_id: Some(task.clone()),
+                            run_id: Some(run.clone())
+                        }
+                    )?,
+                    pretty
+                )?
             );
         }
         [command] if command == "diagnostics" => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&observability::diagnostics(&root)?)?
+                format_json(&observability::diagnostics(&root)?, pretty)?
             );
         }
         [command, flag, input]
@@ -168,7 +257,11 @@ async fn run() -> StudioResult<()> {
             println!("{}", observability::observe_hook(&root, input)?);
         }
         [command] if command == "tools" => {
-            println!("{}", serde_json::to_string_pretty(&api::tools()?)?)
+            println!("{}", format_json(&api::tools()?, pretty)?)
+        }
+        [command, flag, profile] if command == "tools" && flag == "--profile" => {
+            let profile = api::McpProfile::parse(profile).ok_or_else(usage)?;
+            println!("{}", format_json(&api::mcp_tools(profile)?, pretty)?)
         }
         [command] if command == "serve" => pm_studio::mcp::serve(root).await.map_err(|error| {
             StudioError::new(
@@ -182,21 +275,32 @@ async fn run() -> StudioResult<()> {
             let arguments = serde_json::from_str(&content)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&observability::execute(
-                    &root,
-                    tool,
-                    arguments,
-                    Invocation {
-                        transport: "cli",
-                        client: None,
-                        request_id: None
-                    }
-                )?)?
+                format_json(
+                    &observability::execute(
+                        &root,
+                        tool,
+                        arguments,
+                        Invocation {
+                            transport: "cli",
+                            client: None,
+                            request_id: None
+                        }
+                    )?,
+                    pretty
+                )?
             );
         }
         _ => return Err(usage()),
     }
     Ok(())
+}
+
+fn format_json<T: serde::Serialize + ?Sized>(value: &T, pretty: bool) -> StudioResult<String> {
+    if pretty {
+        Ok(serde_json::to_string_pretty(value)?)
+    } else {
+        Ok(serde_json::to_string(value)?)
+    }
 }
 
 fn read_input(reader: impl Read) -> StudioResult<String> {

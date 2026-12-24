@@ -225,12 +225,108 @@ export async function measure(payload, { timeoutMs = 15000 } = {}) {
             }
           }
       }
+      // 设计体检：只提示可计算的轻量信号，不增删已有几何字段，也不冒充审美判断。
+      const designWarnings = [];
+      let contentBottom = 0;
+      for (const el of visibleEls) {
+        if (['HTML', 'BODY'].includes(el.tagName)) continue;
+        const hasText = (el.textContent || '').trim().length > 0;
+        const media = ['IMG', 'SVG', 'CANVAS', 'VIDEO', 'INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(el.tagName);
+        if (el.children.length === 0 && (hasText || media)) {
+          const r = el.getBoundingClientRect();
+          contentBottom = Math.max(contentBottom, Math.min(r.bottom, innerHeight));
+        }
+      }
+      const blankRatio = (innerHeight - contentBottom) / innerHeight;
+      if (blankRatio > 0.35) {
+        designWarnings.push({
+          code: 'EMPTY_VIEWPORT_RATIO',
+          message: `主内容区底部留白占视口 ${Math.round(blankRatio * 100)}%，超过 35%`,
+          ratio: Math.round(blankRatio * 1000) / 1000,
+        });
+      }
+      const pageScrollable = scrollHeight > innerHeight + 1;
+      const clippedBottom = [];
+      for (const el of visibleEls) {
+        if (['HTML', 'BODY'].includes(el.tagName)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.bottom <= innerHeight + 1) continue;
+        let blocked = !pageScrollable;
+        for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+          const ps = getComputedStyle(p);
+          if (['hidden', 'clip'].includes(ps.overflowY)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked && clippedBottom.length < 20) clippedBottom.push(selectorOf(el));
+      }
+      if (clippedBottom.length) {
+        designWarnings.push({
+          code: 'BOTTOM_CLIPPED_ELEMENT',
+          message: '关键卡片或图形底部超出首屏且容器不可滚动裁切',
+          selectors: clippedBottom,
+        });
+      }
+      const pageText = (document.body?.innerText || '').replace(/\s+/g, ' ');
+      const leaks = ['对应 FR-', '对应FR-', '数据来源：mock', '数据来源: mock', '本原型不引用任何外部图片', '待确认：', '待确认:', '流程演示', '来源标识：', '来源标识:', '评审关注：', '评审关注:', '评审原型', '规则基线：', '规则基线:', '示例读数', '仅作占位演示', '当前会话内示例', '本页状态、进度与信号均为示例', 'P1 预留']
+        .filter((text) => pageText.includes(text));
+      const leakSelectors = ['.flow-bar', '.review-strip', '[data-trace-ref="flow-demo"]'].filter((selector) => document.querySelector(selector));
+      if (leaks.length || leakSelectors.length) {
+        designWarnings.push({
+          code: 'DEBUG_ANNOTATION_LEAK',
+          message: '页面可见文本或结构泄漏工程／演示批注：' + [...leaks, ...leakSelectors].join('、'),
+          matches: [...leaks, ...leakSelectors],
+        });
+      }
+      const demoMatches = pageText.match(/(示例数据|（示例）|\(示例\)|占位演示|假定方案|mock)/gi) || [];
+      if (demoMatches.length >= 3) {
+        designWarnings.push({
+          code: 'DEMO_COPY_DENSITY',
+          message: `单页“示例 / 占位”文案出现 ${demoMatches.length} 次，超出真实感要求`,
+          count: demoMatches.length,
+          samples: [...new Set(demoMatches.map((item) => item.toLowerCase()))].slice(0, 5),
+        });
+      }
+      const primaryNavItems = [...document.querySelectorAll('aside nav a, .sidebar nav a')]
+        .map((node) => (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      const subpageItems = primaryNavItems.filter((text) => /^(新建|创建|编辑)/.test(text) || /详情$/.test(text));
+      if (subpageItems.length) {
+        designWarnings.push({
+          code: 'SUBPAGE_IN_PRIMARY_NAV',
+          message: '新建 / 详情 / 操作子页不应与一级模块平铺在左侧主导航：' + subpageItems.join('、'),
+          items: subpageItems,
+        });
+      }
+      const activeNodes = [
+        ...document.querySelectorAll('nav .active, nav [aria-current], header .active, header [aria-current], aside .active, aside [aria-current], [role="tab"][aria-selected="true"]'),
+      ];
+      const actives = activeNodes
+        .map((node) => (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      const headingText = [...document.querySelectorAll('h1,h2')]
+        .map((node) => (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join(' ');
+      if (actives.length && headingText) {
+        const context = document.title + ' ' + headingText;
+        if (!actives.some((text) => context.includes(text) || text.includes(headingText))) {
+          designWarnings.push({
+            code: 'STALE_NAV_ACTIVE',
+            message: '主导航高亮项与当前页面标题不匹配：' + actives.join(' / '),
+            active: actives,
+          });
+        }
+      }
       return {
         viewport: { width: innerWidth, height: innerHeight },
         scroll_size: { width: scrollWidth, height: scrollHeight },
         horizontal_overflow: horizontalOverflow,
         elements,
         issues: issues.slice(0, 200),
+        design_warnings: designWarnings.slice(0, 50),
         title: document.title,
       };
     }, selectors || null);

@@ -30,6 +30,13 @@ pub enum Strategy {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+pub enum ChangeTier {
+    UiLocal,
+    ScopedChange,
+    FullDelivery,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Running,
     WaitingInput,
@@ -66,10 +73,23 @@ pub struct TaskContract {
     pub context_refs: Vec<String>,
     #[serde(default = "default_steps")]
     pub max_steps: u64,
+    #[serde(
+        default = "default_change_tier",
+        skip_serializing_if = "is_full_delivery"
+    )]
+    pub change_tier: ChangeTier,
 }
 
 fn default_steps() -> u64 {
     64
+}
+
+fn default_change_tier() -> ChangeTier {
+    ChangeTier::FullDelivery
+}
+
+fn is_full_delivery(tier: &ChangeTier) -> bool {
+    *tier == ChangeTier::FullDelivery
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -138,17 +158,34 @@ pub(crate) fn completion_issues(workspace: &Workspace, task: &Task) -> Vec<Strin
     }
 }
 
+fn completion_issues_with_statuses(
+    workspace: &Workspace,
+    task: &Task,
+    statuses: &BTreeMap<String, StudioResult<serde_json::Value>>,
+) -> Vec<String> {
+    if task.status == TaskStatus::Completed {
+        validate_delivery_with_statuses(workspace, task, statuses)
+            .err()
+            .map(|error| error.to_string())
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// 每次接续返回当前任务及失效依据，宿主根据材料继续执行。
 pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value> {
     let task = read_task(workspace, id)?;
     let inventory = memory::records(workspace)?;
     let stale = invalidated_inputs(&task, &inventory);
-    let completion_issues = completion_issues(workspace, &task);
     let mut delivery_status = BTreeMap::new();
+    let mut checked_status = BTreeMap::new();
     let mut unverified = Vec::new();
     let mut rule_consumers = BTreeMap::<String, Vec<&str>>::new();
     for artifact in &task.contract.artifacts {
-        let progress = crate::delivery::progress(workspace, artifact);
+        let result = crate::delivery::status_with_inventory(workspace, artifact, &inventory);
+        let progress = crate::delivery::progress_from_result(workspace, artifact, &result);
         if progress["state"] != "verified" {
             unverified.push(artifact);
         }
@@ -159,7 +196,9 @@ pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value
                 .push(artifact);
         }
         delivery_status.insert(artifact, progress);
+        checked_status.insert(artifact.clone(), result);
     }
+    let completion_issues = completion_issues_with_statuses(workspace, &task, &checked_status);
     Ok(serde_json::json!({
         "task":task, "invalidated_inputs":stale, "completion_issues":completion_issues,
         "delivery_status":delivery_status,
@@ -195,12 +234,17 @@ pub fn start(
     let inventory = memory::records(workspace)?;
     let inputs = memory::dependency_digests(&inventory, &hits)?;
     validate_parent(workspace, id, &contract)?;
+    let stage = match contract.change_tier {
+        ChangeTier::UiLocal => Stage::Delivery,
+        ChangeTier::ScopedChange if !inventory.is_empty() => Stage::Delivery,
+        ChangeTier::ScopedChange | ChangeTier::FullDelivery => Stage::Knowledge,
+    };
     let task = Task {
         schema_version: 1,
         id: id.into(),
         contract,
         status: TaskStatus::Running,
-        stage: Stage::Knowledge,
+        stage,
         revision: 1,
         inputs,
         results: BTreeMap::from([(
@@ -236,10 +280,25 @@ pub fn checkpoint(
     ensure_editable(&task, expected_revision)?;
     ensure_running(&task)?;
     if stage != task.stage || stage == Stage::Finish {
+        let current = stage_name(task.stage);
+        let allowed = current;
+        let after = match task.stage {
+            Stage::Context => "knowledge",
+            Stage::Knowledge => "synthesis",
+            Stage::Synthesis if task.contract.artifacts.is_empty() => "finish",
+            Stage::Synthesis => "delivery",
+            Stage::Delivery => "validation",
+            Stage::Validation | Stage::Finish => "finish",
+        };
         return Err(StudioError::new(
             "STAGE_CONFLICT",
-            "阶段与当前任务不一致",
-            "重新读取 task_resume 后提交当前阶段",
+            format!(
+                "阶段与当前任务不一致：current_stage={current}，allowed_next_stages=[{allowed}]，submitted_stage={}；当前阶段检查点通过后的下一阶段={after}",
+                stage_name(stage)
+            ),
+            &format!(
+                "重新读取 task_resume 后提交 current_stage={current}（allowed_next_stages=[{allowed}]）；当前阶段检查点通过后的下一阶段={after}"
+            ),
         ));
     }
     if result.summary.trim().is_empty() {
@@ -530,10 +589,14 @@ pub fn finish(
         FileChange {
             path: format!(".pm-studio/runs/{id}.json"),
             content: serde_json::to_string_pretty(&task)?,
+            encoding: None,
+            deleted: false,
         },
         FileChange {
             path: workspace.data_path(&format!("handoffs/{id}.md")),
             content: summary,
+            encoding: None,
+            deleted: false,
         },
     ];
     let receipt = workspace.commit(ChangeSet {
@@ -567,6 +630,8 @@ fn save_task(
         changes: vec![FileChange {
             path: format!(".pm-studio/runs/{}.json", task.id),
             content: serde_json::to_string_pretty(task)?,
+            encoding: None,
+            deleted: false,
         }],
     })?;
     Ok(())
@@ -654,8 +719,14 @@ fn ensure_editable(task: &Task, revision: u64) -> StudioResult<()> {
     if task.revision != revision {
         return Err(StudioError::new(
             "REVISION_CONFLICT",
-            "任务修订不一致",
-            "重新读取任务",
+            format!(
+                "任务修订不一致：expected={revision}，current_task_revision={}",
+                task.revision
+            ),
+            &format!(
+                "当前最新 task_revision 为 {}，请核对冲突后直接带该值重试，无需重复调用 task_resume",
+                task.revision
+            ),
         ));
     }
     if matches!(task.status, TaskStatus::Completed | TaskStatus::Cancelled) {
@@ -740,11 +811,28 @@ fn stage_name(stage: Stage) -> &'static str {
 /// 验证、完成和历史接续使用相同的当前文件、用例覆盖和研究依据。
 fn validate_delivery(workspace: &Workspace, task: &Task) -> StudioResult<()> {
     crate::delivery::ensure_delivered(workspace, &task.contract.artifacts)?;
+    validate_delivery_requirements(workspace, task)
+}
+
+/// resume() 已计算并复用每份产物状态，完成检查不再重复哈希。
+fn validate_delivery_with_statuses(
+    workspace: &Workspace,
+    task: &Task,
+    statuses: &BTreeMap<String, StudioResult<serde_json::Value>>,
+) -> StudioResult<()> {
+    crate::delivery::ensure_delivered_with_statuses(workspace, &task.contract.artifacts, statuses)?;
+    validate_delivery_requirements(workspace, task)
+}
+
+fn validate_delivery_requirements(workspace: &Workspace, task: &Task) -> StudioResult<()> {
     crate::delivery::ensure_acceptance(
         workspace,
         &task.contract.artifacts,
         &task.contract.acceptance,
     )?;
+    if task.contract.change_tier != ChangeTier::FullDelivery {
+        return Ok(());
+    }
     let assessment = task
         .results
         .get("synthesis")

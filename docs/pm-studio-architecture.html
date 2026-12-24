@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="PM Studio 2.5.0 架构，交互讲解七个职责模块、协作方式、工作流与持续记忆。">
+  <meta name="description" content="PM Studio 4.9.0 架构。了解 A 面与 B 面如何共用项目原稿，工作台如何交接评审意见，以及如何核对交付证据与人工签收。">
   <title>PM Studio · 架构与工作流</title>
   <style>
     :root {
@@ -271,20 +271,47 @@
   <main class="wrap" id="top">
     <div class="intro">
       <div>
-        <p class="eyebrow">2.0 已确认架构 · 实施验收中</p>
+        <p class="eyebrow">PM Studio 4.9.0 · 本地产品工作空间</p>
         <h1>PM Studio 的架构<br>与协作工作流</h1>
       </div>
       <div class="intro-copy">
-        <p>需要思考时，展开成熟方案，讨论自己的取舍。需要结果时，直接完成本次交付。每一轮工作都可以接着上一轮继续。</p>
-        <p class="small">七个模块共用一个项目。点选设计工作台，查看原型、反馈和交付验收如何衔接。</p>
+        <p>产品经理在工作台做决定，外部 Agent 宿主负责推理、研究和执行。双方读写同一份需求和原型，交付时按版本核对证据。</p>
+        <p class="small"><a href="#architecture">查看两面分工</a> · <a href="#modules">探索领域模块</a> · <a href="implementation.md">查阅实现入口</a></p>
       </div>
     </div>
 
     <section class="section" id="architecture" aria-labelledby="architecture-title">
+      <div class="section-head"><div>
+        <h2 id="architecture-title">A 面与 B 面如何共用一个项目</h2>
+        <p>以“会议室预约必须提前一天取消”为例，产品经理修改需求后，宿主可以定位这条规则，更新原型并提交新的验收证据。</p>
+      </div></div>
+      <div class="collaboration-note">
+        <div>
+          <h3>A 面 · 项目真值与协作协议</h3>
+          <p>宿主通过 CLI 或 MCP 读取项目、提交变更并核验证据。多端需求按 L0–L2 缩小读取范围，先看业务总图，再按端筛选功能，最后读取相关故事和规则。</p>
+        </div>
+        <div>
+          <h3>共用的原稿与领域规则</h3>
+          <p>Markdown 保存需求，HTML 和 CSS 保存原型。文档编辑由工作区核对版本，正文、可同步的规则契约和编辑历史一起提交。画布编辑由设计工作台核对修订或文件摘要。</p>
+        </div>
+        <div>
+          <h3>B 面 · 阅读、编辑与决策</h3>
+          <p>产品经理先看结论和待决事项（L1），再展开流程、需求与可操作原型（L2）。需要核对依据时，可查看来源、规则编号和调试记录（L3）。</p>
+        </div>
+      </div>
+      <p class="memory-rule"><strong>工作台与插件</strong>　首页分别展示人的待办和 Agent 任务。项目内的概览、调研、清单、流程、文档、原型和验收由插件提供。工作台负责组织这些入口和派单，业务记录由下方的领域模块管理。</p>
+      <div class="collaboration-note">
+        <div><h3>修改取消规则</h3><p>产品经理在文档中修改取消期限，在原型中标注需要同步的提示。多条意见可以放进评审变更篮打包，画布选区也可单独派单。</p></div>
+        <div><h3>宿主认领并修改</h3><p>两条路径都生成待认领派单。宿主核对原稿和选区是否仍有效，更新页面后回写结果。快速迭代允许宿主直接编写静态页面，正式验收走严格流程。</p></div>
+        <div><h3>核对结果并签收</h3><p>宿主重新登记修改后的原型，分别测试按时取消和逾期取消，提交证据。产品经理核对本次版本和检查结果，决定签收或打回。登记的产物摘要变化后，旧签收标为过期。</p></div>
+      </div>
+    </section>
+
+    <section class="section" id="modules" aria-labelledby="modules-title">
       <div class="section-head">
         <div>
-          <h2 id="architecture-title">模块如何协作</h2>
-          <p>知识研讨融合模型已有知识、外部检索和内部知识库。任务编排衔接研讨、交付与记忆回写。</p>
+          <h2 id="modules-title">七个领域模块如何协作</h2>
+          <p>工作台和外部宿主共用以下七个模块。任务编排衔接研讨、交付与记忆回写。</p>
         </div>
         <p class="small muted">点击模块，查看它接收什么、负责什么、交给谁。</p>
       </div>
@@ -306,7 +333,7 @@
             <button type="button" class="module" data-module="design" aria-pressed="false" aria-controls="module-detail"><strong>设计工作台</strong><span>画板、反馈与版本<br>编辑和导出可运行原型</span></button>
             <button type="button" class="module" data-module="delivery" aria-pressed="false" aria-controls="module-detail"><strong>交付与验证</strong><span>文档、Demo 与项目增量<br>按本次范围检查结果</span></button>
           </div>
-          <p class="diagram-caption">连线表示任务与结果的往返。初版可以由同一个 Agent 承担这些职责，专业工具按实际任务接入。</p>
+          <p class="diagram-caption">连线表示任务与结果的往返。点选设计工作台或交付与验证，查看原稿编辑和验收各自的职责。</p>
         </div>
         <aside class="detail" id="module-detail" aria-live="polite" aria-atomic="true">
           <div class="detail-heading"><p class="detail-kicker">当前模块</p><h3 id="module-title">任务编排</h3><p class="muted" id="module-summary"></p></div>
@@ -401,7 +428,7 @@
     </section>
 
     <section class="section" id="upgrade" aria-labelledby="upgrade-title">
-      <div class="section-head"><div><h2 id="upgrade-title">当前项目如何升级到这套架构</h2><p>保留已有的追溯关系、增量更新和质量检查，把它们放进新的工作范围与记忆机制里。</p></div></div>
+      <div class="section-head"><div><h2 id="upgrade-title">从 V1 迁移到 2.0 的设计基线</h2><p>下表记录早期 Skill 与领域职责的对应关系。当前安装和升级步骤见 <a href="../INSTALL.md">安装说明</a>。</p></div></div>
       <table class="upgrade-table">
         <thead><tr><th scope="col">当前基础</th><th scope="col">建议升级</th><th scope="col">对应的使用变化</th></tr></thead>
         <tbody>
@@ -424,34 +451,34 @@
         <div><h3>持续对照规格与成果</h3><p>参考从现有材料进入任务，以及交付后更新规格的方式，用于已有项目迭代。</p><a href="https://www.chatprd.ai/docs/mcp-model-context-protocol-integration" target="_blank" rel="noopener noreferrer">ChatPRD</a> · <a href="https://github.com/anthropics/knowledge-work-plugins/tree/main/product-management" target="_blank" rel="noopener noreferrer">Anthropic 产品管理插件</a></div>
       </div>
     </section>
-    <footer><p>PM Studio 2.5.0 · 架构与工作流 · 2026-12-13</p><p>本页演示已讨论的职责和工作流。Rust 选型、运行边界和分阶段迁移见改造方案。外部参考依据公开资料，竞品效果尚未进行统一实跑。</p><p><a href="pm-studio-upgrade-plan.html">查看 2.0 改造方案</a> · <a href="pm-tools-research-2026-12-02.md">查看调研记录</a> · <a href="../ROADMAP.md">查看当前仓库状态</a></p></footer>
+    <footer><p>PM Studio 4.9.0 · 架构与工作流 · 2026-12-23</p><p><a href="../CONTEXT.md">领域术语</a> · <a href="../.agents/skills/pm-studio/references/workflow.md">任务协议</a> · <a href="../ROADMAP.md">实施进度与验证</a></p><p><a href="pm-studio-upgrade-plan.html">2.0 改造方案</a> · <a href="pm-tools-research-2026-12-02.md">早期调研记录</a></p></footer>
   </main>
   <script>
     'use strict';
     const modules = {
       workspace: {
         name: '项目工作区',
-        summary: '管理当前项目的身份、文件范围、内容修订和可靠提交，用户从现有 Agent 进入工作区。',
+        summary: '管理项目身份、文件范围、内容修订和可恢复的提交。',
         input: '项目路径、维护模式、领域模块准备的变更及基础修订。',
         duties: ['读取项目配置和实际文件，明确 Demo 与持续项目范围。', '统一执行路径检查、锁、修订核对和可恢复提交。', '支持旧材料导入与 Demo 转为持续项目。'],
         output: '当前项目快照、变更预览、提交回执或具体冲突。',
-        collaboration: '向任务和业务模块提供工作区状态，接收已校验的领域变更并统一提交。'
+        collaboration: 'M1 提交文档、可同步的规则契约与编辑历史，也负责保存人工签收。M7 用画布事务编辑原型。'
       },
       orchestrator: {
         name: '任务编排',
-        summary: '确定本轮要做什么、做到哪里，并组织各个模块接着工作。',
+        summary: '记录任务范围和执行进度，检查接续与完成条件。',
         input: '用户意图、当前项目概览、已有材料和可用能力。',
-        duties: ['分别识别互动方式、交付范围和知识主次。', '两条知识路径都检索内部知识库，按子问题安排模型展开与外部研究。', '协调综合判断、交付检查与记忆更新，处理失败与重试。'],
+        duties: ['记录宿主提交的任务约定、来源和验收条件。', '保存各阶段进度、等待原因和接续信息。', '结束任务前逐项核对交付结果与证据。'],
         output: '当前任务的范围与流程，以及包含真实完成情况的结果。',
-        collaboration: '读取知识与记忆，选择能力，衔接研讨和交付。发现会改变结果的歧义时提出具体问题。'
+        collaboration: '宿主执行任务，M2 核对任务条件。工作台分别展示人的待办、Agent 任务和派单进度。'
       },
       knowledge: {
         name: '知识展开与研讨',
-        summary: '组织内求模型、外求资料和综合判断，用内部知识库提供背景，形成适合当前目标的方案。',
+        summary: '保存宿主提交的研究结果，核对来源与综合判断的依据。',
         input: '用户目标、模型已有知识、外部材料与内部知识库中的项目依据。',
-        duties: ['内求展开角色、对象、流程、规则和异常，并用场景与反例检查。', '外求针对具体问题获取材料，保留来源、日期和适用范围。', '综合候选方案、外部证据与已有决定，处理冲突并给出推荐。'],
+        duties: ['区分模型推断、项目资料和外部观察。', '核对研究材料的来源、日期和适用范围。', '保存候选方案、已有决定及待核实的问题。'],
         output: '有来源区分的候选方案、选择理由、业务规则和待核实内容。',
-        collaboration: '任务编排确定模型与搜索的主次，能力接入执行检索，知识库提供项目背景。结论用于研讨或交付，采纳后持续回写。'
+        collaboration: '外部宿主负责推理与检索，M3 核对研究记录，M5 保存采纳的结论及出处。'
       },
       design: {
         name: '设计工作台',
@@ -463,11 +490,11 @@
       },
       delivery: {
         name: '交付与验证',
-        summary: '以随包设计规范和任务依据形成方向，制作成果并检查内容、行为与视觉。',
-        input: '本次范围、已采用规则、验收条件，以及已有规格、原型或代码。',
-        duties: ['设计方向与约束 → 代表页面 → 完整交付 → 功能及视觉复审；按目标读取内置 Web、H5、小程序与 App 规范。', '依据影响范围更新成果，保留设计与业务依据；联网研究用于增强，断网仍可读取规范。', '检查真实画面、任务和平台行为，修复失败项；明确当前竞品未核验和实际未完成部分。'],
-        output: '经过相应检查的交付物、变更说明和实际验证结果。',
-        collaboration: 'M3 提供研究观察，M5 保存已认可方向，M6 提供工具与本地方法。M7 提供原型资源，M4 负责设计约束和复审，视觉自评不代替用户认可。'
+        summary: '登记产物，核对当前文件与证据，单独记录产品经理的签收决定。',
+        input: '产物与依赖文件、规则契约、验收用例、实际结果和证据。',
+        duties: ['核对当前文件与登记版本的摘要。', '按用例检查实际结果和证据，记录失败及待复核项。', '人工签收绑定登记时的产物摘要。原稿修改后，重新登记并复验，再核对签收。'],
+        output: '产物登记记录、检查结果与各项人工签收状态。',
+        collaboration: 'M7 提供原型资源范围，M4 核对交付证据，M2 据此检查任务完成条件。宿主在派单中回写执行结果。'
       },
       memory: {
         name: '知识与记忆',
@@ -481,9 +508,9 @@
         name: '能力接入',
         summary: '让 Agent 根据任务发现、读取和调用合适的方法与工具。',
         input: '当前任务的能力缺口、可用连接器、项目配置和权限范围。',
-        duties: ['提供精简的用途与调用条件索引，详细方法按需加载。', '通过 MCP 等接口访问外部材料与工具，复用已有检查脚本。', '缺少必要能力时给出具体接入方式，安装状态与调用状态分别记录。'],
-        output: '可调用的能力、取得的材料，以及真实执行结果或失败原因。',
-        collaboration: '由任务编排提出需求，服务研讨和交付。能力发现、安装与运行的策略由 PM Studio 和宿主环境共同承担。'
+        duties: ['提供方法目录和调用条件，按需加载详细材料。', '按任务需要匹配工具，列出接入条件。', '缺少必要能力时给出接入方式，区分安装状态与实际调用。'],
+        output: '匹配的方法、可用工具和接入建议。',
+        collaboration: 'M6 提供方法与接入信息。外部宿主选择工具并执行检索、研究与验证。'
       }
     };
 

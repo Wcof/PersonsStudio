@@ -14,9 +14,11 @@ node "/absolute/skill/pm-studio/scripts/setup.mjs" --root "/absolute/product" --
 
 安装器获取官方源码并使用 Cargo 构建项目内程序，也可用 `--source "/absolute/PMStudio"` 指定本地源码，或用 `--binary "/absolute/pm-studio"` 复制已验证程序。首次构建需要 Git 和 Rust 1.89+；已安装程序可直接复用。Node 使用安装 Skill 时的现有环境，无额外 npm 依赖。
 
-当前协议要求运行时 3.0.0 或兼容后续版本（2.5.x/2.6.x 缺少工作台工具，协议探测会拒绝）；旧程序必须从更新源码重建。前置包包含自研画布、操作手册、工作台协议、业务验收协议、浏览器执行器、设计研究与资产复用指南。升级先探测候选程序，再替换项目内程序。安装探针检查 `design_snapshot`、`design_generation`、`workbench_home`、`workbench_plugins`、`workbench_protocol` 的工具登记，实际调用 `workbench_protocol`，并读取 `prototype-plan` 的 `canvas.md` 和 `design-reuse.md`，只有版本号相同但缺少这些参考的旧构建不能通过接入核验。[内置画布](canvas.md) 使用 Node.js 标准库。截图和演示文稿导出、浏览器执行器所需 Playwright／浏览器按实际环境复用，不由安装器自动全局安装。旧报告保留但不继承通过，按 [验证协议](verification.md) 重新验收。
+安装器要求候选程序至少为 4.2.0。升级时先核对 CLI 的 54 个工具和 MCP 默认列出的 11 个核心工具，通过 `pm_tool_search` 比对完整目录，再验证实际调用。探测通过后才替换项目内程序。安装器从程序提取画布资源，前置包提供操作手册、工作台协议、业务验收协议、浏览器执行器、设计研究与资产复用指南。
 
-安装过程会初始化未初始化的项目（默认 `project` 模式、目录名作为项目名、数据目录 `pm`；独立 Demo 指定 `--mode demo`），合并 MCP 和 Hook 配置，并通过实际 stdio 握手、CLI 与 MCP 工具名称一致性和方法调用验证程序。已有项目配置沿用。其他服务器、Hook 和权限设置保留；同名冲突、无效 JSON 或指向其他位置的符号链接明确拒绝。被修改配置的原文备份位于 `.pm-studio/runtime/backups/`。
+安装探针检查 `design_snapshot`、`design_generation`、`workbench_home`、`workbench_plugins`、`workbench_protocol` 的工具登记，实际调用 `workbench_protocol`，并读取 `prototype-plan` 的 `canvas.md` 和 `design-reuse.md`，只有版本号相同但缺少这些参考的旧构建不能通过接入核验。[内置画布](canvas.md) 使用 Node.js 标准库。截图和演示文稿导出、浏览器执行器所需 Playwright／浏览器按实际环境复用，不由安装器自动全局安装。旧报告保留但不继承通过，按 [验证协议](verification.md) 重新验收。
+
+安装过程会初始化未初始化的项目（默认 `project` 模式、目录名作为项目名、数据目录 `pm`；独立 Demo 指定 `--mode demo`），合并 MCP 和 Hook 配置，并通过实际 stdio 握手和上述探测验证程序。已有项目配置沿用。其他服务器、Hook 和权限设置保留；同名冲突、无效 JSON 或指向其他位置的符号链接明确拒绝。被修改配置的原文备份位于 `.pm-studio/runtime/backups/`。
 
 结果写入 `.pm-studio/setup.json`，操作提示保存到 `.pm-studio/START.md` 并显示在终端。`configuration: written` 只表示文件生成；`registration` 区分项目配置、用户级登记、待导入和待加载 overlay；`session: not_verified` 和 `activation_ready: false` 表示尚无宿主会话验收。`--check` 退出 0 只表示本地核验通过，不检测或批准宿主信任。安装器不修改任何信任记录。
 

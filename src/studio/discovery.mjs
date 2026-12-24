@@ -7,6 +7,28 @@ import { pathToFileURL } from 'node:url';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 
+function temporaryProject(value) {
+  let resolved = path.resolve(value);
+  let real = resolved;
+  try {
+    real = fs.realpathSync(value);
+  } catch {}
+  let tmpReal = path.resolve(os.tmpdir());
+  try {
+    tmpReal = fs.realpathSync(tmpReal);
+  } catch {}
+  return [resolved, real].some(
+    (item) =>
+      item.split(path.sep).includes('.tmp') ||
+      item === '/tmp' ||
+      item.startsWith('/tmp/') ||
+      item === path.resolve(os.tmpdir()) ||
+      item.startsWith(path.resolve(os.tmpdir()) + path.sep) ||
+      item === tmpReal ||
+      item.startsWith(tmpReal + path.sep),
+  );
+}
+
 function localFile(root, relative) {
   let file = root;
   for (const part of relative.split('/')) {
@@ -201,7 +223,7 @@ function collect() {
   function owner(cwd) {
     if (!checked.has(cwd)) checked.set(cwd, projectRoot(cwd));
     const root = checked.get(cwd);
-    if (!root || projects.has(root)) return projects.get(root);
+    if (!root || temporaryProject(root) || projects.has(root)) return projects.get(root);
     const name = installation(root);
     if (!name) return;
     const project = { path: root, name, hosts: [], updated: 0 };

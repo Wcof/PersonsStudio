@@ -12,8 +12,9 @@ MODE="dry-run"
 SKILL_FILTER=""
 EVALS_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$EVALS_DIR/.." && pwd)"
-RESULTS_TSV="$EVALS_DIR/results.tsv"
-RESULTS_JSON="$EVALS_DIR/results.json"
+RESULTS_DIR="$REPO_ROOT/.tmp/evals"
+RESULTS_TSV="$RESULTS_DIR/results.tsv"
+RESULTS_JSON="$RESULTS_DIR/results.json"
 
 usage() {
   cat >&2 <<EOF
@@ -47,6 +48,7 @@ if [[ "$MODE" == "live" ]]; then
   exit 2
 fi
 
+mkdir -p "$RESULTS_DIR"
 python3 - "$EVALS_DIR" "$RESULTS_TSV" "$RESULTS_JSON" "$MODE" "$SKILL_FILTER" <<'PY'
 from __future__ import annotations
 

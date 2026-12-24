@@ -2,7 +2,9 @@
 
 pub mod migration;
 
-use crate::contracts::{ChangeSet, CommitReceipt, StudioError, StudioResult, digest, validate_id};
+use crate::contracts::{
+    ChangeSet, CommitReceipt, FileChange, StudioError, StudioResult, digest, validate_id,
+};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,9 +12,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TRANSACTION_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_WORKSPACE_FILES: usize = 20_000;
 const MAX_COLLECTION_BYTES: u64 = 64 * 1024 * 1024;
@@ -27,6 +30,9 @@ pub struct ProjectConfig {
     pub mode: ProjectMode,
     pub data_root: String,
     pub personal_roots: Vec<PathBuf>,
+    /// 项目级双速开关：老项目缺省为 fast，不需要迁移。
+    #[serde(default)]
+    pub gate_mode: GateMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
@@ -34,6 +40,24 @@ pub struct ProjectConfig {
 pub enum ProjectMode {
     Demo,
     Project,
+}
+
+/// 快速迭代（默认）与严格交付的唯一二态开关；仅本地人类界面可写。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, rmcp::schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GateMode {
+    #[default]
+    Fast,
+    Strict,
+}
+
+/// studio-set-gate-mode 的严格输入：拒绝未知字段。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateModeInput {
+    pub gate_mode: GateMode,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,6 +151,35 @@ impl Workspace {
         Ok(workspace)
     }
 
+    /// 只读接口共用的共享锁：多个浏览和检索并行，不抢独占写锁。
+    /// 发现未恢复事务时退回独占 open，按恢复流程保持事务一致。
+    pub fn open_readonly(root: &Path) -> StudioResult<Self> {
+        let root = root.canonicalize()?;
+        let lock_path = checked_path(&root, ".pm-studio/workspace.lock")?;
+        let file = match File::open(&lock_path) {
+            Ok(file) => file,
+            Err(_) => return Self::open(&root),
+        };
+        try_lock_until(|| file.try_lock_shared())?;
+        let config = Self::configuration(&root)?;
+        let workspace = Self {
+            root: root.clone(),
+            config,
+            _lock: WorkspaceLock(file),
+            operation: None,
+        };
+        for file in workspace.files(".pm-studio/transactions")? {
+            if file.ends_with(".json") {
+                let journal: Journal = serde_json::from_slice(&workspace.read_bytes(&file)?)?;
+                if journal.receipt.is_none() {
+                    drop(workspace);
+                    return Self::open(&root);
+                }
+            }
+        }
+        Ok(workspace)
+    }
+
     fn configuration(root: &Path) -> StudioResult<ProjectConfig> {
         let config: ProjectConfig = serde_json::from_slice(&read_bounded(&checked_path(
             root,
@@ -148,8 +201,7 @@ impl Workspace {
     pub(crate) fn inspect(root: &Path) -> StudioResult<Self> {
         let root = root.canonicalize()?;
         let file = File::open(checked_path(&root, ".pm-studio/workspace.lock")?)?;
-        file.try_lock_shared()
-            .map_err(|_| StudioError::new("WORKSPACE_BUSY", "项目正在写入", "请稍后刷新"))?;
+        try_lock_until(|| file.try_lock_shared())?;
         // 界面不展示个人库正文，但修订计算须与写入使用同一份配置。
         let config = Self::configuration(&root)?;
         let workspace = Self {
@@ -184,6 +236,43 @@ impl Workspace {
 
     pub fn config(&self) -> &ProjectConfig {
         &self.config
+    }
+
+    /// 项目级门禁模式只走 M1 commit() 事务原子写入，保留其余配置字段不变。
+    pub fn set_gate_mode(&mut self, mode: GateMode) -> StudioResult<ProjectSnapshot> {
+        if self.config.gate_mode == mode {
+            return self.snapshot();
+        }
+        let mut config = self.config.clone();
+        config.gate_mode = mode;
+        let revision = self.revision()?;
+        let suffix = digest(revision.as_bytes());
+        let prefix = format!("gate-mode-{}-{}", gate_mode_name(mode), &suffix[..12]);
+        let mut operation_id = prefix.clone();
+        let mut attempt = 0u32;
+        // 来回切换会回到同一修订：复用旧 operation_id 会命中旧回执而不落盘，必须换新 ID。
+        while checked_path(
+            &self.root,
+            &format!(".pm-studio/transactions/{operation_id}.json"),
+        )?
+        .exists()
+        {
+            attempt += 1;
+            operation_id = format!("{prefix}-{attempt}");
+        }
+        self.commit(ChangeSet {
+            operation_id,
+            expected_revision: revision,
+            reason: "切换项目级门禁模式".into(),
+            changes: vec![FileChange {
+                path: ".pm-studio/project.json".into(),
+                content: serde_json::to_string_pretty(&config)?,
+                encoding: None,
+                deleted: false,
+            }],
+        })?;
+        self.config = config;
+        self.snapshot()
     }
 
     pub fn root(&self) -> &Path {
@@ -246,11 +335,14 @@ impl Workspace {
                 StudioError::new("RECOVERY_REQUIRED", id, "重新打开工作区恢复未完成事务")
             });
         }
-        if revision != self.revision()? {
+        let current_rev = self.revision()?;
+        if revision != current_rev {
             return Err(StudioError::new(
                 "REVISION_CONFLICT",
-                "项目修订已变化",
-                "重新读取项目并核对本次输入",
+                format!("项目修订已变化：expected={revision}，current_revision={current_rev}"),
+                &format!(
+                    "当前最新 revision 为 {current_rev}，请核对冲突后直接带该值重试，无需重复调用 project_open"
+                ),
             ));
         }
         self.operation = Some(Operation {
@@ -336,7 +428,7 @@ impl Workspace {
                 ));
             }
         } else {
-            self.validate_change(request)?;
+            self.validate_change(request, false)?;
         }
         write_atomic(&path, &content)?;
         Ok(
@@ -354,6 +446,15 @@ impl Workspace {
 
     /// 提交一个工作区变更。重复 ID 与内容必须一致，文件替换可恢复。
     pub fn commit(&self, request: ChangeSet) -> StudioResult<CommitReceipt> {
+        self.commit_internal(request, false)
+    }
+
+    /// 只有文档编辑器能将与原稿对应的历史一起提交。普通写入和预览仍拒绝侧车路径。
+    pub(crate) fn commit_document(&self, request: ChangeSet) -> StudioResult<CommitReceipt> {
+        self.commit_internal(request, true)
+    }
+
+    fn commit_internal(&self, request: ChangeSet, document: bool) -> StudioResult<CommitReceipt> {
         validate_id(&request.operation_id)?;
         let path = checked_path(
             &self.root,
@@ -361,11 +462,17 @@ impl Workspace {
         )?;
         let request_digest = match &self.operation {
             Some(operation) => {
-                if operation.id != request.operation_id || operation.revision != self.revision()? {
+                let current_rev = self.revision()?;
+                if operation.id != request.operation_id || operation.revision != current_rev {
                     return Err(StudioError::new(
                         "REVISION_CONFLICT",
-                        "操作期间项目发生变化",
-                        "重新读取后重试",
+                        format!(
+                            "操作期间项目发生变化：expected={}，current_revision={current_rev}",
+                            operation.revision
+                        ),
+                        &format!(
+                            "当前最新 revision 为 {current_rev}，请核对冲突后直接带该值重试，无需重复调用 project_open"
+                        ),
                     ));
                 }
                 operation.fingerprint.clone()
@@ -390,7 +497,7 @@ impl Workspace {
                 )
             });
         }
-        self.validate_change(&request)?;
+        self.validate_change(&request, document)?;
         let mut before = BTreeMap::new();
         for change in &request.changes {
             let target = checked_path(&self.root, &change.path)?;
@@ -413,18 +520,24 @@ impl Workspace {
         self.complete_journal(path, journal)
     }
 
-    fn validate_change(&self, request: &ChangeSet) -> StudioResult<()> {
-        if request.expected_revision != self.revision()? {
+    fn validate_change(&self, request: &ChangeSet, document: bool) -> StudioResult<()> {
+        let current_rev = self.revision()?;
+        if request.expected_revision != current_rev {
             return Err(StudioError::new(
                 "REVISION_CONFLICT",
-                "项目自读取后已变化",
-                "重新读取相关记录并准备变更",
+                format!(
+                    "项目自读取后已变化：expected={}，current_revision={current_rev}",
+                    request.expected_revision
+                ),
+                &format!(
+                    "当前最新 revision 为 {current_rev}，请核对冲突后直接带该值重试，无需重复调用 project_open"
+                ),
             ));
         }
-        self.validate_change_structure(request)
+        self.validate_change_structure(request, document)
     }
 
-    fn validate_change_structure(&self, request: &ChangeSet) -> StudioResult<()> {
+    fn validate_change_structure(&self, request: &ChangeSet, document: bool) -> StudioResult<()> {
         validate_id(&request.operation_id)?;
         if request.reason.trim().is_empty()
             || request.changes.is_empty()
@@ -445,7 +558,33 @@ impl Workspace {
         }
         let mut paths = BTreeSet::new();
         let artifacts = self.data_path("artifacts");
+        let data_prefix = format!("{}/", self.config.data_root);
+        let history_path = request
+            .changes
+            .first()
+            .filter(|source| {
+                document
+                    && !source.deleted
+                    && source.path.starts_with(&data_prefix)
+                    && source.path.to_ascii_lowercase().ends_with(".md")
+            })
+            .map(|source| crate::doc::history_path(&source.path));
         for change in &request.changes {
+            let bytes = change.bytes()?;
+            if change.deleted && !bytes.is_empty() {
+                return Err(StudioError::new(
+                    "INVALID_CHANGE",
+                    &change.path,
+                    "删除变更不得同时携带文件内容",
+                ));
+            }
+            if change.deleted && change.path == ".pm-studio/project.json" {
+                return Err(StudioError::new(
+                    "PATH_REJECTED",
+                    &change.path,
+                    "项目配置不能通过事务删除",
+                ));
+            }
             checked_path(&self.root, &change.path)?;
             if Path::new(&change.path)
                 .ancestors()
@@ -459,7 +598,7 @@ impl Workspace {
                 ));
             }
             if change.path == ".pm-studio/project.json" {
-                let config: ProjectConfig = serde_json::from_str(&change.content)?;
+                let config: ProjectConfig = serde_json::from_slice(&bytes)?;
                 validate_config(&config)?;
                 if config.id != self.config.id
                     || config.data_root != self.config.data_root
@@ -483,14 +622,15 @@ impl Workspace {
                     "该文件名前缀保留给原子写入",
                 ));
             }
-            let managed = change
-                .path
-                .starts_with(&format!("{}/", self.config.data_root))
+            let managed = change.path.starts_with(&data_prefix)
+                || (!change.deleted
+                    && change.encoding.is_none()
+                    && history_path.as_ref() == Some(&change.path))
                 || change.path.starts_with(".pm-studio/runs/")
                 || change.path == ".pm-studio/project.json";
             if !managed
                 || !paths.insert(change.path.clone())
-                || change.content.len() as u64 > MAX_FILE_BYTES
+                || (!change.deleted && bytes.len() as u64 > MAX_FILE_BYTES)
             {
                 return Err(StudioError::new(
                     "PATH_REJECTED",
@@ -510,7 +650,18 @@ impl Workspace {
             );
         }
         for change in &request.changes {
-            sizes.insert(change.path.clone(), change.content.len() as u64);
+            if history_path.as_ref() == Some(&change.path) {
+                // 历史有独立大小限制，不属于业务集合，也不改变项目修订。
+                continue;
+            }
+            sizes.insert(
+                change.path.clone(),
+                if change.deleted {
+                    0
+                } else {
+                    change.bytes()?.len() as u64
+                },
+            );
         }
         check_collection_size(sizes.values().sum())?;
         Ok(())
@@ -548,7 +699,7 @@ impl Workspace {
     }
 
     fn complete_journal(&self, path: PathBuf, mut journal: Journal) -> StudioResult<CommitReceipt> {
-        self.validate_change_structure(&journal.request)?;
+        self.validate_change_structure(&journal.request, true)?;
         let expected_path = checked_path(
             &self.root,
             &format!(
@@ -565,6 +716,12 @@ impl Workspace {
         }
         // 先复核全部对象，避免检测到后部冲突前再推进部分写入。
         for change in &journal.request.changes {
+            let bytes = change.bytes()?;
+            let expected_after = if change.deleted {
+                None
+            } else {
+                Some(digest(&bytes))
+            };
             let target = checked_path(&self.root, &change.path)?;
             let current = if target.exists() {
                 Some(digest(&read_bounded(&target)?))
@@ -575,7 +732,7 @@ impl Workspace {
                 != journal.before.get(&change.path).cloned().ok_or_else(|| {
                     StudioError::new("INVALID_JOURNAL", &change.path, "恢复缺失的事务元数据")
                 })?
-                && current != Some(digest(change.content.as_bytes()))
+                && current != expected_after
             {
                 return Err(StudioError::new(
                     "RECOVERY_CONFLICT",
@@ -585,22 +742,32 @@ impl Workspace {
             }
         }
         for change in &journal.request.changes {
+            let bytes = change.bytes()?;
+            let expected_after = if change.deleted {
+                None
+            } else {
+                Some(digest(&bytes))
+            };
             let target = checked_path(&self.root, &change.path)?;
             let current = if target.exists() {
                 Some(digest(&read_bounded(&target)?))
             } else {
                 None
             };
-            if current != journal.before[&change.path]
-                && current != Some(digest(change.content.as_bytes()))
-            {
+            if current != journal.before[&change.path] && current != expected_after {
                 return Err(StudioError::new(
                     "RECOVERY_CONFLICT",
                     &change.path,
                     "写入期间发生外部编辑，解决冲突后恢复",
                 ));
             }
-            write_atomic(&target, change.content.as_bytes())?;
+            if change.deleted {
+                if target.exists() {
+                    fs::remove_file(&target)?;
+                }
+            } else {
+                write_atomic(&target, &bytes)?;
+            }
         }
         let receipt = CommitReceipt {
             operation_id: journal.request.operation_id.clone(),
@@ -613,6 +780,14 @@ impl Workspace {
                 .collect(),
         };
         journal.receipt = Some(receipt.clone());
+        // 已完成的编辑只需摘要与回执。待恢复日志仍保留完整内容，避免每次保存都永久复制整份历史。
+        if receipt
+            .paths
+            .iter()
+            .any(|path| path.starts_with(".pm-studio/docs/"))
+        {
+            journal.request.changes.clear();
+        }
         write_atomic(&path, &serde_json::to_vec_pretty(&journal)?)?;
         Ok(receipt)
     }
@@ -665,6 +840,32 @@ impl Drop for WorkspaceLock {
     }
 }
 
+const LOCK_RETRY_STEP: Duration = Duration::from_millis(25);
+const LOCK_RETRY_LIMIT: Duration = Duration::from_millis(2000);
+
+/// 短暂争抢最多等 2000 毫秒（25 毫秒一步），仍占用则准确返回 WORKSPACE_BUSY。
+fn try_lock_until(
+    mut attempt: impl FnMut() -> std::result::Result<(), std::fs::TryLockError>,
+) -> StudioResult<()> {
+    let deadline = Instant::now() + LOCK_RETRY_LIMIT;
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let would_block = matches!(error, std::fs::TryLockError::WouldBlock);
+                if !would_block || Instant::now() >= deadline {
+                    return Err(StudioError::new(
+                        "WORKSPACE_BUSY",
+                        error.to_string(),
+                        "等待当前写入结束后重试",
+                    ));
+                }
+                std::thread::sleep(LOCK_RETRY_STEP);
+            }
+        }
+    }
+}
+
 fn acquire_lock(root: &Path) -> StudioResult<WorkspaceLock> {
     let path = checked_path(root, ".pm-studio/workspace.lock")?;
     let lock = OpenOptions::new()
@@ -673,13 +874,7 @@ fn acquire_lock(root: &Path) -> StudioResult<WorkspaceLock> {
         .create(true)
         .truncate(false)
         .open(path)?;
-    lock.try_lock().map_err(|error| {
-        StudioError::new(
-            "WORKSPACE_BUSY",
-            error.to_string(),
-            "等待当前写入结束后重试",
-        )
-    })?;
+    try_lock_until(|| lock.try_lock())?;
     Ok(WorkspaceLock(lock))
 }
 
@@ -857,6 +1052,13 @@ fn validate_config(config: &ProjectConfig) -> StudioResult<()> {
         roots.push(canonical);
     }
     Ok(())
+}
+
+fn gate_mode_name(mode: GateMode) -> &'static str {
+    match mode {
+        GateMode::Fast => "fast",
+        GateMode::Strict => "strict",
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -2,6 +2,7 @@
 // 随 Skill 分发的安装器；用户级注册必须显式指定配置目录。
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -15,9 +16,35 @@ let ownedLock, staging;
 /** 新证据协议不能由旧程序验证；未知主版本也需要先核对兼容性。 */
 function requireRuntime(version) {
   const match = /^pm-studio (\d+)\.(\d+)\.(\d+)$/.exec(version);
-  if (!match || (Number(match[1]) === 2 ? Number(match[2]) < 5 : Number(match[1]) < 3)) {
-    throw new Error(`当前程序 ${version} 不满足本 Skill 的 3.0.0 工作台要求，使用 --source 指向更新源码重建，或 --binary 提供新版程序`);
+  const major = Number(match?.[1] ?? 0), minor = Number(match?.[2] ?? 0);
+  if (!match || major < 4 || (major === 4 && minor < 2)) {
+    throw new Error(`当前程序 ${version} 不满足本 Skill 的 4.2.0 工作台要求，使用 --source 指向更新源码重建，或 --binary 提供新版程序`);
   }
+}
+
+/** setup.lock 是 PID 锁：上次异常退出的死 PID 立即可回收，活进程仍拒绝并发。 */
+function acquireSetupLock(lock) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const descriptor = fs.openSync(lock, 'wx', 0o600);
+      try { fs.writeFileSync(descriptor, `${process.pid}\n`); } finally { fs.closeSync(descriptor); }
+      return lock;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let owner = NaN;
+      let age = 0;
+      try { owner = Number(fs.readFileSync(lock, 'utf8').trim()); age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
+      if (!Number.isInteger(owner) || owner <= 0) {
+        if (age > 30000) { try { fs.unlinkSync(lock); } catch {} continue; }
+        throw new Error('安装器正在启动，请稍后重试');
+      }
+      let alive = false;
+      try { process.kill(owner, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+      if (alive) throw new Error(`安装器已被另一个进程占用（PID ${owner}）；等待其完成或确认已退出后重试`);
+      try { fs.unlinkSync(lock); } catch {}
+    }
+  }
+  throw new Error('无法取得安装锁 setup.lock');
 }
 
 /** 外部配置只接受 JSON 对象，缺失文件才使用空对象。 */
@@ -52,10 +79,38 @@ function writeAtomic(file, content) {
 }
 
 /** 子进程不经 shell，捕获失败且限制输出与执行时间。 */
-function run(program, args, cwd, timeout = 30000) {
-  const result = spawnSync(program, args, { cwd, encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PM_STUDIO_PURPOSE: 'setup_probe' } });
+function run(program, args, cwd, timeout = 30000, extraEnv = {}) {
+  const result = spawnSync(program, args, { cwd, encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...extraEnv, PM_STUDIO_PURPOSE: 'setup_probe' } });
   if (result.error || result.status !== 0) throw new Error(`${path.basename(program)} 执行失败：${result.error?.message ?? result.stderr.slice(-3000)}`);
   return result.stdout;
+}
+
+const studioHome = process.env.PM_STUDIO_HOME || path.join(os.homedir(), '.pm-studio');
+
+/** 源码目录只有在 Git 工作区干净且 HEAD 可读时才允许复用共享版本缓存。 */
+function sourceState(source) {
+  const state = { revision: null, clean: false, version: null };
+  if (fs.existsSync(path.join(source, '.git'))) {
+    try {
+      state.revision = run('git', ['-C', source, 'rev-parse', 'HEAD'], source).trim();
+      state.clean = run('git', ['-C', source, 'status', '--porcelain'], source).trim() === '';
+    } catch {}
+  }
+  try {
+    const text = fs.readFileSync(path.join(source, 'Cargo.toml'), 'utf8');
+    const start = text.indexOf('[package]');
+    const tail = start < 0 ? '' : text.slice(start + 9);
+    const end = tail.search(/\n\[/);
+    const section = end < 0 ? tail : tail.slice(0, end);
+    if (/^name\s*=\s*"pm-studio"\s*$/m.test(section)) {
+      state.version = /^version\s*=\s*"([^"]+)"\s*$/m.exec(section)?.[1] ?? null;
+    }
+  } catch {}
+  return state;
+}
+
+function sharedCacheBinary(version, revision) {
+  return path.join(studioHome, 'cache', 'bin', `pm-studio-${version}-${revision.slice(0, 12)}`);
 }
 
 /** 合并单个命名服务器，已有不同定义必须先由用户解决。 */
@@ -81,14 +136,17 @@ function addHooks(target, generated) {
   }
 }
 
-/** 先核对必需工具，再比较两种入口的整套工具名。 */
+const coreToolNames = ['project_open', 'change_impact', 'workbench_requests', 'doc_read', 'doc_edit', 'design_snapshot', 'design_read', 'design_edit', 'design_generation', 'pm_tool_search', 'pm_tool_call'];
+
+/** 先核对必需工具，再比较 CLI 全量 54 个工具名。 */
 function toolNames(tools, channel) {
   if (!Array.isArray(tools) || tools.some(tool => typeof tool?.name !== 'string' || !tool.name.trim())) throw new Error(channel + ' 工具目录无效');
   const names = new Set(tools.map(tool => tool.name));
   if (names.size !== tools.length) throw new Error(channel + ' 工具名重复');
-  for (const name of ['project_open', 'method_search', 'method_read', 'artifact_check', 'task_finish', 'runtime_diagnostics', 'design_snapshot', 'design_generation', 'workbench_home', 'workbench_plugins', 'workbench_protocol']) {
+  for (const name of ['project_open', 'method_search', 'method_read', 'artifact_check', 'task_finish', 'runtime_diagnostics', 'design_snapshot', 'design_generation', 'design_measure', 'workbench_home', 'workbench_plugins', 'workbench_protocol', 'workbench_plugin_tools', 'workbench_plugin_skill_read', 'workbench_requests', 'doc_read', 'doc_edit', 'doc_compile_contract', 'pm_tool_search', 'pm_tool_call']) {
     if (!names.has(name)) throw new Error(channel + ' 缺少工具 ' + name);
   }
+  if (names.size !== 54) throw new Error(channel + ' 工具目录应为 54 个工具，实际 ' + names.size);
   return names;
 }
 
@@ -127,16 +185,31 @@ async function probeMcp(binary, root, cliNames) {
     await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pm-studio-setup', version: '1' } });
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
     const listed = await request('tools/list', {});
-    if (!isDeepStrictEqual(cliNames, toolNames(listed.tools, 'MCP'))) throw new Error('CLI 与 MCP 的工具目录不一致');
+    if (!Array.isArray(listed.tools) || listed.tools.length !== coreToolNames.length) throw new Error(`MCP 默认工具目录应为 11 个核心工具，实际 ${listed.tools?.length}`);
+    const listedNames = new Set(listed.tools.map(tool => tool?.name));
+    if (listedNames.size !== coreToolNames.length || coreToolNames.some(name => !listedNames.has(name))) throw new Error('MCP 默认工具目录与 11 个核心工具集合不一致');
+    const coreBytes = Buffer.byteLength(JSON.stringify(listed.tools));
+    if (coreBytes > 9500) throw new Error(`MCP 默认工具目录紧凑 JSON 超过 9,500 B：${coreBytes}`);
+    const search = await request('tools/call', { name: 'pm_tool_search', arguments: { query: 'task_finish' } });
+    if (search.isError) throw new Error('pm_tool_search 真实探活失败');
+    let found;
+    try { found = JSON.parse(search.content?.[0]?.text ?? ''); } catch { throw new Error('pm_tool_search 返回不是有效 JSON'); }
+    if (!found.tools?.some(tool => tool.name === 'task_finish' && tool.input_schema)) throw new Error('pm_tool_search 未返回 task_finish 及其 input_schema');
+    const inventory = await request('tools/call', { name: 'pm_tool_search', arguments: {} });
+    if (inventory.isError) throw new Error('pm_tool_search 空查询探活失败');
+    let listedInventory;
+    try { listedInventory = JSON.parse(inventory.content?.[0]?.text ?? ''); } catch { throw new Error('pm_tool_search 空查询返回不是有效 JSON'); }
+    const inventoryNames = new Set(String(listedInventory.names ?? '').split(/\s+/).filter(Boolean));
+    if (inventoryNames.size !== cliNames.size || [...cliNames].some(name => !inventoryNames.has(name))) throw new Error('CLI 与 MCP 工具目录不一致');
     for (const [name, arguments_] of [['project_open', {}], ['method_search', { query: 'workspace', limit: 1 }], ['method_read', { id: 'workspace-setup' }], ['method_read', { id: 'prototype-plan', reference: 'canvas.md' }], ['method_read', { id: 'prototype-plan', reference: 'design-reuse.md' }], ['workbench_protocol', {}]]) {
       const response = await request('tools/call', { name, arguments: arguments_ });
       if (response.isError) throw new Error(`MCP 工具调用失败：${name}`);
     }
-    const diagnostics = await request('tools/call', { name: 'runtime_diagnostics', arguments: {} });
+    const diagnostics = await request('tools/call', { name: 'pm_tool_call', arguments: { name: 'runtime_diagnostics', arguments: {} } });
     if (diagnostics.isError) throw new Error('MCP 运行诊断调用失败');
     const observation = JSON.parse(diagnostics.content[0].text);
     if (observation.schema_version !== 2 || observation.evidence_boundary?.external_tools !== 'model_declared_not_independently_observed') throw new Error('MCP 运行诊断缺少关联与证据边界协议');
-    return listed.tools.length;
+    return { toolCount: cliNames.size, coreCount: listed.tools.length, coreBytes };
   } finally {
     clearTimeout(timer); child.stdin.destroy();
     if (child.exitCode === null) child.kill('SIGTERM');
@@ -187,7 +260,7 @@ async function main() {
   const jsonPlan = (relative, content) => plan(relative, `${JSON.stringify(content, null, 2)}\n`);
   const skillRoot = projectPath(root, '.agents/skills/pm-studio');
   const skillFiles = ['SKILL.md', 'references/install.md', 'references/hosts.md', 'references/workflow.md', 'references/workbench.md', 'references/design-baseline.md', 'references/design-reuse.md', 'references/verification.md', 'scripts/setup.mjs', 'scripts/hook.mjs', 'scripts/verify-browser.mjs', 'scripts/verify-editability.mjs', 'scripts/request-example.py', 'agents/openai.yaml',
-    'references/canvas.md'];
+    'references/canvas.md', 'references/canvas-advanced.md', 'references/templates/prd-feature.md', 'references/templates/prd-full.md', 'references/templates/prd-logic.md', 'references/templates/research-external.md', 'references/templates/decision-card.md', 'references/templates/feature-list.md', 'references/templates/business-flow.md'];
   // Skill 安装器也能从源码或宿主的独立 Skill 副本运行。
   for (const relative of skillFiles) {
     plan(`.agents/skills/pm-studio/${relative}`, fs.readFileSync(path.join(scriptDir, '..', relative), 'utf8'));
@@ -281,7 +354,10 @@ async function main() {
   plan('.pm-studio/runtime/hook.mjs', fs.readFileSync(path.join(scriptDir, 'hook.mjs'), 'utf8'));
   const ignore = projectPath(root, '.gitignore');
   let ignoreText = fs.existsSync(ignore) ? fs.readFileSync(ignore, 'utf8') : '';
-  for (const entry of ['.pm-studio/runtime/', '.pm-studio/canvas/', '.pm-studio/setup.json', '.tmp/']) {
+  // 项目配置、任务与业务证据可共享，本机缓存、恢复日志和未交接的编辑状态只留在本机。
+  const localState = ['runtime/', 'canvas/', 'setup.json', 'docs/', 'review-cart.json*',
+    'workspace.lock', 'transactions/', 'prepared/', 'workbench/', 'handoffs/', 'tmp/'];
+  for (const entry of [...localState.map(name => '.pm-studio/' + name), '.tmp/']) {
     if (!ignoreText.split(/\r?\n/).includes(entry)) ignoreText += `${ignoreText && !ignoreText.endsWith('\n') ? '\n' : ''}${entry}\n`;
   }
   plan('.gitignore', ignoreText);
@@ -309,9 +385,8 @@ async function main() {
   if (!values.check) {
     fs.mkdirSync(path.dirname(binary), { recursive: true });
     const lock = projectPath(root, '.pm-studio/runtime/setup.lock');
-    const descriptor = fs.openSync(lock, 'wx', 0o600);
+    acquireSetupLock(lock);
     ownedLock = lock;
-    try { fs.writeFileSync(descriptor, `${process.pid}\n`); } finally { fs.closeSync(descriptor); }
     // 在同一文件系统内隔离核验，候选失败时不替换已安装程序。
     if (values.binary || values.source || !fs.existsSync(binary)) {
       staging = fs.mkdtempSync(path.join(runtime, 'candidate-'));
@@ -331,9 +406,35 @@ async function main() {
       }
       for (const file of ['Cargo.toml', 'Cargo.lock', 'build.rs', 'src', 'methods']) if (!fs.existsSync(path.join(source, file))) throw new Error(`源码缺少 ${file}`);
       if (!/^name\s*=\s*"pm-studio"\s*$/m.test(fs.readFileSync(path.join(source, 'Cargo.toml'), 'utf8'))) throw new Error('源码不是 pm-studio Rust 包');
-      if (fs.existsSync(path.join(source, '.git'))) sourceRevision = run('git', ['-C', source, 'rev-parse', 'HEAD'], root).trim();
-      console.error('正在构建项目内 PM Studio 程序……');
-      run('cargo', ['install', '--path', source, '--locked', '--force', '--root', staging], root, 1200000);
+      const state = sourceState(source);
+      sourceRevision = state.revision;
+      let cached = null;
+      if (state.clean && state.revision && state.version) {
+        const pathInCache = sharedCacheBinary(state.version, state.revision);
+        try {
+          if (fs.existsSync(pathInCache) && run(pathInCache, ['--version'], root).trim() === `pm-studio ${state.version}`) cached = pathInCache;
+        } catch {}
+      }
+      if (cached) {
+        writeAtomic(candidate, fs.readFileSync(cached));
+        fs.chmodSync(candidate, 0o755);
+        console.error('已复用本机同版本同源码修订的共享缓存程序。');
+      } else {
+        // 只复用仓库既有 target 或本机共享编译目录；绝不把 Rust 目标文件落进项目。
+        const targetDir = process.env.CARGO_TARGET_DIR ? path.resolve(process.env.CARGO_TARGET_DIR) : path.join(studioHome, 'cache', 'cargo-target');
+        fs.mkdirSync(targetDir, { recursive: true });
+        console.error('正在构建 PM Studio 程序（共享编译目录）……');
+        run('cargo', ['build', '--locked'], source, 1200000, { CARGO_TARGET_DIR: targetDir });
+        const built = path.join(targetDir, 'debug', process.platform === 'win32' ? 'pm-studio.exe' : 'pm-studio');
+        if (!fs.existsSync(built)) throw new Error('cargo build 未生成 pm-studio 可执行文件');
+        writeAtomic(candidate, fs.readFileSync(built));
+        fs.chmodSync(candidate, 0o755);
+        if (state.clean && state.revision && state.version) {
+          const pathInCache = sharedCacheBinary(state.version, state.revision);
+          writeAtomic(pathInCache, fs.readFileSync(built));
+          fs.chmodSync(pathInCache, 0o755);
+        }
+      }
     }
   }
   const version = run(candidate, ['--version'], root).trim();
@@ -358,7 +459,8 @@ async function main() {
     const name = path.basename(root), id = name.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 64) || 'product';
     run(candidate, ['--root', root, 'call', 'project_open', '--input', JSON.stringify({ initialize: { schema_version: 1, id, name, mode: values.mode, data_root: 'pm', personal_roots: [] } })], root);
   }
-  const toolCount = await probeMcp(candidate, root, cliNames);
+  const probe = await probeMcp(candidate, root, cliNames);
+  const toolCount = probe.toolCount;
   if (!values.check) {
     // 所有配置先验证并形成计划，临近写入再核对并发修改。
     for (const [file, item] of plans) {
@@ -380,8 +482,10 @@ async function main() {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.symlinkSync(process.platform === 'win32' ? skillRoot : target, file, process.platform === 'win32' ? 'junction' : 'dir');
     }
+    // 旧版把完整 Rust 源码与 target 留在项目里（约 416 MB）。升级成功即回收；构建目录已改到共享缓存。
+    fs.rmSync(path.join(root, '.pm-studio/runtime/source'), { recursive: true, force: true });
   }
-  const report = { schema_version: 1, root, binary, version, provenance: { source: values.binary ? null : values.source ? path.resolve(values.source) : previous.provenance?.source ?? null, source_revision: sourceRevision, binary_sha256: createHash('sha256').update(fs.readFileSync(binary)).digest('hex') }, verification: { cli: 'passed', mcp: 'passed', tool_count: toolCount },
+  const report = { schema_version: 1, root, binary, version, provenance: { source: values.binary ? null : values.source ? path.resolve(values.source) : previous.provenance?.source ?? null, source_revision: sourceRevision, binary_sha256: createHash('sha256').update(fs.readFileSync(binary)).digest('hex') }, verification: { cli: 'passed', mcp: 'passed', tool_count: toolCount, mcp_core_tool_count: probe.coreCount },
     activation_ready: false, workbuddy_config: workbuddyDirectory ? path.dirname(workbuddyFile) : null, deepseek_hooks: values['deepseek-hooks'],
     hosts: hosts.map(host => ({ host, configuration: 'written',
       registration: host === 'workbuddy' ? (workbuddyFile ? (plans.has(workbuddyFile) ? 'user_registry_written' : 'previous_registry_not_checked') : 'import_required') : host === 'deepseek-harness' ? 'overlay_load_required' : 'project_config_written',
@@ -412,7 +516,8 @@ async function main() {
     }
   }
   if (!values.check) writeAtomic(projectPath(root, '.pm-studio/setup.json'), `${JSON.stringify(report, null, 2)}\n`);
-  console.error(`本地程序与 MCP 协议探测通过（${toolCount} 个工具）。宿主加载、信任与真实会话仍需验收：${path.join(root, '.pm-studio/START.md')}`);
+  console.error(`本地程序与 MCP 协议探测通过（共享 ${toolCount} 个工具；MCP 默认 ${probe.coreCount} 个核心工具 / ${probe.coreBytes} B）。宿主加载、信任与真实会话仍需验收：${path.join(root, '.pm-studio/START.md')}`);
+  if (!values.check) console.error('若本机运行着旧版 pm-studio studio，请重新执行一次 pm-studio studio：新版会在原端口无缝接管旧实例。');
   for (const host of report.hosts) console.error(`${host.host}: ${host.registration}${host.native_discovery ? ` / ${host.native_discovery}` : ''}；${host.action}`);
   console.log(JSON.stringify(report, null, 2));
 }

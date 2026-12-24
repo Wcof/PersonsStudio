@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { request, setup, screenshot, stop, thumbnail, pluginViewRoot } from "./projects.mjs";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { request, setup, screenshot, sourceAsset, stop, thumbnail, pluginViewRoot, registerRoots } from "./projects.mjs";
 
 const assets = {
   "/": "text/html",
@@ -21,8 +23,16 @@ const assets = {
   "/plugin_host.mjs": "text/javascript",
   "/slots.mjs": "text/javascript",
   "/prd_view.mjs": "text/javascript",
+  "/prd_editor.mjs": "text/javascript",
   "/discovery_view.mjs": "text/javascript",
   "/verify_view.mjs": "text/javascript",
+  "/handoff_bar.mjs": "text/javascript",
+  "/mermaid_lite.mjs": "text/javascript",
+  "/overview_view.mjs": "text/javascript",
+  "/review_cart.mjs": "text/javascript",
+  "/lightbox.mjs": "text/javascript",
+  "/features_view.mjs": "text/javascript",
+  "/flows_view.mjs": "text/javascript",
 };
 function reply(res, status, data, type = "application/json") {
   const binaryImage = type.startsWith("image/") && type !== "image/svg+xml";
@@ -31,7 +41,13 @@ function reply(res, status, data, type = "application/json") {
   });
   res.end(type === "application/json" ? JSON.stringify(data) : data);
 }
-export async function start(binary, args) {
+export async function start(binary, args, instance = {}) {
+  const instanceToken = instance.instanceToken || "";
+  const instanceFile = path.join(
+    process.env.PM_STUDIO_HOME || path.join(os.homedir(), ".pm-studio"),
+    "workbench",
+    "studio-instance.json",
+  );
   // 首页和项目所需的小型静态资源随进程保留，读取项目时无需访问它们。
   const pages = new Map(
     Object.keys(assets).map((route) => {
@@ -40,6 +56,7 @@ export async function start(binary, args) {
     }),
   );
   let origin;
+  let roots = [];
   const httpd = http.createServer(async (req, res) => {
     res.setHeader(
       "Content-Security-Policy",
@@ -52,9 +69,45 @@ export async function start(binary, args) {
     if ("http://" + req.headers.host !== origin) return reply(res, 403, {});
     const route = new URL(req.url, origin).pathname;
     try {
+      if (req.method === "GET" && route === "/api/health")
+        return reply(res, 200, {
+          ok: true,
+          pid: process.pid,
+          version: instance.version,
+          binary_sha256: instance.binarySha256,
+          origin,
+        });
       if (req.method === "GET" && pages.has(route))
         return reply(res, 200, pages.get(route), assets[route]);
       if (route === "/favicon.ico") return res.writeHead(204).end();
+      if (req.method === "POST" && route === "/api/register_roots") {
+        const supplied = req.headers["x-pm-studio-instance-token"];
+        const actual = Buffer.from(typeof supplied === "string" ? supplied : "");
+        const expected = Buffer.from(instanceToken);
+        if (
+          req.headers.host !== new URL(origin).host ||
+          expected.length === 0 ||
+          actual.length !== expected.length ||
+          !timingSafeEqual(actual, expected)
+        )
+          return reply(res, 403, {});
+        let size = 0;
+        const chunks = [];
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 65536) return reply(res, 413, { error: "请求过大" });
+          chunks.push(chunk);
+        }
+        let input;
+        try {
+          input = JSON.parse(Buffer.concat(chunks).toString());
+        } catch {
+          return reply(res, 400, { error: "请求无效" });
+        }
+        const added = registerRoots(input?.roots);
+        for (const root of added) if (!roots.includes(root)) roots.push(root);
+        return reply(res, 200, { roots: added });
+      }
       const pluginView = route.match(/^\/plugin-view\/([a-z0-9-]+)\/(.+)$/);
       if (req.method === "GET" && pluginView) {
         const pluginId = pluginView[1];
@@ -137,6 +190,24 @@ export async function start(binary, args) {
         req.headers["sec-fetch-site"] === "same-origin"
       )
         return reply(res, 200, screenshot(shot[1], shot[2]), "image/png");
+      const sourceImage = route.match(
+        /^\/source-asset\/([a-f0-9]{24})\/([A-Za-z0-9_-]{1,100})\/([^/]+)$/,
+      );
+      if (req.method === "GET" && sourceImage) {
+        if (req.headers["sec-fetch-site"] !== "same-origin") return reply(res, 403, {});
+        let filename;
+        try {
+          filename = decodeURIComponent(sourceImage[3]);
+        } catch {
+          return reply(res, 404, { error: "参考图不存在" });
+        }
+        try {
+          const { bytes, type } = sourceAsset(sourceImage[1], sourceImage[2], filename);
+          return reply(res, 200, bytes, type);
+        } catch {
+          return reply(res, 404, { error: "参考图不存在" });
+        }
+      }
       if (
         req.method !== "POST" ||
         req.headers.origin !== origin ||
@@ -146,7 +217,12 @@ export async function start(binary, args) {
         return reply(res, 403, {});
       let size = 0;
       const chunks = [];
-      const bodyLimit = route === "/api/doc_edit" ? 512 * 1024 : 65536;
+      const bodyLimit =
+        route === "/api/doc_edit"
+          ? 512 * 1024
+          : route === "/api/source_asset_upload"
+            ? 8 * 1024 * 1024
+            : 65536;
       for await (const chunk of req) {
         size += chunk.length;
         if (size > bodyLimit) return reply(res, 413, { error: "请缩短输入后重试" });
@@ -173,17 +249,53 @@ export async function start(binary, args) {
   httpd.listen(port, "127.0.0.1");
   await once(httpd, "listening");
   origin = "http://127.0.0.1:" + httpd.address().port;
-  const roots = setup(binary, args.filter((s) => s !== "--no-open"), origin);
+  roots = setup(binary, args.filter((s) => s !== "--no-open"), origin);
+  // 全局实例登记供同版本复用和异版本原地接管；权限 0o600，内容仅本机可读。
+  fs.mkdirSync(path.dirname(instanceFile), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    instanceFile,
+    JSON.stringify({
+      schema_version: 1,
+      pid: process.pid,
+      port: httpd.address().port,
+      origin,
+      version: instance.version,
+      binary_sha256: instance.binarySha256,
+      instance_token: instanceToken,
+      started_at: Date.now(),
+    }),
+    { mode: 0o600 },
+  );
+  fs.chmodSync(instanceFile, 0o600);
+  const cleanupInstance = () => {
+    try {
+      const current = JSON.parse(fs.readFileSync(instanceFile, "utf8"));
+      if (current.pid === process.pid) fs.unlinkSync(instanceFile);
+    } catch {
+      /* 已被接管或清除 */
+    }
+  };
+  process.once("exit", cleanupInstance);
   const url = origin + "/";
   console.log(JSON.stringify({ studio: url }));
   if (!args.includes("--no-open")) {
+    let openUrl = url;
+    const requested = args.filter((item) => item !== "--no-open" && !item.startsWith("--"));
+    if (requested.length === 1) {
+      try {
+        const root = fs.realpathSync(path.resolve(requested[0]));
+        openUrl = url + "#open=" + createHash("sha256").update(root).digest("hex").slice(0, 24);
+      } catch {
+        /* 非法路径交给工作台提示 */
+      }
+    }
     const child = spawn(
       process.platform === "darwin"
         ? "open"
         : process.platform === "win32"
           ? "explorer.exe"
           : "xdg-open",
-      [url],
+      [openUrl],
       { stdio: "ignore" },
     );
     child.on("error", () => console.error("请在浏览器打开 " + url));
@@ -193,6 +305,7 @@ export async function start(binary, args) {
     httpd.close();
     httpd.closeAllConnections();
     stop();
+    cleanupInstance();
   }
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

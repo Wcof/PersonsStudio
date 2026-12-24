@@ -7,7 +7,15 @@ import { presentation, prototypeArchive } from './package.mjs';
 export async function render(base, preview, state, { id, size, format }, root, maxEdge = Infinity) {
   const board = state.boards.find((row) => row.id === id);
   ensure(board && ['png', 'pdf', 'pptx', 'zip'].includes(format));
-  if (format === 'zip') return prototypeArchive(root, state);
+  if (format === 'zip') {
+    // v4.2 WP6：隐藏证据目录（.evidence/.check-*）不能混入 ZIP 交付包。
+    const hashes = Object.fromEntries(
+      Object.entries(state.hashes || {}).filter(([file]) =>
+        !String(file).split('/').some((part) => part.startsWith('.') || part === 'node_modules'),
+      ),
+    );
+    return prototypeArchive(root, { ...state, hashes });
+  }
   let chromium;
   try {
     ({ chromium } = createRequire(path.join(base, 'package.json'))(

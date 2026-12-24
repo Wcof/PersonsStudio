@@ -167,6 +167,18 @@ pub fn validate_plan(plan: &PrototypePlan, inputs: &BTreeMap<String, String>) ->
             "引用研究或用户设计依据，规划角色、状态连续性和完整任务路径",
         ));
     }
+    if plan.pages.len() >= 2 {
+        let first = &plan.pages[0];
+        if plan.pages.iter().all(|page| {
+            page.primary_job == first.primary_job && page.required_text == first.required_text
+        }) {
+            return Err(StudioError::new(
+                "INVALID_DESIGN_PLAN",
+                "多页原型的所有页面 primary_job 与 required_text 完全相同",
+                "逐页填写差异化的核心任务、必填文案与页面动作，避免复制套话",
+            ));
+        }
+    }
     let mut ids = BTreeSet::new();
     for page in &plan.pages {
         if !ids.insert(&page.id)
@@ -331,6 +343,122 @@ pub fn inspect(content: &str, plan: &PrototypePlan) -> StudioResult<Vec<String>>
         }
     }
     Ok(findings)
+}
+
+/// 多页原型必须真正呈现多块画板：独立顶层 HTML，或同一 HTML 配合带唯一 state 的 canvas.json。
+pub fn validate_presentation(
+    workspace: &crate::workspace::Workspace,
+    plan: &PrototypePlan,
+    path: &str,
+    prototype_pages: &BTreeMap<String, String>,
+) -> StudioResult<()> {
+    if plan.pages.len() < 2 {
+        return Ok(());
+    }
+    let files: BTreeSet<&str> = if prototype_pages.is_empty() {
+        BTreeSet::from([path])
+    } else {
+        prototype_pages.values().map(String::as_str).collect()
+    };
+    if files.len() > 1 {
+        return Ok(());
+    }
+    let collapse = || {
+        StudioError::new(
+            "SINGLE_BOARD_COLLAPSE",
+            path,
+            "多页原型须拆为独立多页 HTML，或在原型目录补充带 ?state= 的 canvas.json 多画板声明",
+        )
+    };
+    let page_path = files.into_iter().next().ok_or_else(collapse)?;
+    let directory = page_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let file_name = page_path.rsplit('/').next().unwrap_or(page_path);
+    let canvas_path = format!("{directory}/canvas.json");
+    if !workspace.exists(&canvas_path)? {
+        return Err(collapse());
+    }
+    let config: serde_json::Value =
+        serde_json::from_str(&workspace.read(&canvas_path)?).map_err(|_| collapse())?;
+    if config.get("version") != Some(&serde_json::json!(1)) {
+        return Err(collapse());
+    }
+    let mut states = BTreeSet::new();
+    let mut boards = 0usize;
+    if let Some(pages) = config.get("pages").and_then(serde_json::Value::as_array) {
+        for page in pages {
+            if page.get("file").and_then(serde_json::Value::as_str) != Some(file_name) {
+                continue;
+            }
+            let Some(map) = page.get("states").and_then(serde_json::Value::as_object) else {
+                continue;
+            };
+            for (key, value) in map {
+                if key.is_empty()
+                    || key.len() > 64
+                    || key
+                        .chars()
+                        .any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                    || value.as_str().is_none_or(|text| text.trim().is_empty())
+                    || !states.insert(key.clone())
+                {
+                    return Err(collapse());
+                }
+                boards += 1;
+            }
+        }
+    }
+    if boards < plan.pages.len() {
+        return Err(collapse());
+    }
+    // prototype_pages 非空时已逐项对应计划页面；否则要求 state 键逐项覆盖页面计划。
+    if prototype_pages.is_empty()
+        && plan
+            .pages
+            .iter()
+            .any(|page| !states.contains(page.id.as_str()))
+    {
+        return Err(collapse());
+    }
+    // HTML 及其引用的脚本必须真的读取 state 查询参数来切换视图。
+    let html = workspace.read(page_path)?;
+    let document = Html::parse_document(&html);
+    let mut texts = vec![html];
+    if let Ok(scripts) = Selector::parse("script[src]") {
+        for element in document.select(&scripts) {
+            let Some(src) = element.value().attr("src") else {
+                continue;
+            };
+            if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:")
+            {
+                continue;
+            }
+            let mut parts: Vec<&str> = page_path.split('/').collect();
+            parts.pop();
+            for part in src.split(['?', '#']).next().unwrap_or("").split('/') {
+                match part {
+                    "" | "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    other => parts.push(other),
+                }
+            }
+            let relative = parts.join("/");
+            if workspace.exists(&relative)? {
+                texts.push(workspace.read(&relative)?);
+            }
+        }
+    }
+    let combined = texts.join("\n");
+    if !combined.contains("state")
+        || !(combined.contains("URLSearchParams")
+            || combined.contains("location.search")
+            || combined.contains("location.hash")
+            || combined.contains("searchParams"))
+    {
+        return Err(collapse());
+    }
+    Ok(())
 }
 
 fn visible(element: scraper::ElementRef<'_>) -> bool {

@@ -74,17 +74,20 @@ const timeCase = { id: 'window', check: 'browser_interaction', steps: [
     { action: 'advance_time', milliseconds: 1000 }, click('#retry'), observe('after'),
   ], assertions: [equal('blocked', '/blocked/text', '429'), equal('before', '/before/text', '429'), equal('boundary', '/boundary/text', '200'), equal('after', '/after/text', '200')] };
 
-async function runFixture(fault, selectedCases, { check = 'browser_interaction', viewports = [{ id: 'desktop', width: 1920, height: 1080, source_ref: null }] } = {}) {
+async function runFixture(fault, selectedCases, { check = 'browser_interaction', viewports = [{ id: 'desktop', width: 1920, height: 1080, source_ref: null }], preview = false, pages = [], page = null, extraPages = [], staleAfterManifest = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-studio-browser-'));
   try {
     await fs.mkdir(path.join(root, 'pm/artifacts'), { recursive: true });
     const html = product(fault);
     await fs.writeFile(path.join(root, 'pm/artifacts/app.html'), html);
-    const manifest = { schema_version: 3, verification_digest: hash('isolated-runner-fixture'), id: 'product', kind: 'prototype', path: 'pm/artifacts/app.html', artifact_digest: hash(html), file_digests: { 'pm/artifacts/app.html': hash(html) }, prototype_pages: { app: 'pm/artifacts/app.html' }, prototype_plan: { pages: [{ id: 'app' }], viewports }, verification_cases: selectedCases.map(c => ({ ...c, expected: Object.fromEntries(c.assertions.map(a => [a.id, true])) })) };
+    const pageIds = ['app', ...extraPages];
+    const manifest = { schema_version: 3, verification_digest: hash('isolated-runner-fixture'), id: 'product', kind: 'prototype', path: 'pm/artifacts/app.html', artifact_digest: hash(html), file_digests: { 'pm/artifacts/app.html': hash(html) }, prototype_pages: Object.fromEntries(pageIds.map(id => [id, 'pm/artifacts/app.html'])), prototype_plan: { pages: pageIds.map(id => ({ id })), viewports }, verification_cases: selectedCases.map(c => ({ ...c, expected: Object.fromEntries(c.assertions.map(a => [a.id, true])) })) };
     await fs.writeFile(path.join(root, 'manifest.json'), JSON.stringify(manifest));
-    const result = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/run', check, playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+    if (staleAfterManifest) await fs.writeFile(path.join(root, 'pm/artifacts/app.html'), html + '<!-- preview edit -->');
+    const result = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/.evidence/product/run', check, playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium', preview, pages, page });
     const report = JSON.parse(await fs.readFile(path.join(root, result.report.evidence[0])));
-    return { ...result, reportData: report };
+    const observationLog = JSON.parse(await fs.readFile(path.join(root, report.results[0].evidence[0])));
+    return { ...result, reportData: report, observations: observationLog.observations };
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 }
 
@@ -94,7 +97,7 @@ test('a registered observation captures the actual input and keyboard focus in t
     fill('#name', '预约'), { action: 'observe', id: 'field', selector: '#name', screenshot: true },
   ], assertions: [equal('value', '/field/value', '预约'), equal('visible', '/field/in_viewport', true),
     equal('focus', '/field/focused', true), equal('usable', '/field/enabled', true),
-    equal('image', '/field/screenshot', 'pm/artifacts/run/focus-field.png')] }]);
+    equal('image', '/field/screenshot', 'pm/artifacts/.evidence/product/run/focus-field.png')] }]);
   assert.equal(result.report.status, 'passed', JSON.stringify(result));
 });
 
@@ -111,7 +114,7 @@ test('a mismatch with no execution error points to evidence without echoing capt
   assert.equal(result.report.status, 'failed');
   assert.deepEqual(result.errors[0].errors, []);
   assert.deepEqual(result.failures, [{ case_id: 'draft', assertion_id: 'saved', pointer: '/field/value',
-    operator: 'equal', expected: true, actual: false, evidence: 'pm/artifacts/run/draft.observations.json' }]);
+    operator: 'equal', expected: true, actual: false, evidence: 'pm/artifacts/.evidence/product/run/draft.observations.json' }]);
 });
 
 test('registered CLI contracts accept browser observations and reject relabelled failures', async () => {
@@ -130,15 +133,15 @@ test('registered CLI contracts accept browser observations and reject relabelled
       reviews.find(review => review.check === 'layout').assertions = [equal('observed', '/measured', 1)];
       await fs.writeFile(path.join(root, 'pm/artifacts/rules.json'), JSON.stringify([{ id: 'auth', source_refs: ['user'], decision: 'Invalid keys fail without billing', status: 'decided', actor: 'Developer', precondition: 'Approved app', effect: 'Valid call increments usage', failure: 'Unknown or disabled credentials rejected' }]));
       write('artifact_register', { id: 'product', kind: 'prototype', path: 'pm/artifacts/app.html', rule_contract: 'pm/artifacts/rules.json', inputs: ['user'], input_digests: { user: call('context_read', { id: 'user' }).digest }, checks: [], prototype_plan: { design_basis: 'Isolated desktop test', design_refs: ['user'], tokens: { text: '#111' }, state_model: 'One application ID shared by credentials, audit and usage', pages: [{ id: 'app', audience: 'Developer and operator', layout: 'Desktop test controls', primary_job: 'Complete onboarding', trace_refs: ['user'], required_text: ['Create'], actions: ['Create'], states: ['live'] }], journeys: [{ id: 'lifecycle', actor: 'Developer', object: 'New app', precondition: 'No app', steps: [{ page: 'app', action: 'Create', state: 'live' }], outcome: 'Approved app can call; invalid keys fail' }] }, verification_cases: [...businessCases, ...reviews], business_rules: [{ id: 'auth', source_refs: ['user'], decision: 'Invalid keys fail without billing', status: 'decided', actor: 'Developer', precondition: 'Approved app', effect: 'Valid call increments usage', failure: 'Unknown or disabled credentials rejected', success_case: 'lifecycle', failure_case: 'auth-and-meter', no_failure_reason: null }] });
-      const manifest = call('artifact_status', { id: 'product' }).manifest;
+      const manifest = call('artifact_status', { id: 'product', verbose: true }).manifest;
       await fs.writeFile(path.join(root, 'manifest.json'), JSON.stringify(manifest));
-      const result = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/run', playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+      const result = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/.evidence/product/run', playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
       write('artifact_check', { id: 'product', reports: [result.report] });
-      const status = call('artifact_status', { id: 'product' });
+      const status = call('artifact_status', { id: 'product', verbose: true });
       assert.equal(status.manifest.reports.find(r => r.check === 'browser_interaction').status, fault ? 'failed' : 'passed');
       assert.equal(status.passed, false, 'Unperformed visual and accessibility reviews remain incomplete');
       if (!fault) {
-        const layout = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/layout', check: 'layout', playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+        const layout = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/.evidence/product/layout', check: 'layout', playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
         write('artifact_check', { id: 'product', reports: [layout.report] });
         const checked = call('artifact_status', { id: 'product' });
         assert.equal(checked.missing_or_failed_checks.includes('layout'), false);
@@ -211,8 +214,45 @@ test('literal Python and executing JavaScript examples expose their real body an
       const assertions = [equal('body', '/request/body/event_type', 'created')];
       if (language === 'node') assertions.push(equal('query', '/request/query/user_id/0', '42'));
       await fs.writeFile(path.join(root, 'manifest.json'), JSON.stringify({ schema_version: 3, verification_digest: hash('isolated-runner-fixture'), id: 'examples', kind: 'prototype', path: 'pm/artifacts/app.html', artifact_digest: hash(html), file_digests: { 'pm/artifacts/app.html': hash(html) }, prototype_pages: { app: 'pm/artifacts/app.html' }, prototype_plan: { pages: [{ id: 'app' }], viewports: [{ id: 'desktop', width: 1920, height: 1080 }] }, verification_cases: [{ id: 'example', check: 'browser_interaction', assertions, expected: Object.fromEntries(assertions.map(a => [a.id, true])), steps: [{ action: 'open', page: 'app' }, { action: 'request_example', id: 'request', selector: '#code', language }] }] }));
-      const result = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/run', playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+      const result = await runBrowserVerification({ root, manifestPath: 'manifest.json', outputDir: 'pm/artifacts/.evidence/product/run', playwrightModule: process.env.PM_STUDIO_PLAYWRIGHT, channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
       assert.equal(result.report.status, 'passed', JSON.stringify(result));
     } finally { await fs.rm(root, { recursive: true, force: true }); }
   }
+});
+
+test('v47 observe count>1 returns an explicit selector warning instead of silent visible:false', async () => {
+  const result = await runFixture('', [{
+    id: 'ambiguous', check: 'browser_interaction',
+    steps: [{ action: 'open', page: 'app' }, { action: 'observe', id: 'dupe', selector: 'button' }],
+    assertions: [{ id: 'count', pointer: '/dupe/count', operator: 'at_least', operand: { kind: 'literal', value: 2 } }],
+  }]);
+  assert.equal(result.report.status, 'passed');
+  assert.equal(result.observations.dupe.count > 1, true);
+  assert.equal(result.observations.dupe.visible, false);
+  assert.equal(result.observations.dupe.warning, `selector matched ${result.observations.dupe.count} elements; use a unique #id selector`);
+});
+
+test('v47 preview and page filter run latest disk source without weakening formal hash checks', async () => {
+  const one = [{ ...cases[0], id: 'only-app' }];
+  await assert.rejects(
+    () => runFixture('', one, { staleAfterManifest: true }),
+    /Artifact changed: pm\/artifacts\/app\.html/,
+  );
+  const preview = await runFixture('', one, { staleAfterManifest: true, preview: true });
+  assert.equal(preview.preview, true);
+  assert.equal(preview.report.preview, true);
+  assert.equal(preview.report.status, 'passed');
+  assert.equal(preview.reportData.target_digest, hash(product('') + '<!-- preview edit -->'));
+
+  const twoCases = [
+    { ...cases[0], id: 'only-app' },
+    { id: 'only-other', check: 'browser_interaction', steps: [{ action: 'open', page: 'other' }, observe('result')], assertions: [equal('text', '/result/text', 'ready')] },
+  ];
+  const filtered = await runFixture('', twoCases, { extraPages: ['other'], preview: true, pages: ['other'] });
+  assert.equal(filtered.report.status, 'passed');
+  assert.equal(filtered.reportData.results.length, 1);
+  assert.equal(filtered.reportData.results[0].case_id, 'only-other');
+  assert.equal(filtered.report.preview, true);
+  const byComma = await runFixture('', twoCases, { extraPages: ['other'], preview: true, page: 'app,other' });
+  assert.equal(byComma.reportData.results.length, 2);
 });

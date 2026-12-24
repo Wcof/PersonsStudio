@@ -73,6 +73,49 @@ const statusNote = (task) =>
   ['waiting_input', 'waiting_capability', 'failed', 'cancelled'].includes(task.status)
     ? task.history.at(-1)?.summary
     : null;
+function taskStats(data, t) {
+  const artifacts = data.artifacts.filter((a) => (t.contract.artifacts || []).includes(a.id));
+  const boards = artifacts
+    .filter((a) => a.kind === 'prototype')
+    .reduce((sum, a) => sum + (a.plan?.pages?.length || Object.keys(a.pages || {}).length), 0);
+  const reports = artifacts.flatMap((a) => a.reports || []);
+  const unresolved = new Set(Object.values(t.results || {}).flatMap((result) => result.unresolved || [])).size;
+  const research = new Set([...(t.inputs || []), ...Object.values(t.results || {}).flatMap((result) => result.source_refs || [])]).size;
+  return {
+    research,
+    prd: artifacts.filter((a) => a.kind === 'document').length,
+    boards,
+    machine: reports.filter((report) => report.trust_tier === 'machine').length,
+    ai: reports.filter((report) => report.trust_tier !== 'machine').length,
+    unresolved,
+  };
+}
+function taskBrief(data, t, go) {
+  const stats = taskStats(data, t);
+  return box(
+    'task-brief panel',
+    el('h3', '', '任务交付摘要'),
+    box(
+      'task-brief-links',
+      btn('调研结论 ' + stats.research + ' 条', () => go('discovery'), 'link task-brief-link'),
+      btn('PRD ' + stats.prd + ' 篇', () => go('docs'), 'link task-brief-link'),
+      btn('原型画板 ' + stats.boards + ' 块', () => go('designs'), 'link task-brief-link'),
+      btn('验收摘要：机器实测 ' + stats.machine + ' · AI 自评 ' + stats.ai, () => go('verify'), 'link task-brief-link'),
+      btn('待确认项 ' + stats.unresolved + ' 条', () => go('verify'), 'link task-brief-link'),
+    ),
+  );
+}
+function taskDiagnostics(data, t, go) {
+  const log = data.events.filter((e) => e.task === t.id);
+  const details = el(
+    'details',
+    { className: 'fold task-diagnostics task-log', id: 'task-diagnostics-' + t.id },
+    el('summary', '', '运行诊断（执行记录，面向排错）', log.length ? ' · ' + log.length : ''),
+    log.length ? log.slice(0, 3).map((e) => eventRow(e)) : small('暂无与本任务关联的执行记录'),
+    log.length > 0 ? textButton('查看全部', () => go('events', t.id)) : null,
+  );
+  return details;
+}
 function taskRow(t, go, summary) {
   const count = t.contract.artifacts.length;
   const info = [count ? count + ' 项交付目标' : '任务讨论', date(t.updated, true)];
@@ -129,6 +172,12 @@ function tasks(data, go, filter = '') {
     }
     for (const [state, count] of groups) items.push(count + ' 项' + label(state));
     if (events.has(t.id)) items.push(events.get(t.id) + ' 条执行记录');
+    const stats = taskStats(data, t);
+    items.push('调研结论 ' + stats.research + ' 条');
+    items.push('PRD ' + stats.prd + ' 篇');
+    items.push('原型画板 ' + stats.boards + ' 块');
+    items.push('机器实测 ' + stats.machine + ' · AI 自评 ' + stats.ai);
+    items.push('待确认项 ' + stats.unresolved + ' 条');
     return items.join(' · ');
   }
   return stack(
@@ -340,7 +389,6 @@ function taskDetail(data, t, go) {
   const unresolved = [...new Set(stages.flatMap(([, r]) => r.unresolved))];
   const parent = data.tasks.find((x) => x.id === c.parent_id);
   const note = statusNote(t);
-  const log = data.events.filter((e) => e.task === t.id);
   return stack(
     box(
       'task-intro',
@@ -354,19 +402,16 @@ function taskDetail(data, t, go) {
       unresolved.length > 0 && box('notice', el('strong', '', '待确认'), bullets(unresolved)),
       !unresolved.length && note && box('notice', el('strong', '', '最近一次任务记录'), el('p', '', note)),
     ),
+    taskBrief(data, t, go),
     box(
       'columns task-detail',
       stack(
         taskTimeline(data, t, stages, go),
-        box(
-          'panel task-log',
-          heading('执行记录', log.length > 0 && textButton('查看全部', () => go('events', t.id)), log.length),
-          log.length ? log.slice(0, 3).map((e) => eventRow(e)) : small('暂无与本任务关联的执行记录'),
-        ),
         linkedTasks(data, go, (x) => x.contract.parent_id === t.id),
       ),
       stack(taskReview(data, c, stages, go), taskResearch(data, t, stages, go)),
     ),
+    taskDiagnostics(data, t, go),
   );
 }
 

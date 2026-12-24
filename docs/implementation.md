@@ -1,6 +1,33 @@
-# PM Studio 2.0 实施清单
+# PM Studio 实施清单
 
-用户于 2026-12-03 确认 D2 并授权开发、项目改名和 GitHub 仓库改名。基线固定为 `4e87e95cf15355561a84b108ea9ebae860437ee7`。开发采用 Repository Quality Guard 0.22.6 的 normal 模式，默认 Profile。
+用户于 2026-12-03 确认 D2 并授权开发、项目改名和 GitHub 仓库改名。2.0 开发基线为 `4e87e95cf15355561a84b108ea9ebae860437ee7`。开发采用 Repository Quality Guard 0.22.6 的 normal 模式，默认 Profile。
+
+## 4.9 架构与写入职责
+
+[架构图](pm-studio-architecture.html#architecture) 展示宿主与工作台共用项目的过程。[领域术语](../CONTEXT.md) 区分 A 面的读取范围与 B 面的展示层级。工作台通过 `src/workbench.rs` 的插件声明和 `src/studio/slots.mjs` 渲染项目入口。`src/studio/projects.mjs` 将界面请求交给本地核心。
+
+| 操作 | 实现入口 | 校验与结果 |
+| --- | --- | --- |
+| 编辑文档、清单与流程 | `src/doc.rs`、`src/workspace.rs` | M1 核对版本，提交正文、可同步规则与编辑历史。清单和流程按打开编辑器时的摘要校验。 |
+| 修改画布 | `src/design.rs`、`src/canvas/project.mjs` | M7 画布事务检查修订和指纹或文件摘要。宿主在快速模式直接写静态页面的范围见 [任务协议](../.agents/skills/pm-studio/references/workflow.md)。 |
+| 移交评审意见 | `src/studio/review_cart.mjs`、`src/canvas/studio.mjs`、`src/workbench/requests.rs` | 批量打包和选区直派都进入派单队列。宿主认领画布派单时核对文件摘要和过期标记。 |
+| 核对交付 | `src/delivery.rs`、`src/delivery/verification.rs`、`src/delivery/signoff.rs` | M4 核对产物和证据。人工签收通过 M1 写入 `signoffs/`，按登记的产物摘要判定是否过期。M2 独立检查任务完成条件。 |
+
+### 人工签收和当前文件的版本
+
+宿主通过 `workbench_requests` 回写派单结果。M4 的 `artifact_status` 读取当前文件，核对登记时的产物、来源与证据摘要。`current` 表示这些内容是否仍匹配，`passed` 还要求检查齐全、通过且契约校验成功。人工签收由产品经理在工作台提交，`signoff::view` 比较签收时和当前登记的 `artifact_digest`。M2 在结束任务时另行检查完成条件。
+
+4.9.0 的验收页由 `overallState()` 根据 M4 当前状态与人工签收记录生成总签收文案。`deliveryLabel()` 先核对签收绑定的产物摘要，再按 `progress.stale_inputs` 区分变化来源：原稿、规则契约或来源发生变化时提示重新登记；变化仅落在 `report.evidence_digests` 所列验收证据时提示复验，不要求重新登记。验收页与导出交付验收单共用这一判断。下表记录同一份文档在各阶段刷新后的状态。
+
+| 操作 | M4 文件匹配 | M4 检查通过 | 旧签收过期 | 验收页总签收文案 |
+| --- | --- | --- | --- | --- |
+| 登记文档并完成人工签收，尚未检查 | 是 | 否 | 否 | 人工已签收 · 待复验 |
+| 修改正文，登记记录仍指向旧版 | 否 | 否 | 否 | 原稿或来源已变更 · 需重新登记 |
+| 重新登记新版，等待复验 | 是 | 否 | 是 | 已过期需重验 |
+| 复验通过并重新逐项签收 | 是 | 是 | 否 | 人工已验收 · 可交付 |
+| 仅修改验收证据文件 | 否 | 否 | 否 | 验收证据已变更 · 需复验 |
+
+正式交付时，先核对当前文件和本次检查结果，再确认签收所对应的版本。实现见 [交付状态](../src/delivery.rs)、[人工签收](../src/delivery/signoff.rs) 和 [验收页](../src/studio/verify_view.mjs)。
 
 ## 范围与目录
 
@@ -10,11 +37,15 @@
 
 开发构建遵循最小重建：Rust 检查、测试、Clippy 与安装共用仓库 `target/` 和增量缓存，不新建多个 target 或反复构建复制新包，仅在源码确实变化时增量编译。项目内已安装程序需要更新时，直接替换正在使用的 `.pm-studio/runtime/bin/pm-studio`，不保留多份新构建副本。只有旧构建产物确实无法复用时，才清理归属明确、可重建且已不用的对应产物；可复用缓存、运行中的程序和用户项目保留。
 
+文档写入在持有工作区锁时基于待保存的正文校验画板绑定，将正文、可同步的契约及对应文档的历史交给 M1 一起提交。历史目录由文档路径摘要确定，通用变更接口不接受该目录。恢复完成后，文档事务保留请求摘要和回执，避免每次保存都在事务目录中永久复制全部撤销历史。历史最多保留 40 条记录、16 个检查点，并受 4 MiB 单文件限制。
+
+仓库质量检查使用 Python 3.12。可在项目内用 `python3.12 -m venv .tmp/quality/venv` 建立隔离环境，使用其中的 Python 运行 [质量工具](../.agents/skills/repository-quality-guard/SKILL.md)。工具按锁文件处理依赖。提交时保持 `metadata/MANIFEST.sha256` 列出的测试快照完整。
+
 ### 项目工作空间
 
-`src/studio.rs` 聚合已有领域记录。`src/studio/` 保存本地服务、浏览器视图、样式和启动器。构建时与随包画布一起嵌入程序，运行时从单进程独占的临时目录加载，退出时回收。浏览器只通过本机服务访问所选项目。最近项目列表独立于业务数据。`tests/project_studio.mjs` 经真实程序和浏览器验收，`.tmp/studio-boards/` 保存本轮只读对照与测试证据。
+`src/studio.rs` 聚合已有领域记录。`src/studio/` 保存本地服务、浏览器视图、样式和启动器。构建时与随包画布一起嵌入程序，运行时从单进程独占的临时目录加载，退出时回收。浏览器只通过本机服务访问所选项目。最近项目列表独立于业务数据。`tests/project_studio.mjs` 是统一测试入口，覆盖服务、发现与项目隔离。`tests/project_studio_fixture.mjs` 管理隔离目录和进程，`tests/project_studio_views.mjs` 覆盖浏览器视图和评审交接。
 
-`studio` 默认打开项目列表。需求与执行仍归原宿主，浏览器没有创建项目或任务的接口。`discovery.mjs` 在独立线程里按真实目录合并候选。遇到独立 Git 仓库或另一个 PM Studio 配置时停止向上匹配。所有入口都检查项目配置、项目级 Skill、安装回执中的目录、CLI 与 MCP 探测结果，以及实际程序的 SHA-256。只验证文件，不调用项目内程序。安装不代表宿主信任或这次会话调用过插件。
+`studio` 默认打开工作台首页，顶部「项目」进入项目列表。需求与执行仍归原宿主，浏览器没有创建项目或任务的接口。`discovery.mjs` 在独立线程里按真实目录合并候选。遇到独立 Git 仓库或另一个 PM Studio 配置时停止向上匹配。所有入口都检查项目配置、项目级 Skill、安装回执中的目录、CLI 与 MCP 探测结果，以及实际程序的 SHA-256。只验证文件，不调用项目内程序。安装不代表宿主信任或这次会话调用过插件。
 
 下表来自本机索引与 `tests/project_studio.mjs` 隔离样例。宿主版本可能改变存储格式。每种来源最多取 4096 条记录。仅提取工作目录与时间，返回已安装项目的来源汇总。JSON 文件可能包含对话字段，解析后丢弃，无正文索引、持久化或传输。数据库按只读模式查询。单个索引不可用时保留其他结果，整轮检索超时则保留显式目录及最近路径。
 
@@ -29,7 +60,7 @@
 
 `status.mjs` 将等待输入、受阻和运行中的任务优先展示。已结束任务的引用失效、验收缺失或读取警告会触发待复核。取消不计入完成，全部取消和无任务单独显示。最近活动取会话、任务、文档和实际调用时间的最大值。项目摘要与留图共用一次核心读取。首页不执行原型脚本，只有用户主动生成封面才加载可信页面。封面只保留在当前进程中，不写入验收记录。
 
-首页在 `library.mjs` 展示项目卡片，双击进入。项目内只设「任务」和「原型」。任务按工作流顺序展示执行阶段，将交付验收、研究决策、执行记录和文档关联到任务。原型由 `prototype.mjs` 管理每个目录的内嵌画布，按视口加载，离开时释放对应实例。M7 负责总览、编排和单页编辑，父页核对消息来源与窗口，保护未保存的草稿。编辑原稿后返回任务会重读当前验收。移动画板只更新布局。
+「项目」列表由 `library.mjs` 展示项目卡片，双击进入项目。默认主导航包括概览、调研、清单、流程、文档、原型和验收。「引擎 / 调试」展示任务阶段与执行记录。`prototype.mjs` 按视口加载各目录的内嵌画布，离开时释放对应实例。M7 负责总览、编排和单页编辑，父页核对消息来源与窗口，保护未保存的草稿。移动画板只更新布局。
 
 启动时临时目录内保留本次程序与静态资源，进程退出时回收。单个项目加载失败仍可切换，刷新失败保留上次内容。支持 Service Worker 的浏览器首次成功加载后仅缓存首页和样式。同一地址服务中断时可重新打开静态入口。接口、原型、封面与会话不缓存。
 
@@ -158,11 +189,11 @@ Rust 集成测试位于 `tests/studio.rs`，Python 回归继续执行既有 35 �
 
 通用入口通过 Skills CLI 的四种项目级目标安装验证，使用 Node 24 与 Skills CLI 1.10.0。每个目标仅安装 `pm-studio`，4 个 Markdown 文件的摘要与源码一致，全部相对链接可独立解析。`workflow-smoke.json` 记录项目内程序经 24 次独立 CLI 调用完成知识保存、研讨结束及后续任务关联。该证据覆盖安装与协议行为，模型自主选择和宿主会话效果另行验收。证据统一位于 `.tmp/pm-studio-bootstrap/`。
 
-Cargo 包含规则按仓库根目录锚定，分发回归拒绝混入其他本地配置与临时文件。前置 Skill 及其参考同时进入 Cargo 源码包。当前 2.0 体验版本已按用户授权推送至 GitHub，远端 Skill 安装、源码构建、CLI 接续及 Linux CI 通过，具体提交与证据统一记录于 ROADMAP。
+Cargo 包含规则按仓库根目录锚定，分发回归拒绝混入其他本地配置与临时文件。前置 Skill 及其参考同时进入 Cargo 源码包。2.0 体验版本曾在 GitHub 完成远端 Skill 安装、源码构建、CLI 接续及 Linux CI 验证。当前版本和验收进度见 [ROADMAP](../ROADMAP.md)。
 
 Codex 探针能够启动服务并发现工具，调用被宿主的 `approval policy is never` 拒绝。Claude Code 探针返回 `401 Invalid API key`。探针保存在 `.tmp/pm-studio-development/`，未将这些结果记为跨模型成功。
 
-RQG 使用固定基线、normal 模式与 generic profile。当前发行版对本项目 Rust 接口没有生成生产符号审计，Rust 的行为证据来自 Cargo 与人工调用链检查。QG240 将既有 `unittest` 文件标为测试协议阻断。当前完整结果以根目录 `修改说明.md` 与 ROADMAP 的最近验证记录为准。
+RQG 使用固定基线、normal 模式。项目级 [quality-guard-profile](../quality-guard-profile/profile.json) 只对 3 个 V1 `unittest` 文件（`tests/__init__.py`、`tests/test_post_generation_hook.py`、`tests/test_repository_contract.py`）精确 `scoped_disable` QG240：它们保留原有 35 项用例、断言与 `python3 -m unittest` CI 入口，不改为 rqgtest TestCase，其余规则沿用 Core 默认阈值。审计与 `verify` 必须显式传 `--profile quality-guard-profile`，以同一基线、同一 Profile 的报告为准。当前发行版对本项目 Rust 接口没有生成生产符号审计，Rust 的行为证据来自 Cargo 与人工调用链检查。
 
 最低版本核验将 Rust 1.89 工具链安装在本任务临时目录。安装器的默认自更新额外把本机 rustup 从 1.29.0 更新为 1.29.3，当前默认编译器读数为 rustc 1.96.0。后续命令显式选择项目内 1.89 工具链。
 
@@ -170,3 +201,32 @@ RQG 使用固定基线、normal 模式与 generic profile。当前发行版对�
 ### 2026-12-17 PM Studio 4.0 标准工作台（WP0→WP7）
 
 按 `docs/pm-studio-standard-workbench-plan.md` 完成：`src/workbench/mcp_client.rs`（零新 crate 的标准 MCP stdio/HTTP 客户端与 8 进程连接池）、`src/workbench/requests.rs`（PID 锁、统一派单、canvas 桥接）、`src/doc.rs`（单源双读 PRD 解析/投影/原子编辑/锁护栏/rebase/隔离撤销/检查点）；`src/studio/plugin_host.mjs`、`slots.mjs`、`prd_view.mjs`、`discovery_view.mjs`、`verify_view.mjs` 平铺并注册进 `server.mjs` `assets` 与 `studio.json`。新增 6 个共享 CLI/MCP 工具（`workbench_plugin_tools`、`workbench_plugin_skill_read`、`workbench_requests`、`doc_read`、`doc_edit`、`doc_compile_contract`）后工具总数为 **50**；5 个既有内置插件 ID 与 protocol 1 清单保持兼容，新增 `pm-discovery`、`pm-verify`。`examples/workbench-plugins/` 新增 `weekly-brief` 与 `mcp-reference` 模板。验收证据在 `.tmp/standard-workbench-verify/verification.md`。
+
+### 2026-12-19 PM Studio 4.2 人机分层与验收闭环（WP0→WP7）
+
+按 `docs/pm-studio-v4-2-ux-and-quality-plan.md` 完成：`src/studio/handoff_bar.mjs`、`mermaid_lite.mjs` 与 `slots.mjs` 的 `project-engine` 入口；PRD 阅读/AI 契约双视图、完整安全 Markdown、离线 Mermaid 与页面联动悬浮卡；调研三栏 `confidenceOf()` 与 `src/memory.rs` 的 `INFERENCE_REQUIRES_HUMAN_APPROVAL` / `INVALID_EXTERNAL_LOCATOR` 门禁；`src/delivery/verification.rs` 的 `DUPLICATE_STATE_SCREENSHOTS` / `BOILERPLATE_VISUAL_REVIEW`、`src/canvas/measure.mjs` 的 `DEMO_COPY_DENSITY` / `SUBPAGE_IN_PRIMARY_NAV` / 35% `EMPTY_VIEWPORT_RATIO`；`src/delivery/signoff.rs` 独立 `pm/signoffs/<artifact_id>.json` 人工签收与 `studio-artifact-signoff` 本地 UI 专用命令（不在 50 个 MCP 工具内）；`verify-browser.mjs --all`、证据隔离 `.evidence/` 与 `prune`、`INCONSISTENT_GLOBAL_CHROME`；`STAGE_CONFLICT` 与 `INVALID_EVIDENCE` 自解释字段级报错。旧 `.tmp/v4-2-verify` 临时证据已按 v4.5 WP0 空间治理清理。
+
+### 2026-12-19 PM Studio 4.5.0 B 面产品经理工作台与空间治理（WP0→WP7）
+
+按 `docs/pm-studio-v4-5-b-side-workbench-plan.md` 完成：`setup.mjs` 的 `--binary` 最高优先、共享版本缓存（仅 clean 源码且 version+HEAD 匹配）、共享 `CARGO_TARGET_DIR` 与成功后清理 `runtime/source`；`studio.rs` 截图窗口 128 并优先最新报告 `.evidence/`，`evidence_asset.mjs` 仅放行单一 `.evidence` 隐藏段并拒绝路径穿越/符号链接/非 PNG；`projects.mjs`/`discovery.mjs` 临时路径隔离。`doc.rs` 新增 `doc_edit_ui` 保存后静默 `contract_sync`（失败只 warning）、`studio-doc-diff` / `studio-doc-baseline-reset`；`projects.mjs` 新增 `review-cart.json` 与 `review_cart_read/add/remove/clear/pack` 内部接口，打包写 `.pm-studio/handoffs/<id>.md`、单条 `workbench_requests`、推进基线并清空已打包条目；内置 `overview` 项目 Tab 顺序 5。前端新增 `overview_view.mjs`、`review_cart.mjs`、`lightbox.mjs`，重构 `discovery_view.mjs`、`prd_view.mjs`、`verify_view.mjs`；`server.mjs` 静态资源白名单同步；`workflow.md` 增加向后兼容的两段式 PRD 与调研记录轻引导。共享 CLI/MCP 工具保持 50 个，未新增依赖、未在用户项目 `git init`。旧截图未随仓库分发，验收范围见 [4.5 实施方案](pm-studio-v4-5-b-side-workbench-plan.md)。
+
+### 2026-12-21 PM Studio 4.6.0 极速丝滑 B 面、轻量骨架门禁与存量项目接入（WP0→WP8）
+
+按 `docs/pm-studio-v4-6-silkiness-schema-and-adoption-plan.md` 完成：`doc::studio_doc_bundle` 单次聚合读取 + `prd_view` 相同 `file_digest` 内存复用；`plugin_cache.mjs` 5 秒 `pluginEnabled` 轻量缓存（`workbench_action` 立即失效）；画布 `bridge.js` 的 `patchStyle`/`syncOffsets`、`studio.mjs` `inPlace` 零闪烁保存与 `project.mjs` 的 `path -> offset` 回填、中文 `layerName`；`prd_view` 内嵌 `.prd-inline-board-card` 预览卡、可折叠目录、50/50 真双屏；`discovery_view` Markdown 渲染、业务/UI 分区、`discovery-asset*` 画廊和 `source_asset_upload/remove`（`Workspace::commit`，PNG/JPG/WebP 魔数，拒 SVG；`FileChange.encoding=base64/deleted` 支持 M1 二进制与删除事务）；`KnowledgeRecord.domain/assets/template` 可选字段；`references/templates/` 5 套轻量骨架与 4 条显式 `template:` 门禁（`PRD_BOARD_UNBOUND`、doc 诊断、`TEMPLATE_STRUCTURE_INVALID`、`structure_warnings`）；新增第 51 个共享只读工具 `project_adopt_scan`（`src/adoption.rs`，三类扫描，零执行）；`overview_view` 冷启动双路径引导；`setup.mjs` 工具数 51、`Cargo.toml`/`Cargo.lock` 4.6.0。验收证据与 8 张真实 Chrome 截图见 `.tmp/v4-6-verify/README.md`。
+
+### 2026-12-21 PM Studio 4.7.0 精准影响域与三档变更分流（WP0→WP6）
+
+按 `docs/pm-studio-v4-7-impact-and-fast-iteration-plan.md` 完成：WP0 `Cargo.toml` 的 `[profile.dev.package.sha2]`/`png` dev 优化、`src/workflow.rs` `task_resume` 每产物只算一次 `delivery::status` 并复用完成门禁、`hook.mjs` 15s/30s 超时与跳过已通过产物复验、`src/workspace.rs` 锁等待 2000ms（步进25ms）；WP1 第 52 个只读工具 `change_impact`（`src/change_impact.rs`，PRD 章节/规则/上下游/共享资产/受影响验证用例/分级建议）；WP2 `TaskContract.change_tier` 的 `ui_local` / `scoped_change` / `full_delivery` 状态机分流；WP3 `verify-browser.mjs --preview --page`、`observe` count>1 警告、`artifact_check` 拒收 preview 报告、`artifact_register(refresh_digests:true)` 增量摘要、`doc_edit` 重复标题去重；WP4 `SKILL.md + workflow.md` 增量协议（合计 18,533 bytes）。`setup.mjs` 工具数 52、`Cargo.toml`/`Cargo.lock` 4.7.0。实测、Schema/Skill 体积与验收证据见 `.tmp/v4-7-verify/README.md`。
+
+### 2026-12-21 PM Studio 4.8.0 渐进披露、MCP 工具目录与双速工作流（WP0→WP6）
+
+按 `docs/pm-studio-v4-8-progressive-disclosure-and-dual-speed-plan.md` 完成：`src/api.rs` 新增 `pm_tool_search` / `pm_tool_call`（`ToolSearchInput` / `ToolCallInput`）、`McpProfile::{Core,Full}`、`mcp_tools()` 与 43 项静态分类；`src/mcp.rs` 默认只直出 11 个核心工具（紧凑 JSON 7,449 B）、重写 instructions，`PM_STUDIO_MCP_PROFILE=full` 回到 54 工具（28,512 B），`tools/call` 仍原生受理 54 个名；`src/observability.rs::execute` 入口解包 `pm_tool_call`，按真实业务工具名记账（不双记、透传 `_trace`、拒递归）。`src/workspace.rs` 新增 `GateMode` 与带 `#[serde(default)]` 的 `ProjectConfig.gate_mode`（默认 `fast`）及经 M1 `commit()` 的 `set_gate_mode`；`src/main.rs` 新增内部 CLI `studio-set-gate-mode`（不注册 MCP 工具）；`src/studio.rs` 快照加 `gateMode`；`server.mjs` / `projects.mjs` 新增 `POST /api/gate_mode` → `setGateMode`；`app.mjs` / `studio.css` 在「引擎 / 调试」左侧新增唯一二态胶囊（390px 用短标签、容器查询防溢出）。`hook.mjs` 重写为四层渐进披露：修复 `duration_ms`；Node 侧 `readGateMode` / `countPendingRequests` / `findActiveFullDeliveryTasks`；fast 第 2 轮 `{}`、0 Rust 子进程、<100ms；首轮/模式变化/新增 pending 一行轻提示；strict 与显式 `--task` 完整门禁；L3 Top 3 阻断 + 折叠计数 + 精准工具提示。`setup.mjs` 双口径探测（CLI 54 + MCP 11 核心 + `pm_tool_search` 真探活）。`SKILL.md` 4,185 B、`SKILL.md + workflow.md` 14,977 B；`Cargo.toml`/`Cargo.lock` 4.8.0，无第三方依赖变更。Rust 134 + Node/Chrome 99 测试通过，demo 原地升级（`pm/` 摘要一致）、61907 单实例与验收证据见 `.tmp/v4-8-verify/README.md`。
+
+### 2026-12-22 PM Studio 4.8.1 A 面自解释契约、JSON 化查书与调用链路压缩（WP0→WP5）
+
+按 `docs/pm-studio-v4-8-1-a-side-contract-and-chain-compression-plan.md` 完成：`src/api.rs::compact_schema()` 修复大 Schema 折叠（枚举与 ≤240 B 小定义原地内联、递归清理全部 `$ref`，全量 54 工具 0 悬空、0 枚举损坏；核心 11 紧凑 JSON 8,906 B、全量 54 30,575 B）；核心枚举补齐，`design_edit.schema_version` 默认 1；`pm_tool_search.names`（≤12）返回 `tool_full_schema` 完整展开与 10 个高频工具 `examples`（单测逐条 `Request` 反序列化通过）；`design_edit`/`doc_edit`/serde 错误改 `INVALID_INPUT` 并指引 `pm_tool_search(names:[...])`。`project_open` 加只读 `summary`；`doc_edit.sync_contract` 默认自动静默同步 `.rules.json`；`workbench_requests(claim)` 内联 `.pm-studio/handoffs/*.md` `handoff_content`（≤16 KiB）；`changes_prepare(auto_apply:true)` 一步 M1；`doc_read(mode:"slice")`、`method_read` `outline`/`section` 切片与默认 12,000 字符截断（`digest` 按全文）、`artifact_register` 增量 `upsert_verification_cases`/`remove_verification_case_ids` 均完成。`SKILL.md` 4,199 B、`SKILL.md + workflow.md` 14,459 B；`canvas.md` 4,620 B + `canvas-advanced.md` 7,490 B；`verification.md` 9,170 B；`hook.mjs` pending_count 回落静默写回。`Cargo.toml`/`Cargo.lock` 4.8.1（仅 pm-studio 自身），Rust 145 + Node/Chrome 99 测试通过，demo 原地升级、61907 单实例与验收证据见 `.tmp/v4-8-1-verify/README.md`。
+
+
+### 2026-12-22 PM Studio 4.9.0 Scrum 用户故事 × 多端功能清单、独立流程视图与画布选区直改（WP0→WP5）
+
+按 `docs/pm-studio-v4-9-stories-features-flows-and-canvas-pick-plan.md` 完成：新增 `references/templates/feature-list.md`（## 用户故事 Scrum 6 列 + ## 功能清单 8 列，F01/F01.1）与 `business-flow.md`，注册进 `setup.mjs` skillFiles；`src/doc.rs` 新增用户故事/多端功能清单解析（端别名归一化、模块/优先级/story_id 过滤、story/board/rules/prd/prev/next 关联微语法）与 `doc_read(mode:"features"|"slice"|"flows")`（`slice` 带 `dependency_context` / `index_warnings` / `board_bindings` 兜底自动补漏记规则）；`project_open.summary` 加 `features`/`flows` 紧凑统计；`src/api.rs` 更新 doc_read mode enum 与 examples；`src/workbench.rs` 的 `pm-documents` 4 views（`builtin:pm-features` order 14、`builtin:pm-flows` order 17），`slots.mjs`/`app.mjs` 7 Tab 与 `src/studio.rs` docType/flowCount、`POST /api/doc_create_scaffold`；新增 `features_view.mjs`、`flows_view.mjs`；`src/canvas/studio.mjs`+css+index.html 选区「✨ 让 AI 改这里」气泡（派发并复制口令/加入变更篮，不改 HTML 原稿），`src/workbench/requests.rs` canvas claim 返回 `current_file_hash`/`stale`/`target_context`；`SKILL.md` 4,485 B + `workflow.md` 10,514 B = 14,999 B；核心 11 紧凑 JSON 9,138 B、全量 54 30,807 B，0 悬空 `$ref`、0 枚举损坏；全量门禁与 4 张真实 Chrome 截图见 `.tmp/v4-9-verify/README.md`。

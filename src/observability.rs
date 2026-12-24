@@ -234,6 +234,19 @@ pub fn execute(
     {
         object.insert("_trace".into(), json!({"task_id":task,"run_id":run}));
     }
+    // pm_tool_call 在观测边界统一解包：事件只记一条真实内部业务工具名，不双记。
+    // 参数非法时不替换 name，走正常失败路径记一条 pm_tool_call 参数校验失败。
+    let mut unwrapped_name: Option<String> = None;
+    if name == "pm_tool_call"
+        && let Ok((inner_name, inner_arguments)) = api::resolve_tool_call(&arguments)
+    {
+        unwrapped_name = Some(inner_name);
+        arguments = inner_arguments;
+    }
+    let name = unwrapped_name.as_deref().unwrap_or(name);
+    if unwrapped_name.is_some() && name == "runtime_diagnostics" {
+        return api::execute(root, name, arguments);
+    }
     let mut event = base(
         invocation.transport,
         invocation.client.as_deref(),
@@ -370,7 +383,7 @@ pub fn execute(
         && name == "artifact_check"
         && let Some(id) = &event.artifact_id
     {
-        let snapshot = api::execute(root, "artifact_status", json!({"id":id}));
+        let snapshot = api::execute(root, "artifact_status", json!({"id":id,"verbose":true}));
         let mut gate = base(
             invocation.transport,
             invocation.client.as_deref(),

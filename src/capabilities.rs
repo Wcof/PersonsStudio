@@ -140,6 +140,338 @@ pub fn read(
     Ok(serde_json::json!({"digest":digest(method.body.as_bytes()),"method":value}))
 }
 
+#[derive(Debug, Clone)]
+struct OutlineEntry {
+    level: usize,
+    title: String,
+    line_start: usize,
+    line_end: usize,
+    char_count: usize,
+}
+
+fn markdown_outline(text: &str) -> Vec<OutlineEntry> {
+    let lines = text.split('\n').collect::<Vec<_>>();
+    let mut headings = Vec::<(usize, String, usize)>::new();
+    let mut fenced = false;
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+        if !(1..=6).contains(&hashes)
+            || !trimmed
+                .as_bytes()
+                .get(hashes)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            continue;
+        }
+        let title = trimmed[hashes..].trim().trim_end_matches('#').trim();
+        if !title.is_empty() {
+            headings.push((hashes, title.to_owned(), index));
+        }
+    }
+    let mut entries = Vec::new();
+    for (position, (level, title, index)) in headings.iter().enumerate() {
+        let end = headings
+            .iter()
+            .skip(position + 1)
+            .find(|(next, _, _)| *next <= *level)
+            .map(|(_, _, next_index)| *next_index)
+            .unwrap_or(lines.len());
+        let content = lines[*index..end].join("\n");
+        entries.push(OutlineEntry {
+            level: *level,
+            title: title.clone(),
+            line_start: index + 1,
+            line_end: end,
+            char_count: content.chars().count(),
+        });
+    }
+    entries
+}
+
+fn compact_outline(entries: &[OutlineEntry]) -> (Vec<serde_json::Value>, bool) {
+    let all = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!([
+                entry.level,
+                entry.title,
+                entry.line_start,
+                entry.line_end,
+                entry.char_count
+            ])
+        })
+        .collect::<Vec<_>>();
+    if serde_json::to_vec(&all).map_or(usize::MAX, |bytes| bytes.len()) <= 1_050 {
+        return (all, false);
+    }
+    let primary = entries
+        .iter()
+        .filter(|entry| entry.level <= 2)
+        .map(|entry| {
+            serde_json::json!([
+                entry.level,
+                entry.title,
+                entry.line_start,
+                entry.line_end,
+                entry.char_count
+            ])
+        })
+        .collect::<Vec<_>>();
+    (primary, true)
+}
+
+fn take_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+fn select_outline_section(
+    entries: &[OutlineEntry],
+    text: &str,
+    heading: Option<&str>,
+    line_range: Option<&[u64]>,
+) -> StudioResult<(usize, usize, Option<String>)> {
+    if let Some(heading) = heading.map(str::trim).filter(|value| !value.is_empty()) {
+        let needle = heading.to_lowercase();
+        let mut best = None;
+        for entry in entries {
+            let title = entry.title.to_lowercase();
+            let score = if title == needle {
+                1000
+            } else if title.starts_with(&needle) || needle.starts_with(&title) {
+                800
+            } else if title.contains(&needle) || needle.contains(&title) {
+                600
+            } else {
+                0
+            };
+            if score > 0
+                && best
+                    .as_ref()
+                    .is_none_or(|(score_now, _)| score > *score_now)
+            {
+                best = Some((score, entry));
+            }
+        }
+        let Some((_, entry)) = best else {
+            return Err(StudioError::new(
+                "HEADING_NOT_FOUND",
+                heading,
+                "先调用 method_read(mode:\"outline\") 查看可选的 level/title/line_start",
+            ));
+        };
+        return Ok((entry.line_start, entry.line_end, Some(entry.title.clone())));
+    }
+    if let Some(range) = line_range {
+        if range.len() != 2 || range[0] == 0 || range[1] < range[0] {
+            return Err(StudioError::new(
+                "INVALID_INPUT",
+                "line_range 需要 [start, end] 两个 1-based 行号",
+                "传入合法区间，例如 [98, 178]",
+            ));
+        }
+        let total_lines = text.split('\n').count();
+        if range[1] as usize > total_lines {
+            return Err(StudioError::new(
+                "INVALID_INPUT",
+                format!("line_range 超出总行数 {total_lines}"),
+                "先调用 method_read(mode:\"outline\") 查看 line_start/line_end",
+            ));
+        }
+        return Ok((range[0] as usize, range[1] as usize, None));
+    }
+    Err(StudioError::new(
+        "INVALID_INPUT",
+        "mode=section 需要 heading 或 line_range",
+        "先调用 method_read(mode:\"outline\") 查看标题，再传入 heading 或 line_range",
+    ))
+}
+
+fn sliced_content_response(
+    metadata: serde_json::Value,
+    content: &str,
+    mode: &str,
+    heading: Option<&str>,
+    line_range: Option<&[u64]>,
+    max_chars: Option<usize>,
+) -> StudioResult<serde_json::Value> {
+    let entries = markdown_outline(content);
+    let total_chars = content.chars().count();
+    let mut response = metadata;
+    response["mode"] = serde_json::json!(mode);
+    response["total_chars"] = serde_json::json!(total_chars);
+    match mode {
+        "outline" => {
+            let (outline, truncated) = compact_outline(&entries);
+            if let Some(object) = response.as_object_mut() {
+                object.remove("description");
+            }
+            response["outline_columns"] =
+                serde_json::json!(["level", "title", "line_start", "line_end", "char_count"]);
+            response["outline"] = serde_json::json!(outline);
+            response["outline_total"] = serde_json::json!(entries.len());
+            response["outline_truncated"] = serde_json::json!(truncated);
+            Ok(response)
+        }
+        "section" => {
+            let (start, end, matched_heading) =
+                select_outline_section(&entries, content, heading, line_range)?;
+            let lines = content.split('\n').collect::<Vec<_>>();
+            let section_text = lines[start - 1..end].join("\n");
+            let section_chars = section_text.chars().count();
+            let limit = max_chars.unwrap_or(section_chars);
+            if limit == 0 {
+                return Err(StudioError::new(
+                    "INVALID_INPUT",
+                    "max_chars 必须大于 0",
+                    "传入 1 以上的字符上限",
+                ));
+            }
+            response["heading"] = serde_json::json!(matched_heading);
+            response["line_start"] = serde_json::json!(start);
+            response["line_end"] = serde_json::json!(end);
+            response["char_count"] = serde_json::json!(section_chars);
+            response["content"] = serde_json::json!(take_chars(&section_text, limit));
+            response["truncated"] = serde_json::json!(section_chars > limit);
+            Ok(response)
+        }
+        "full" => {
+            let explicit = max_chars;
+            if explicit == Some(0) {
+                return Err(StudioError::new(
+                    "INVALID_INPUT",
+                    "max_chars 必须大于 0",
+                    "传入 1 以上的字符上限",
+                ));
+            }
+            let default_limit = if total_chars > 16_000 {
+                12_000
+            } else {
+                total_chars
+            };
+            let limit = explicit.unwrap_or(default_limit);
+            let truncated = total_chars > limit;
+            response["content"] = serde_json::json!(take_chars(content, limit));
+            response["truncated"] = serde_json::json!(truncated);
+            if truncated {
+                let (outline, outline_truncated) = compact_outline(&entries);
+                response["outline_columns"] =
+                    serde_json::json!(["level", "title", "line_start", "line_end", "char_count"]);
+                response["outline"] = serde_json::json!(outline);
+                response["outline_total"] = serde_json::json!(entries.len());
+                response["outline_truncated"] = serde_json::json!(outline_truncated);
+                response["hint"] = serde_json::json!(
+                    "先看 outline 的 level/title/line_start/line_end，再调 method_read(mode:\"section\", heading 或 line_range) 按需取节；确需全文可显式传大 max_chars。"
+                );
+            }
+            Ok(response)
+        }
+        other => Err(StudioError::new(
+            "INVALID_INPUT",
+            format!("未知 method_read mode：{other}"),
+            "mode 使用 full、outline 或 section",
+        )),
+    }
+}
+
+/// method_read 的切片入口；默认 full 超过 16,000 字符时安全截断至 12,000 字符。
+/// 无论是否截断，digest 始终基于完整原始正文计算，bundled 校验不破。
+pub fn read_sliced(
+    id: &str,
+    version: Option<&str>,
+    reference: Option<&str>,
+    mode: Option<&str>,
+    heading: Option<&str>,
+    line_range: Option<&[u64]>,
+    max_chars: Option<usize>,
+) -> StudioResult<serde_json::Value> {
+    let mode_name = mode.unwrap_or("full");
+    if !matches!(mode_name, "full" | "outline" | "section") {
+        return Err(StudioError::new(
+            "INVALID_INPUT",
+            format!("未知 method_read mode：{mode_name}"),
+            "mode 使用 full、outline 或 section",
+        ));
+    }
+    let method = catalog()?
+        .into_iter()
+        .find(|method| method.id == id)
+        .ok_or_else(|| {
+            StudioError::new("METHOD_NOT_FOUND", id, "使用 method_search 查询可用方法")
+        })?;
+    if version.is_some_and(|version| version != method.version) {
+        return Err(StudioError::new(
+            "METHOD_VERSION_UNAVAILABLE",
+            id,
+            "使用当前目录版本或安装所需发布版本",
+        ));
+    }
+    if let Some(reference) = reference {
+        let item = method
+            .references
+            .iter()
+            .find(|item| item.id == reference)
+            .ok_or_else(|| {
+                StudioError::new("REFERENCE_NOT_FOUND", reference, "先读取方法的参考目录")
+            })?;
+        if mode_name == "full" && max_chars.is_none() && item.content.chars().count() <= 16_000 {
+            return Ok(serde_json::json!({
+                "method_id": method.id,
+                "version": method.version,
+                "reference": item.id,
+                "description": item.description,
+                "content": item.content,
+                "digest": digest(item.content.as_bytes()),
+            }));
+        }
+        let metadata = serde_json::json!({
+            "method_id": method.id,
+            "version": method.version,
+            "reference": item.id,
+            "description": item.description,
+            "digest": digest(item.content.as_bytes()),
+        });
+        return sliced_content_response(
+            metadata,
+            &item.content,
+            mode_name,
+            heading,
+            line_range,
+            max_chars,
+        );
+    }
+    if mode_name == "full" && max_chars.is_none() && method.body.chars().count() <= 16_000 {
+        let mut value = serde_json::to_value(&method)?;
+        value["references"] = serde_json::json!(method
+            .references
+            .iter()
+            .map(|item| serde_json::json!({"id":item.id,"description":item.description,"digest":digest(item.content.as_bytes())}))
+            .collect::<Vec<_>>());
+        return Ok(serde_json::json!({"digest":digest(method.body.as_bytes()),"method":value}));
+    }
+    let metadata = serde_json::json!({
+        "method_id": method.id,
+        "version": method.version,
+        "digest": digest(method.body.as_bytes()),
+        "description": method.description,
+    });
+    sliced_content_response(
+        metadata,
+        &method.body,
+        mode_name,
+        heading,
+        line_range,
+        max_chars,
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostCapability {

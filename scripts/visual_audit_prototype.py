@@ -585,7 +585,7 @@ def main() -> None:
                 indent=2,
             )
         )
-        sys.exit(2)
+        raise SystemExit(2) from exc
     if not text.strip():
         print(
             json.dumps(

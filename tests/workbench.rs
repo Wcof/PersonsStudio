@@ -162,6 +162,81 @@ fn protocol_builtin_plugins_and_human_todo_separation() {
     assert!(ids.contains(&"pm-tasks"));
     assert!(ids.contains(&"pm-documents"));
     assert!(ids.contains(&"pm-prototypes"));
+    let plugin = |id: &str| {
+        plugins["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap()
+    };
+    let views = |id: &str| {
+        plugin(id)["contributes"]["views"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        views("pm-discovery")[0]["title"],
+        "调研",
+        "v4.2 WP1：人类业务 Tab 按调研/文档/原型/验收排序"
+    );
+    assert_eq!(views("pm-discovery")[0]["slot"], "project-tab");
+    assert_eq!(views("pm-discovery")[0]["order"], 10);
+    assert_eq!(views("pm-documents")[0]["id"], "overview");
+    assert_eq!(views("pm-documents")[0]["title"], "概览");
+    assert_eq!(views("pm-documents")[0]["entry"], "builtin:pm-overview");
+    assert_eq!(views("pm-documents")[0]["order"], 5);
+    let document_views = views("pm-documents");
+    assert_eq!(
+        document_views.len(),
+        4,
+        "v4.9：pm-documents 贡献 4 个内置视图"
+    );
+    for (index, (id, title, entry, order)) in [
+        ("overview", "概览", "builtin:pm-overview", 5),
+        ("features", "清单", "builtin:pm-features", 14),
+        ("flows", "流程", "builtin:pm-flows", 17),
+        ("docs", "文档", "builtin:pm-documents", 20),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(document_views[index]["id"], *id);
+        assert_eq!(document_views[index]["title"], *title);
+        assert_eq!(document_views[index]["entry"], *entry);
+        assert_eq!(document_views[index]["order"], *order);
+        assert_eq!(document_views[index]["slot"], "project-tab");
+    }
+    assert_eq!(
+        views("pm-documents")
+            .iter()
+            .find(|view| view["id"] == "docs")
+            .unwrap()["order"],
+        20
+    );
+    assert_eq!(views("pm-prototypes")[0]["order"], 30);
+    assert_eq!(views("pm-verify")[0]["order"], 40);
+    assert_eq!(
+        views("pm-tasks")[0]["slot"],
+        "project-engine",
+        "v4.2 WP1：任务状态机退居 project-engine 次级入口"
+    );
+    assert_eq!(views("pm-tasks")[0]["title"], "引擎任务");
+    assert_eq!(views("pm-tasks")[0]["order"], 90);
+    assert!(
+        !plugin("pm-discovery")["description"]
+            .as_str()
+            .unwrap()
+            .contains("三级置信度")
+    );
+    let capabilities = plugin("pm-tasks")["capabilities"].as_array().unwrap();
+    for name in ["tasks", "notifications", "metrics"] {
+        assert!(
+            capabilities.iter().any(|value| value == name),
+            "v4.2 WP1：pm-tasks 的 {name} 能力保持不变"
+        );
+    }
 
     let todo = action(
         bench.home.path(),

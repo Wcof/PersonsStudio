@@ -31,7 +31,8 @@ fn setup(root: &Path) -> Output {
 fn old_runtime_is_rejected_before_new_skill_configuration_is_written() {
     use std::os::unix::fs::PermissionsExt;
     for version in [
-        "2.2.0", "2.3.0", "2.3.1", "2.3.2", "2.3.3", "2.3.4", "2.3.5", "2.3.6", "2.4.0",
+        "2.2.0", "2.3.0", "2.3.1", "2.3.2", "2.3.3", "2.3.4", "2.3.5", "2.3.6", "2.4.0", "3.0.0",
+        "3.9.9", "4.0.0", "4.1.0",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("old-pm-studio");
@@ -61,6 +62,103 @@ fn old_runtime_is_rejected_before_new_skill_configuration_is_written() {
         assert!(!dir.path().join(".codex/config.toml").exists());
         assert!(!dir.path().join(".pm-studio/runtime/bin/pm-studio").exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn v41_in_place_upgrade_preserves_business_data_and_reclaims_dead_setup_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    let old = json!({
+        "schema_version": 1,
+        "root": root.to_str().unwrap(),
+        "binary": root.join(".pm-studio/runtime/bin/pm-studio").to_str().unwrap(),
+        "version": "pm-studio 4.0.0",
+        "provenance": {"binary_sha256": "0".repeat(64)},
+        "verification": {"cli": "passed", "mcp": "passed"}
+    });
+    fs::write(
+        root.join(".pm-studio/setup.json"),
+        serde_json::to_vec(&old).unwrap(),
+    )
+    .unwrap();
+    let files = [
+        (
+            "pm/artifacts/legacy-prd.md",
+            "# 旧 PRD\n\n家长确认后放学。\n",
+        ),
+        (
+            "pm/artifacts/legacy-prototype/index.html",
+            "<!doctype html><h1>旧原型</h1>",
+        ),
+        ("pm/sources/source.md", "用户原话：家长确认"),
+        ("pm/decisions/decision.md", "已拍板决定：家长确认"),
+    ];
+    for (relative, content) in files {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let snapshot = || {
+        let mut pairs = files
+            .iter()
+            .map(|(relative, _)| (relative.to_string(), fs::read(root.join(relative)).unwrap()))
+            .collect::<Vec<_>>();
+        pairs.sort();
+        pairs
+    };
+    let before = snapshot();
+    let lock = root.join(".pm-studio/runtime/setup.lock");
+    fs::write(&lock, "999999\n").unwrap();
+    let output = setup(root);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!lock.exists(), "dead setup.lock should be reclaimed");
+    assert_eq!(
+        snapshot(),
+        before,
+        "pm/ business data must be byte-for-byte preserved"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["version"],
+        format!("pm-studio {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(report["verification"]["tool_count"], 54);
+    assert_eq!(report["verification"]["mcp_core_tool_count"], 11);
+    assert_eq!(report["verification"]["cli"], "passed");
+    assert_eq!(report["verification"]["mcp"], "passed");
+    assert_eq!(
+        report["provenance"]["binary_sha256"],
+        pm_studio::contracts::digest(
+            &fs::read(root.join(".pm-studio/runtime/bin/pm-studio")).unwrap()
+        )
+    );
+    let check = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.agents/skills/pm-studio/scripts/setup.mjs"
+        ))
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--hosts",
+            "all",
+            "--binary",
+            env!("CARGO_BIN_EXE_pm-studio"),
+            "--check",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }
 
 #[cfg(unix)]
@@ -128,6 +226,7 @@ fn setup_installs_runtime_mcp_hooks_and_preserves_other_settings() {
         .tempdir()
         .unwrap();
     fs::create_dir(dir.path().join(".claude")).unwrap();
+    fs::write(dir.path().join(".gitignore"), "existing/\n.pm-studio/docs/").unwrap();
     fs::write(
         dir.path().join(".mcp.json"),
         r#"{"mcpServers":{"other":{"command":"keep-me"}}}"#,
@@ -141,6 +240,29 @@ fn setup_installs_runtime_mcp_hooks_and_preserves_other_settings() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    let ignore = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+    for entry in [
+        "existing/",
+        ".tmp/",
+        ".pm-studio/docs/",
+        ".pm-studio/review-cart.json*",
+        ".pm-studio/transactions/",
+        ".pm-studio/workspace.lock",
+        ".pm-studio/workbench/",
+        ".pm-studio/handoffs/",
+        ".pm-studio/prepared/",
+        ".pm-studio/runtime/",
+    ] {
+        assert_eq!(
+            ignore.lines().filter(|line| *line == entry).count(),
+            1,
+            "{entry}"
+        );
+    }
+    assert!(!ignore.lines().any(|line| matches!(
+        line,
+        ".pm-studio/" | ".pm-studio/project.json" | ".pm-studio/runs/" | "pm/"
+    )));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["verification"]["mcp"], "passed");
     assert_eq!(report["hosts"].as_array().unwrap().len(), 7);
@@ -304,7 +426,12 @@ fn atomcode_installation_is_portable_repeatable_and_keeps_existing_mcp_configura
 }
 
 fn hook(root: &Path, host: &str, event: &str) -> Value {
-    let mut child = Command::new("node")
+    hook_env(root, host, event, &[])
+}
+
+fn hook_env(root: &Path, host: &str, event: &str, env: &[(&str, &str)]) -> Value {
+    let mut command = Command::new("node");
+    command
         .arg(root.join(".pm-studio/runtime/hook.mjs"))
         .args([
             "--root",
@@ -316,9 +443,11 @@ fn hook(root: &Path, host: &str, event: &str) -> Value {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin
         .write_all(
@@ -337,6 +466,13 @@ fn hook(root: &Path, host: &str, event: &str) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn set_strict(root: &Path) {
+    let mut workspace = pm_studio::workspace::Workspace::open(root).unwrap();
+    workspace
+        .set_gate_mode(pm_studio::workspace::GateMode::Strict)
+        .unwrap();
+}
+
 fn mutate(root: &Path, tool: &str, input: Value) {
     let revision = api::execute(root, "project_open", json!({})).unwrap()["revision"].clone();
     api::execute(root, tool, json!({"operation_id":format!("op-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),"expected_revision":revision,"input":input})).unwrap();
@@ -346,6 +482,7 @@ fn mutate(root: &Path, tool: &str, input: Value) {
 fn hooks_block_new_unfinished_tasks_but_allow_waiting_and_unrelated_turns() {
     let dir = tempfile::tempdir().unwrap();
     assert!(setup(dir.path()).status.success());
+    set_strict(dir.path());
     let hosts = [
         "codex",
         "claude-code",
@@ -407,6 +544,8 @@ fn hooks_block_new_unfinished_tasks_but_allow_waiting_and_unrelated_turns() {
 fn hook_errors_have_bounded_retries_and_reset_on_the_next_prompt() {
     let dir = tempfile::tempdir().unwrap();
     assert!(setup(dir.path()).status.success());
+    set_strict(dir.path());
+    let strict = [("PM_STUDIO_GATE_MODE", "strict")];
     let project = dir.path().join(".pm-studio/project.json");
     let config = fs::read(&project).unwrap();
     for host in [
@@ -419,11 +558,11 @@ fn hook_errors_have_bounded_retries_and_reset_on_the_next_prompt() {
     ] {
         for broken_project in [false, true] {
             if broken_project {
-                hook(dir.path(), host, "UserPromptSubmit");
+                hook_env(dir.path(), host, "UserPromptSubmit", &strict);
                 fs::write(&project, "{invalid").unwrap();
             }
             for _ in 0..3 {
-                let blocked = hook(dir.path(), host, "Stop");
+                let blocked = hook_env(dir.path(), host, "Stop", &strict);
                 assert!(blocked["reason"].as_str().unwrap().contains("无法完成检查"));
                 if ["codebuddy", "workbuddy"].contains(&host) {
                     assert_eq!(blocked["hookSpecificOutput"]["permissionDecision"], "deny");
@@ -431,7 +570,7 @@ fn hook_errors_have_bounded_retries_and_reset_on_the_next_prompt() {
                     assert_eq!(blocked["decision"], "block");
                 }
             }
-            let stopped = hook(dir.path(), host, "Stop");
+            let stopped = hook_env(dir.path(), host, "Stop", &strict);
             assert!(stopped["decision"].is_null());
             assert!(stopped["continue"].is_null());
             assert!(
@@ -441,8 +580,8 @@ fn hook_errors_have_bounded_retries_and_reset_on_the_next_prompt() {
                     .contains("自动重试结束")
             );
             fs::write(&project, &config).unwrap();
-            hook(dir.path(), host, "UserPromptSubmit");
-            assert_eq!(hook(dir.path(), host, "Stop"), json!({}));
+            hook_env(dir.path(), host, "UserPromptSubmit", &strict);
+            assert_eq!(hook_env(dir.path(), host, "Stop", &strict), json!({}));
         }
     }
 }
@@ -733,6 +872,7 @@ fn completed_task_hook_rechecks_actual_inputs_and_evidence() {
     let dir = tempfile::tempdir().unwrap();
     assert!(setup(dir.path()).status.success());
     let root = dir.path();
+    set_strict(root);
     let record = json!({"schema_version":1,"id":"model","title":"售后方案","kind":"source","status":"proposed","source_refs":[],"relations":[],"rationale":"","revisit_when":null,"source":{"kind":"model_inference","locator":"session/model","captured_at":"2026-12-03","published_at":null,"access_status":"obtained"},"body":"退货期限 15 天"});
     let mut user = record.clone();
     user["id"] = json!("user");
@@ -1006,6 +1146,215 @@ fn diagnostics_separates_setup_calls_and_keeps_inputs_private() {
     assert_eq!(fs::read(file).unwrap(), before);
 }
 
+#[cfg(unix)]
+fn v45_source_fixture(dir: &Path) -> (std::path::PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let source = dir.join("source");
+    fs::create_dir_all(source.join("src")).unwrap();
+    fs::create_dir_all(source.join("methods")).unwrap();
+    fs::write(
+        source.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"pm-studio\"\nversion = \"{}\"\nedition = \"2021\"\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    fs::write(source.join("Cargo.lock"), "# fixture\n").unwrap();
+    fs::write(source.join("build.rs"), "fn main() {}\n").unwrap();
+    fs::write(source.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(source.join("methods/readme.md"), "fixture\n").unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.email", "v45@example.invalid"],
+        vec!["config", "user.name", "v45 fixture"],
+        vec!["add", "-A"],
+        vec!["commit", "-qm", "fixture"],
+    ] {
+        let status = Command::new("git")
+            .args(&args)
+            .current_dir(&source)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let head = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&source)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    fs::set_permissions(
+        source.join("src/main.rs"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    (source, head)
+}
+
+#[cfg(unix)]
+fn v45_fake_cargo(dir: &Path, log: &Path, target_log: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let cargo = dir.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_CARGO_LOG\"\nprintf '%s\\n' \"$CARGO_TARGET_DIR\" >> \"$FAKE_CARGO_TARGET_LOG\"\nmkdir -p \"$CARGO_TARGET_DIR/debug\"\ncp \"$FAKE_PM_BINARY\" \"$CARGO_TARGET_DIR/debug/pm-studio\"\nchmod 755 \"$CARGO_TARGET_DIR/debug/pm-studio\"\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = (log, target_log);
+    cargo
+}
+
+#[cfg(unix)]
+fn v45_source_setup(
+    root: &Path,
+    source: &Path,
+    home: &Path,
+    cargo_bin: &Path,
+    log: &Path,
+    target_log: &Path,
+) -> Output {
+    Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.agents/skills/pm-studio/scripts/setup.mjs"
+        ))
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--hosts",
+            "deepseek-harness",
+        ])
+        .args(["--source", source.to_str().unwrap()])
+        .env("PM_STUDIO_HOME", home)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                cargo_bin.parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("FAKE_CARGO_LOG", log)
+        .env("FAKE_CARGO_TARGET_LOG", target_log)
+        .env("FAKE_PM_BINARY", env!("CARGO_BIN_EXE_pm-studio"))
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn v45_setup_binary_upgrade_removes_legacy_runtime_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let legacy = root.join(".pm-studio/runtime/source/target/release");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("stale.bin"), vec![0u8; 4 * 1024 * 1024]).unwrap();
+    assert!(root.join(".pm-studio/runtime/source").exists());
+    let output = setup(root);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !root.join(".pm-studio/runtime/source").exists(),
+        "binary upgrade must reclaim legacy runtime/source"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn v45_setup_clean_source_reuses_shared_cache_and_dirty_source_never_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (source, head) = v45_source_fixture(dir.path());
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let log = dir.path().join("cargo.log");
+    let target_log = dir.path().join("target.log");
+    let cargo = v45_fake_cargo(&dir.path().join("fakebin"), &log, &target_log);
+    let cache = home.join("cache/bin").join(format!(
+        "pm-studio-{}-{}",
+        env!("CARGO_PKG_VERSION"),
+        &head[..12]
+    ));
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_pm-studio"), &cache).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o755)).unwrap();
+    let clean_root = dir.path().join("clean-root");
+    fs::create_dir_all(&clean_root).unwrap();
+    let output = v45_source_setup(&clean_root, &source, &home, &cargo, &log, &target_log);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !log.exists(),
+        "clean source must reuse matching cache without cargo"
+    );
+    assert!(clean_root.join(".pm-studio/runtime/bin/pm-studio").exists());
+    assert!(!clean_root.join(".pm-studio/runtime/source").exists());
+
+    fs::OpenOptions::new()
+        .append(true)
+        .open(source.join("src/main.rs"))
+        .unwrap()
+        .write_all(b"\n// dirty\n")
+        .unwrap();
+    let dirty_root = dir.path().join("dirty-root");
+    fs::create_dir_all(&dirty_root).unwrap();
+    let output = v45_source_setup(&dirty_root, &source, &home, &cargo, &log, &target_log);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(log.exists(), "dirty source must not reuse old cache");
+    let args = fs::read_to_string(&log).unwrap();
+    assert!(args.contains("build") && args.contains("--locked"));
+    let target = fs::read_to_string(&target_log).unwrap();
+    assert_eq!(
+        Path::new(target.trim()),
+        home.join("cache/cargo-target").as_path(),
+        "default CARGO_TARGET_DIR must be the shared compile cache"
+    );
+    assert!(!target.contains("runtime/source/target"));
+
+    let binary_root = dir.path().join("binary-root");
+    fs::create_dir_all(&binary_root).unwrap();
+    fs::write(&cache, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.agents/skills/pm-studio/scripts/setup.mjs"
+        ))
+        .args([
+            "--root",
+            binary_root.to_str().unwrap(),
+            "--hosts",
+            "deepseek-harness",
+        ])
+        .args(["--binary", env!("CARGO_BIN_EXE_pm-studio")])
+        .env("PM_STUDIO_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "--binary must ignore old cache: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn observations_are_bounded_validate_input_and_tolerate_storage_failure() {
     let dir = tempfile::tempdir().unwrap();
@@ -1205,4 +1554,191 @@ fn diagnostics_preserves_legacy_events_and_exposes_retention_limits() {
     .unwrap();
     assert_eq!(scoped["task_state"]["status"], "unavailable");
     assert_eq!(scoped["task_state"]["error_code"], "IO_ERROR");
+}
+
+#[test]
+fn v48_fast_hook_first_prompt_is_one_line_then_l0_quiet_and_stop_ignores_completed_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    // 历史已完成任务（含旧 change_tier 缺省）绝不阻断日常改图。
+    fs::write(
+        root.join(".pm-studio/runs/history.json"),
+        serde_json::to_vec(&json!({"id":"history","status":"completed","contract":{}})).unwrap(),
+    )
+    .unwrap();
+    fs::write(root.join("legacy.html"), "<h1>旧 HTML</h1>").unwrap();
+
+    let first = hook(root, "codex", "UserPromptSubmit");
+    let line = first["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(line.starts_with("[PM Studio · 快速迭代模式]"));
+    assert!(line.contains(".agents/skills/pm-studio/SKILL.md"));
+    assert!(!line.contains("setup.json"));
+    assert!(!line.contains("task_finish"));
+    assert!(
+        line.chars().count() < 180,
+        "{} chars: {line}",
+        line.chars().count()
+    );
+
+    // 第 2 轮：{}、<100ms（取 5 次最快值，Node 启动抖动下仍留余量）。
+    let mut fastest = u128::MAX;
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let second = hook(root, "codex", "UserPromptSubmit");
+        fastest = fastest.min(started.elapsed().as_millis());
+        assert_eq!(second, json!({}));
+    }
+    assert!(fastest < 100, "fast UserPromptSubmit took {fastest}ms");
+
+    let mut stop_fastest = u128::MAX;
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let stopped = hook(root, "codex", "Stop");
+        stop_fastest = stop_fastest.min(started.elapsed().as_millis());
+        assert_eq!(stopped, json!({}));
+    }
+    assert!(stop_fastest < 100, "fast Stop took {stop_fastest}ms");
+    fs::write(root.join("legacy.html"), "<h1>改完的旧 HTML</h1>").unwrap();
+    assert_eq!(hook(root, "codex", "Stop"), json!({}));
+}
+
+#[test]
+fn v48_fast_pending_cart_pointer_and_active_full_delivery_task_is_targeted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    assert!(
+        !hook(root, "codex", "UserPromptSubmit")["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("待处理变更篮派单")
+    );
+    fs::create_dir_all(root.join(".pm-studio/workbench")).unwrap();
+    fs::write(
+        root.join(".pm-studio/workbench/requests.json"),
+        serde_json::to_vec(&json!({"schema_version":1,"requests":[{"id":"req-1","status":"pending","kind":"doc"}]})).unwrap(),
+    )
+    .unwrap();
+    let pointer = hook(root, "codex", "UserPromptSubmit");
+    let line = pointer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(line.contains("1 条待处理变更篮派单"));
+    assert!(line.contains("workbench_requests(action:\"list\")"));
+    assert_eq!(hook(root, "codex", "UserPromptSubmit"), json!({}));
+
+    mutate(
+        root,
+        "task_start",
+        json!({"id":"active-full","contract":{"goal":"正式交付","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["验收"],"authorization_basis":"用户要求"}}),
+    );
+    let blocked = hook(root, "codex", "Stop");
+    assert_eq!(blocked["decision"], "block");
+    let reason = blocked["reason"].as_str().unwrap();
+    assert!(reason.contains("active-full"));
+    assert!(reason.contains("尚未完成"));
+    assert!(reason.contains("pm_tool_call(task_status)"));
+    assert!(reason.contains("Studio 顶栏切回「快速迭代」模式"));
+}
+
+#[test]
+fn v48_fast_to_strict_mid_round_falls_back_to_running_and_explicit_task_always_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    hook(root, "codex", "UserPromptSubmit");
+    mutate(
+        root,
+        "task_start",
+        json!({"id":"switch-task","contract":{"goal":"中途切换门禁","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
+    );
+    // 模拟用户在 fast 轮次中途把顶栏切到 strict：本轮 baseline.tasks 仍是 null。
+    set_strict(root);
+    let blocked = hook(root, "codex", "Stop");
+    assert_eq!(blocked["decision"], "block");
+    assert!(blocked["reason"].as_str().unwrap().contains("尚未完成"));
+    assert!(!blocked["reason"].as_str().unwrap().contains("缺少有效"));
+
+    // 显式 --task 在 fast 下也永远不走快速通道。
+    let mut workspace = pm_studio::workspace::Workspace::open(root).unwrap();
+    workspace
+        .set_gate_mode(pm_studio::workspace::GateMode::Fast)
+        .unwrap();
+    drop(workspace);
+    let mut child = Command::new("node")
+        .arg(root.join(".pm-studio/runtime/hook.mjs"))
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--binary",
+            env!("CARGO_BIN_EXE_pm-studio"),
+            "--host",
+            "cli",
+            "--task",
+            "switch-task",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["passed"], false);
+    assert_eq!(value["tasks"]["switch-task"]["status"], "running");
+}
+
+#[test]
+fn v481_fast_pending_count_decrease_is_silently_saved_and_next_increase_reannounces() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    hook(root, "codex", "UserPromptSubmit");
+    fs::create_dir_all(root.join(".pm-studio/workbench")).unwrap();
+    let one =
+        json!({"schema_version":1,"requests":[{"id":"req-1","status":"pending","kind":"doc"}]});
+    fs::write(
+        root.join(".pm-studio/workbench/requests.json"),
+        serde_json::to_vec(&one).unwrap(),
+    )
+    .unwrap();
+    let line = hook(root, "codex", "UserPromptSubmit")["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(line.contains("1 条待处理变更篮派单"));
+
+    // 1 → 0：L0 必须静默写回 pending_count=0，不能注入上下文。
+    let empty = json!({"schema_version":1,"requests":[]});
+    fs::write(
+        root.join(".pm-studio/workbench/requests.json"),
+        serde_json::to_vec(&empty).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(hook(root, "codex", "UserPromptSubmit"), json!({}));
+    let states = fs::read_dir(root.join(".pm-studio/runtime/hook-state"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).unwrap()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0]["pending_count"], 0);
+
+    // 0 → 1：回落已写回，所以必须再次触发 L1 轻提示。
+    fs::write(
+        root.join(".pm-studio/workbench/requests.json"),
+        serde_json::to_vec(&one).unwrap(),
+    )
+    .unwrap();
+    let again = hook(root, "codex", "UserPromptSubmit")["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(again.contains("1 条待处理变更篮派单"));
 }

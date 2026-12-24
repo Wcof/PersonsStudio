@@ -176,6 +176,22 @@
         <button id="leave-discard" class="danger">不保存，撤回并离开</button>
       </div>
     </dialog>
+    <div id="selection-bubble" class="selection-bubble" hidden>
+      <button id="selection-bubble-toggle" type="button" class="selection-bubble-toggle" aria-expanded="false">✨ 让 AI 改这里</button>
+      <form id="selection-bubble-form" class="selection-bubble-form" hidden>
+        <div class="selection-bubble-head">
+          <strong id="selection-bubble-target"></strong>
+          <span id="selection-bubble-lock" class="selection-bubble-lock" hidden>🔒 已锁定</span>
+        </div>
+        <input id="selection-bubble-input" type="text" maxlength="2000" aria-label="修改意见" placeholder="告诉 AI 怎么改…" />
+        <div class="selection-bubble-actions">
+          <button type="submit" id="selection-bubble-dispatch" class="primary">派发并复制口令</button>
+          <button type="button" id="selection-bubble-cart">加入变更篮</button>
+          <button type="button" id="selection-bubble-close">收起</button>
+        </div>
+        <p id="selection-bubble-error" role="alert"></p>
+      </form>
+    </div>
     <dialog id="request-dialog" aria-label="向 AI 派单">
       <form id="request-form">
         <div class="compare-head">

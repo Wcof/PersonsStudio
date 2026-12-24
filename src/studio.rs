@@ -63,6 +63,103 @@ fn stored_ids(ws: &Workspace, folder: &str) -> StudioResult<Vec<String>> {
         .collect())
 }
 
+fn bounded_text(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        text.to_owned()
+    } else {
+        text.chars().take(limit).collect::<String>() + "…"
+    }
+}
+
+/// 只有 Studio 自带执行器算机器实测；其他执行者（含 AI 自评）一律待人工复核。
+fn trust_tier(executor: &str) -> &'static str {
+    match executor {
+        "pm-studio" | "pm-studio-browser" => "machine",
+        _ => "ai_self_review",
+    }
+}
+
+/// 从各报告首份 ExecutionEvidence 只读解析逐条用例结果；解析失败静默降级，不阻塞项目打开。
+fn case_results(ws: &Workspace, manifest: &delivery::ArtifactManifest) -> Vec<Value> {
+    let expected: std::collections::BTreeMap<&str, &Value> = manifest
+        .verification_cases
+        .iter()
+        .map(|case| (case.id.as_str(), &case.expected))
+        .collect();
+    let mut output = Vec::new();
+    for report in &manifest.reports {
+        let tier = trust_tier(&report.executor);
+        let Some(evidence_path) = report.evidence.first() else {
+            continue;
+        };
+        let Ok(bytes) = ws.read_bytes(evidence_path) else {
+            continue;
+        };
+        let Ok(execution) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(items) = execution.get("results").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            let Some(case_id) = item.get("case_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let actual = item.get("actual").cloned().unwrap_or(Value::Null);
+            let passed = expected
+                .get(case_id)
+                .is_some_and(|expected| **expected == actual);
+            let mut quotes: Vec<String> = Vec::new();
+            let mut screenshots: Vec<String> = Vec::new();
+            if let Some(observation_path) = item
+                .get("evidence")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(Value::as_str)
+                && let Ok(observation_bytes) = ws.read_bytes(observation_path)
+                && let Ok(observation) = serde_json::from_slice::<Value>(&observation_bytes)
+            {
+                if let Some(citations) = observation
+                    .pointer("/observations/citations")
+                    .and_then(Value::as_array)
+                {
+                    for citation in citations {
+                        if let Some(quote) = citation.get("quote").and_then(Value::as_str) {
+                            quotes.push(bounded_text(quote.trim(), 200));
+                        }
+                    }
+                }
+                if let Some(attachments) = observation.get("attachments").and_then(Value::as_array)
+                {
+                    for attachment in attachments {
+                        if let Some(path) = attachment.as_str()
+                            && path.to_ascii_lowercase().ends_with(".png")
+                        {
+                            screenshots.push(path.to_owned());
+                        }
+                    }
+                }
+            }
+            let summary = match &actual {
+                Value::Null => "未执行".to_owned(),
+                Value::String(text) => bounded_text(text, 200),
+                other => bounded_text(&other.to_string(), 200),
+            };
+            output.push(json!({
+                "case_id": case_id,
+                "check": report.check,
+                "passed": passed,
+                "executor": report.executor,
+                "trust_tier": tier,
+                "summary": summary,
+                "quotes": quotes.into_iter().take(8).collect::<Vec<_>>(),
+                "screenshots": screenshots.into_iter().take(12).collect::<Vec<_>>(),
+            }));
+        }
+    }
+    output
+}
+
 fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
     let m = delivery::read_manifest(ws, id)?;
     if m.id != id || !m.path.starts_with(&ws.data_path("artifacts/")) {
@@ -73,12 +170,34 @@ fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
         ));
     }
     let progress = delivery::progress(ws, id);
-    let screenshots: Vec<_> = m
+    let mut screenshot_paths: Vec<(usize, String, String)> = m
         .reports
         .iter()
-        .flat_map(|r| r.evidence_digests.iter())
-        .filter(|(p, _)| p.ends_with(".png") && p.starts_with(&ws.data_path("artifacts/")))
-        .take(12)
+        .enumerate()
+        .flat_map(|(index, report)| {
+            report
+                .evidence_digests
+                .iter()
+                .filter(|(path, _)| {
+                    path.ends_with(".png") && path.starts_with(&ws.data_path("artifacts/"))
+                })
+                .map(move |(path, digest)| (index, path.clone(), digest.clone()))
+        })
+        .collect();
+    // 4.5：新报告写在后面；先取最新报告，并让 .evidence 的实拍图优先，防旧报告占满窗口。
+    screenshot_paths.sort_by(|(left_index, left, _), (right_index, right, _)| {
+        let left_evidence = left.contains("/.evidence/");
+        let right_evidence = right.contains("/.evidence/");
+        right_evidence
+            .cmp(&left_evidence)
+            .then_with(|| right_index.cmp(left_index))
+            .then_with(|| left.cmp(right))
+    });
+    let mut seen = BTreeSet::new();
+    let screenshots: Vec<_> = screenshot_paths
+        .into_iter()
+        .filter_map(|(_, path, digest)| seen.insert(path.clone()).then_some((path, digest)))
+        .take(128)
         .collect();
     let reports: Vec<_> = m
         .reports
@@ -86,10 +205,30 @@ fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
         .map(|r| {
             json!({
                 "check": r.check, "status": r.status,
-                "evidence": r.evidence, "executor": r.executor
+                "evidence": r.evidence, "executor": r.executor,
+                "limitations": r.limitations,
+                "evidence_digests": r.evidence_digests,
+                "trust_tier": trust_tier(&r.executor)
             })
         })
         .collect();
+    let cases: Vec<_> = m
+        .verification_cases
+        .iter()
+        .map(|case| {
+            json!({
+                "id": case.id,
+                "check": case.check,
+                "procedure": case.procedure,
+                "covers": case.covers,
+                "expected": case.expected,
+                "steps": case.steps,
+                "step_count": case.steps.len()
+            })
+        })
+        .collect();
+    let case_results = case_results(ws, &m);
+    let human_signoff = delivery::signoff::view(ws, &m)?;
     Ok(json!({
         "id":id,
         "path": m.path,
@@ -100,8 +239,12 @@ fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
         "plan": m.prototype_plan,
         "pages": m.prototype_pages,
         "rules": m.business_rules,
+        "rule_contract": m.rule_contract,
+        "cases": cases,
+        "case_results": case_results,
         "screenshots": screenshots,
-        "progress": progress
+        "progress": progress,
+        "human_signoff": human_signoff
     }))
 }
 
@@ -185,8 +328,21 @@ pub fn project(root: &Path) -> StudioResult<Value> {
                     .lines()
                     .find_map(|line| line.strip_prefix("# "))
                     .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path));
+                let doc_type = crate::doc::document_doc_type(&body).unwrap_or_else(|| {
+                    let lower = path.to_ascii_lowercase();
+                    if lower.contains("prd") {
+                        "prd".to_owned()
+                    } else if lower.contains("flow") {
+                        "business-flow".to_owned()
+                    } else if lower.contains("feature") {
+                        "feature-list".to_owned()
+                    } else {
+                        "document".to_owned()
+                    }
+                });
+                let flow_count = crate::doc::mermaid_block_count(&body);
                 docs.push(
-                    json!({"title":title,"path":path,"body":body,"updated":modified(&ws,&path)?}),
+                    json!({"title":title,"path":path,"body":body,"updated":modified(&ws,&path)?,"docType":doc_type,"flowCount":flow_count}),
                 );
             }
             "html" | "htm" => {
@@ -243,6 +399,7 @@ pub fn project(root: &Path) -> StudioResult<Value> {
         "name": config.name,
         "id": config.id,
         "mode": config.mode,
+        "gateMode": config.gate_mode,
         "dataRoot": config.data_root,
         "revision": revision,
         "tasks": tasks,

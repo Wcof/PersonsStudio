@@ -95,7 +95,7 @@ if(process.argv.includes('--cases')) {
     prototype_pages:{},prototype_plan:{pages:[{id:'rooms'}],viewports:[{id:'desktop',width:1920,height:1080}]}};
   await writeFile(path.join(root,'manifest.json'),JSON.stringify(manifest));
   for(const check of new Set(cases.map(c=>c.check))) {
-    const {report,errors,failures}=await runBrowserVerification({root,manifestPath:'manifest.json',outputDir:'artifacts/'+check,check,playwrightModule:process.env.PM_STUDIO_PLAYWRIGHT,channel:process.env.PM_STUDIO_BROWSER||'chromium'});
+    const {report,errors,failures}=await runBrowserVerification({root,manifestPath:'manifest.json',check,playwrightModule:process.env.PM_STUDIO_PLAYWRIGHT,channel:process.env.PM_STUDIO_BROWSER||'chromium'});
     console.log(check,report.status,path.join(root,report.evidence[0]));
     if(report.status!=='passed') {console.error({failures,errors:errors.filter(row=>row.errors.length)});process.exitCode=1;}
   }

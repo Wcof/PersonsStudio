@@ -66,6 +66,27 @@ export function createPluginFrame(view, options = {}) {
       '*',
     );
   };
+  async function handlePluginAction(msg, payload) {
+    if (msg.action === 'dispatchRequest') {
+      const result = await options.dispatchRequest?.({
+        prompt: String(payload.prompt || payload.text || '').slice(0, 4000),
+        kind: payload.kind || 'workbench',
+        target: payload.target || null,
+      });
+      return reply(msg, true, result ?? { dispatched: true });
+    }
+    if (msg.action === 'callPluginTool') {
+      const tool = String(payload.tool || payload.name || '');
+      const input = payload.input || payload.arguments || {};
+      const result = await options.callPluginTool?.(tool, input);
+      return reply(msg, true, result ?? null);
+    }
+    if (msg.action === 'navigate') {
+      options.navigate?.({ page: payload.page || '', id: payload.id || '', anchor: payload.anchor || '' });
+      return reply(msg, true, { navigated: true });
+    }
+    return reply(msg, false, null, '未知的插件桥接动作');
+  }
   const receive = async (event) => {
     if (destroyed || event.source !== frame.contentWindow) return;
     const msg = event.data;
@@ -86,25 +107,7 @@ export function createPluginFrame(view, options = {}) {
         frame.style.height = height + 'px';
         return reply(msg, true, { height });
       }
-      if (msg.action === 'dispatchRequest') {
-        const result = await options.dispatchRequest?.({
-          prompt: String(payload.prompt || payload.text || '').slice(0, 4000),
-          kind: payload.kind || 'workbench',
-          target: payload.target || null,
-        });
-        return reply(msg, true, result ?? { dispatched: true });
-      }
-      if (msg.action === 'callPluginTool') {
-        const tool = String(payload.tool || payload.name || '');
-        const input = payload.input || payload.arguments || {};
-        const result = await options.callPluginTool?.(tool, input);
-        return reply(msg, true, result ?? null);
-      }
-      if (msg.action === 'navigate') {
-        options.navigate?.({ page: payload.page || '', id: payload.id || '', anchor: payload.anchor || '' });
-        return reply(msg, true, { navigated: true });
-      }
-      return reply(msg, false, null, '未知的插件桥接动作');
+      return await handlePluginAction(msg, payload);
     } catch (error) {
       reply(msg, false, null, error?.message || error);
     }

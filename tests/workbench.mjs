@@ -370,6 +370,7 @@ test(
     const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     page.setDefaultTimeout(8000);
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -461,6 +462,21 @@ test(
     assert.ok(task, '提交后首页 Agent 任务出现 pending 派单');
     assert.equal(task.workbench_request.scope, 'personal');
     const id = task.workbench_request.id;
+    const wake = page.locator('.handoff-wake-bar');
+    await wake.waitFor();
+    assert.match(await wake.innerText(), new RegExp(`已写入待认领派单 #${id}`));
+    assert.match(await wake.innerText(), /请调用 pm-studio 的 workbench_requests 工具认领并处理派单/);
+    await wake.getByRole('button', { name: '一键复制唤醒指令', exact: true }).click();
+    await wake.locator('.handoff-wake-feedback').filter({ hasText: '已复制，粘贴到宿主即可执行' }).waitFor();
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new Error('clipboard unavailable'));
+    });
+    await wake.getByRole('button', { name: '一键复制唤醒指令', exact: true }).click();
+    await wake.locator('.handoff-wake-text').waitFor({ state: 'visible' });
+    assert.match(await wake.locator('.handoff-wake-text').inputValue(), new RegExp(id));
+    await wake.locator('.handoff-wake-feedback').filter({ hasText: '⌘C' }).waitFor();
+    await wake.getByRole('button', { name: '关闭', exact: true }).click();
+    await wake.waitFor({ state: 'detached' });
 
     cliRequest({ action: 'claim', scope: 'personal', id, actor: 'agent-x', run_id: 'run-x' });
     await page.getByRole('button', { name: '刷新工作台' }).click();

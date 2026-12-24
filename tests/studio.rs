@@ -125,7 +125,7 @@ impl Project {
         self.write("task_checkpoint", json!({"id":"task","task_revision":self.task()["revision"],"stage":stage,"result":result}));
     }
     fn report(&self, id: &str, check: &str, status: &str, values: Vec<(&str, Value)>) -> Value {
-        let state = self.call("artifact_status", json!({"id":id}));
+        let state = self.call("artifact_status", json!({"id":id,"verbose":true}));
         let report_path = format!("product/pm/artifacts/{id}-{check}.json");
         let results = values.into_iter().enumerate().map(|(index, (case_id, raw))| {
             let log_path = if index == 0 { format!("product/pm/artifacts/{id}-{check}.log") } else { format!("product/pm/artifacts/{id}-{check}-{index}.log") };
@@ -142,21 +142,33 @@ impl Project {
             if matches!(check, "layout" | "visual") && !observations.is_null() {
                 let mut layout = Vec::new();
                 let mut reviews = Vec::new();
-                for page in state["manifest"]["prototype_plan"]["pages"].as_array().unwrap() {
+                for (page_index, page) in state["manifest"]["prototype_plan"]["pages"].as_array().unwrap().iter().enumerate() {
                     for viewport in state["manifest"]["prototype_plan"]["viewports"].as_array().unwrap() {
-                        let screenshot = format!("product/pm/artifacts/fixture-{}-{}.png", page["id"].as_str().unwrap(), viewport["id"].as_str().unwrap());
-                        // 有效的单色 PNG 只用于验证证据协议，真实截图由浏览器回归覆盖。
                         let width = viewport["width"].as_u64().unwrap() as u32;
                         let height = viewport["height"].as_u64().unwrap() as u32;
-                        let mut encoder = png::Encoder::new(fs::File::create(self.root().join(&screenshot)).unwrap(), width, height);
-                        encoder.set_depth(png::BitDepth::One);
-                        let mut writer = encoder.write_header().unwrap();
-                        writer.write_image_data(&vec![0; (width.div_ceil(8) * height) as usize]).unwrap();
-                        writer.finish().unwrap();
-                        attachments.push(screenshot.clone());
-                        layout.push(json!({"page":page["id"],"viewport":viewport["id"],"width":viewport["width"],"height":viewport["height"],"document_width":viewport["width"],"screenshot":screenshot}));
-                        for page_state in page["states"].as_array().unwrap() {
-                            reviews.push(json!({"page":page["id"],"state":page_state,"viewport":viewport["id"],"screenshot":screenshot,"design_ref":state["manifest"]["prototype_plan"]["design_refs"][0],"observation":"协议夹具的固定观察，不证明实际视觉效果","blockers":[]}));
+                        let write_png = |file: String, page_byte: u8, state_byte: u8| {
+                            // 有效的单色 PNG 只用于验证证据协议，真实截图由浏览器回归覆盖。
+                            let mut encoder = png::Encoder::new(fs::File::create(self.root().join(&file)).unwrap(), width, height);
+                            encoder.set_depth(png::BitDepth::One);
+                            let mut writer = encoder.write_header().unwrap();
+                            let mut pixels = vec![0; (width.div_ceil(8) * height) as usize];
+                            if !pixels.is_empty() { pixels[0] = page_byte; }
+                            if pixels.len() > 1 { pixels[1] = state_byte; }
+                            writer.write_image_data(&pixels).unwrap();
+                            writer.finish().unwrap();
+                        };
+                        if check == "layout" {
+                            let screenshot = format!("product/pm/artifacts/fixture-{}-{}.png", page["id"].as_str().unwrap(), viewport["id"].as_str().unwrap());
+                            write_png(screenshot.clone(), (page_index + 1) as u8, (page_index >> 8) as u8);
+                            attachments.push(screenshot.clone());
+                            layout.push(json!({"page":page["id"],"viewport":viewport["id"],"width":viewport["width"],"height":viewport["height"],"document_width":viewport["width"],"screenshot":screenshot}));
+                        } else {
+                            for (state_index, page_state) in page["states"].as_array().unwrap().iter().enumerate() {
+                                let screenshot = format!("product/pm/artifacts/fixture-{}-s{}-{}.png", page["id"].as_str().unwrap(), state_index, viewport["id"].as_str().unwrap());
+                                write_png(screenshot.clone(), (page_index + 1) as u8, (state_index + 1) as u8);
+                                attachments.push(screenshot.clone());
+                                reviews.push(json!({"page":page["id"],"state":page_state,"viewport":viewport["id"],"screenshot":screenshot,"design_ref":state["manifest"]["prototype_plan"]["design_refs"][0],"observation":format!("协议夹具第 {page_index}-{state_index} 条：分区排布、信息密度与主操作可见性各不相同，需逐屏审阅"),"blockers":[]}));
+                            }
                         }
                     }
                 }
@@ -725,7 +737,7 @@ fn a_passed_label_cannot_override_failed_evidence() {
         json!({"path":"product/pm/artifacts/failed.json","content":"{\"allPassed\":false,\"missingSections\":[\"验收\"]}"})
     ]);
     project.write("artifact_register", json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]}));
-    let state = project.call("artifact_status", json!({"id":"spec"}));
+    let state = project.call("artifact_status", json!({"id":"spec","verbose":true}));
     let response = api::execute(
         project.root(),
         "artifact_check",
@@ -906,12 +918,22 @@ fn prototype_size_follows_content_and_keeps_coverage_guards() {
                 })
             })
             .collect::<Vec<_>>();
-        let html = (0..count).map(|i| format!(
+        let mut html = (0..count).map(|i| format!(
             "<section data-trace-page=\"page-{i}\"><article data-trace-ref=\"user\">分区 {i}</article><button>查看</button></section>"
         )).collect::<String>();
+        let mut files = vec![json!({"path":"product/pm/artifacts/sections.html","content":html})];
+        if count > 1 {
+            html.push_str("<script>const active = new URLSearchParams(location.search).get('state');</script>");
+            files[0]["content"] = json!(html);
+            // 多页同文件必须带合法多态 canvas.json，每页唯一 state 并覆盖页面计划。
+            let states = (0..count)
+                .map(|i| (format!("page-{i}"), json!(format!("分区 {i}"))))
+                .collect::<serde_json::Map<_, _>>();
+            files.push(json!({"path":"product/pm/artifacts/canvas.json","content":json!({"version":1,"pages":[{"file":"sections.html","states":states}]}).to_string()}));
+        }
         project.changes(
             vec![source("user", "user_statement", "页面按业务分区需要展开")],
-            vec![json!({"path":"product/pm/artifacts/sections.html","content":html})],
+            files,
         );
         let mut register = json!({"id":"sections","kind":"prototype",
             "path":"product/pm/artifacts/sections.html","inputs":["user"],"checks":[],
@@ -932,7 +954,8 @@ fn prototype_size_follows_content_and_keeps_coverage_guards() {
         }
         project.write("artifact_register", register.clone());
         let manifest =
-            project.call("artifact_status", json!({"id":"sections"}))["manifest"].clone();
+            project.call("artifact_status", json!({"id":"sections","verbose":true}))["manifest"]
+                .clone();
         assert_eq!(
             manifest["prototype_plan"]["pages"]
                 .as_array()
@@ -955,7 +978,7 @@ fn prototype_size_follows_content_and_keeps_coverage_guards() {
             count
         );
         project.write("artifact_check", json!({"id":"sections","reports":[]}));
-        let status = project.call("artifact_status", json!({"id":"sections"}));
+        let status = project.call("artifact_status", json!({"id":"sections","verbose":true}));
         assert_eq!(status["manifest"]["reports"][0]["status"], "passed");
         // 内容结构通过不代表浏览器、视觉等检查已经执行。
         assert_eq!(status["passed"], false);
@@ -992,6 +1015,179 @@ fn prototype_size_follows_content_and_keeps_coverage_guards() {
             }
         }
     }
+}
+
+fn seven_page_demo_fixture() -> (Vec<Value>, String) {
+    let pages = (0..7)
+        .map(|index| {
+            json!({
+                "id": format!("page-{index}"),
+                "primary_job": format!("处理第 {index} 类作业看护事项"),
+                "trace_refs": ["user"],
+                "required_text": [format!("分区 {index}")],
+                "actions": ["查看"],
+                "states": ["已展示"]
+            })
+        })
+        .collect::<Vec<_>>();
+    let html = (0..7)
+        .map(|index| {
+            format!(
+                "<section data-trace-page=\"page-{index}\"><article data-trace-ref=\"user\">分区 {index}</article><button>查看</button></section>"
+            )
+        })
+        .collect::<String>()
+        + "<script>const view = new URLSearchParams(location.search).get('state');</script>";
+    (pages, html)
+}
+
+#[test]
+fn multipage_prototype_single_board_collapse_requires_independent_pages_or_state_canvas() {
+    let mut project = Project::new();
+    let (pages, html) = seven_page_demo_fixture();
+    project.changes(
+        vec![source("user", "user_statement", "作业看护多页原型")],
+        vec![json!({"path":"product/pm/artifacts/index.html","content":html})],
+    );
+    let mut register = json!({
+        "id":"watch","kind":"prototype","path":"product/pm/artifacts/index.html","inputs":["user"],"checks":[],
+        "prototype_plan":{"design_basis":"作业看护的业务主页","tokens":{"text":"#111"},"pages":pages}
+    });
+    plan_fixture(&mut register);
+    let mut attempt = register.clone();
+    attempt["input_digests"] =
+        json!({"user": project.call("context_read", json!({"id":"user"}))["digest"]});
+    let error = api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"collapse-check","expected_revision":project.revision(),"input":attempt}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "SINGLE_BOARD_COLLAPSE", "{error:?}");
+
+    // 合法多态 canvas.json：每个画板唯一 state 且 HTML 读取 state 查询参数。
+    let states = (0..7)
+        .map(|index| (format!("page-{index}"), json!(format!("分区 {index}"))))
+        .collect::<serde_json::Map<_, _>>();
+    let canvas = json!({"version":1,"pages":[{"file":"index.html","states":states}]});
+    project.changes(
+        vec![],
+        vec![json!({"path":"product/pm/artifacts/canvas.json","content":canvas.to_string()})],
+    );
+    project.write("artifact_register", register.clone());
+    assert_eq!(
+        project.call("artifact_status", json!({"id":"watch"}))["manifest"]["prototype_plan"]["pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+
+    // 推荐的多文件画板路径同样可以登记通过。
+    let mut multipage = Project::new();
+    let (pages, _) = seven_page_demo_fixture();
+    let mut files = Vec::new();
+    for (index, _) in pages.iter().enumerate() {
+        files.push(json!({
+            "path": format!("product/pm/artifacts/watch/page-{index}.html"),
+            "content": format!("<section data-trace-page=\"page-{index}\"><article data-trace-ref=\"user\">分区 {index}</article><button>查看</button></section>")
+        }));
+    }
+    multipage.changes(
+        vec![source("user", "user_statement", "作业看护多页原型")],
+        files,
+    );
+    let mut split = json!({
+        "id":"watch","kind":"prototype","path":"product/pm/artifacts/watch/page-0.html","inputs":["user"],"checks":[],
+        "prototype_pages": (0..7).map(|index| (format!("page-{index}"), json!(format!("product/pm/artifacts/watch/page-{index}.html")))).collect::<serde_json::Map<_, _>>(),
+        "prototype_plan":{"design_basis":"作业看护的业务主页","tokens":{"text":"#111"},"pages":pages}
+    });
+    plan_fixture(&mut split);
+    multipage.write("artifact_register", split);
+    assert_eq!(
+        multipage.call("artifact_status", json!({"id":"watch"}))["manifest"]["prototype_pages"]
+            .as_object()
+            .unwrap()
+            .len(),
+        7
+    );
+}
+
+#[test]
+fn multipage_prototype_plan_with_identical_page_copy_is_rejected() {
+    let plan: pm_studio::delivery::prototype::PrototypePlan = serde_json::from_value(json!({
+        "design_basis":"未阅读设计规范直接套用",
+        "tokens":{"text":"#111"},
+        "design_refs":["user"],
+        "state_model":"固定样例",
+        "journeys":[{"id":"all","actor":"用户","object":"任务","precondition":"进入","steps":[{"page":"page-0","action":"查看","state":"已展示"}],"outcome":"看到内容"}],
+        "pages": (0..7).map(|index| json!({
+            "id":format!("page-{index}"),"primary_job":"查看页面内容","trace_refs":["user"],
+            "required_text":["页面内容"],"actions":["查看"],"states":["已展示"],
+            "audience":"用户","layout":"页面"
+        })).collect::<Vec<_>>()
+    }))
+    .unwrap();
+    let inputs = std::collections::BTreeMap::from([("user".to_string(), "digest".to_string())]);
+    assert_eq!(
+        pm_studio::delivery::prototype::validate_plan(&plan, &inputs)
+            .unwrap_err()
+            .code,
+        "INVALID_DESIGN_PLAN"
+    );
+}
+
+#[test]
+fn multipage_layout_and_visual_duplicate_screenshots_are_rejected() {
+    let mut project = Project::new();
+    let (pages, html) = seven_page_demo_fixture();
+    project.changes(
+        vec![source("user", "user_statement", "作业看护多页原型")],
+        vec![json!({"path":"product/pm/artifacts/index.html","content":html})],
+    );
+    let states = (0..7)
+        .map(|index| (format!("page-{index}"), json!(format!("分区 {index}"))))
+        .collect::<serde_json::Map<_, _>>();
+    let canvas = json!({"version":1,"pages":[{"file":"index.html","states":states}]});
+    project.changes(
+        vec![],
+        vec![json!({"path":"product/pm/artifacts/canvas.json","content":canvas.to_string()})],
+    );
+    let mut register = json!({
+        "id":"watch","kind":"prototype","path":"product/pm/artifacts/index.html","inputs":["user"],"checks":[],
+        "prototype_plan":{"design_basis":"作业看护的业务主页","tokens":{"text":"#111"},"pages":pages}
+    });
+    plan_fixture(&mut register);
+    project.write("artifact_register", register);
+
+    let report = project.report(
+        "watch",
+        "layout",
+        "passed",
+        vec![("layout", json!("fixture-observed"))],
+    );
+    // 复现 7 张截图 SHA-256 完全相同（复制粘贴同一张截图充数）。
+    let screenshot_dir = project.root().join("product/pm/artifacts");
+    let copies: Vec<_> = fs::read_dir(&screenshot_dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().to_string();
+            (name.starts_with("fixture-") && name.ends_with(".png")).then_some(entry.path())
+        })
+        .collect();
+    assert!(copies.len() > 1);
+    let first = fs::read(&copies[0]).unwrap();
+    for path in &copies[1..] {
+        fs::write(path, &first).unwrap();
+    }
+    let error = api::execute(
+        project.root(),
+        "artifact_check",
+        json!({"operation_id":"duplicate-layout","expected_revision":project.revision(),"input":{"id":"watch","reports":[report]}}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "DUPLICATE_PAGE_SCREENSHOTS");
 }
 
 #[test]
@@ -1303,6 +1499,65 @@ fn workspace_lock_and_prepared_revision_protect_concurrent_writes() {
 }
 
 #[test]
+fn concurrent_readonly_opens_share_the_lock_without_blocking_each_other() {
+    let project = Project::new();
+    let expected = project.revision();
+    let first = Workspace::open_readonly(project.root()).unwrap();
+    let revisions = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    let workspace = Workspace::open_readonly(project.root()).unwrap();
+                    workspace.snapshot().unwrap().revision
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(revisions, vec![expected.clone(), expected]);
+    assert!(first.snapshot().unwrap().revision == revisions[0]);
+}
+
+#[test]
+fn waiting_readonly_open_succeeds_when_exclusive_writer_releases_within_retry_budget() {
+    let project = Project::new();
+    let lock = Workspace::open(project.root()).unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let handle = {
+        let barrier = barrier.clone();
+        let root = project.root().to_path_buf();
+        std::thread::spawn(move || {
+            barrier.wait();
+            let begin = std::time::Instant::now();
+            let workspace = Workspace::open_readonly(&root).unwrap();
+            (begin.elapsed(), workspace.snapshot().unwrap().revision)
+        })
+    };
+    barrier.wait();
+    std::thread::sleep(Duration::from_millis(150));
+    drop(lock);
+    let (elapsed, _) = handle.join().unwrap();
+    assert!(elapsed < Duration::from_millis(400), "waited {elapsed:?}");
+}
+
+#[test]
+fn long_held_exclusive_writer_still_returns_workspace_busy_after_bounded_retry() {
+    let project = Project::new();
+    let lock = Workspace::open(project.root()).unwrap();
+    let begin = std::time::Instant::now();
+    let error = Workspace::open_readonly(project.root()).err().unwrap();
+    assert_eq!(error.code, "WORKSPACE_BUSY");
+    let elapsed = begin.elapsed();
+    assert!(elapsed >= Duration::from_millis(1900), "waited {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(3500), "waited {elapsed:?}");
+    drop(lock);
+    assert!(Workspace::open_readonly(project.root()).is_ok());
+}
+
+#[test]
 fn incomplete_transaction_recovers_and_external_conflict_is_preserved() {
     for conflict in [false, true] {
         let project = Project::new();
@@ -1379,9 +1634,16 @@ fn cli_and_real_stdio_mcp_share_schemas_and_errors() {
     .unwrap();
     let listed: Value =
         serde_json::from_str(&receiver.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+    let listed_tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(listed_tools.len(), 11, "默认 MCP 只直出 11 个核心工具");
     assert_eq!(
-        listed["result"]["tools"].as_array().unwrap().len(),
-        api::tools().unwrap().len()
+        listed_tools.len(),
+        api::mcp_tools(api::McpProfile::Core).unwrap().len()
+    );
+    assert!(
+        listed_tools
+            .iter()
+            .any(|tool| tool["name"] == "pm_tool_search")
     );
     writeln!(input,"{}",json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"method_search","arguments":{"query":"商城需求","limit":5}}})).unwrap();
     let response: Value =
@@ -1887,7 +2149,7 @@ fn prototype_bundle_checks_each_page_and_invalidates_when_supporting_files_chang
         "task_start",
         json!({"id":"room-review","contract":delivery}),
     );
-    let snapshot = project.call("artifact_status", json!({"id":"rooms"}));
+    let snapshot = project.call("artifact_status", json!({"id":"rooms","verbose":true}));
     let resumed = project.call("task_resume", json!({"id":"room-review"}));
     let args = resumed["delivery_status"]["rooms"]["design_snapshot"].clone();
     assert_eq!(args, json!({"directory":isolated}));
@@ -1907,7 +2169,7 @@ fn prototype_bundle_checks_each_page_and_invalidates_when_supporting_files_chang
         design
     );
     assert_eq!(
-        project.call("artifact_status", json!({"id":"rooms"})),
+        project.call("artifact_status", json!({"id":"rooms","verbose":true})),
         snapshot
     );
     assert_eq!(
@@ -1999,7 +2261,7 @@ fn prototype_bundle_checks_each_page_and_invalidates_when_supporting_files_chang
             .contains(&json!(canvas))
     );
     project.write("artifact_register", register.clone());
-    let registered = project.call("artifact_status", json!({"id":"bundle"}));
+    let registered = project.call("artifact_status", json!({"id":"bundle","verbose":true}));
     assert_eq!(registered["current"], true);
     assert!(registered["manifest"]["file_digests"][canvas].is_string());
     fs::write(
@@ -2179,7 +2441,23 @@ fn visual_review_requires_bound_screenshots_states_and_observations() {
         writer.finish().unwrap();
     }
     fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
-    assert_eq!(api::execute(project.root(), "artifact_check", json!({"operation_id":"wrong-visual-size","expected_revision":project.revision(),"input":{"id":"demo","reports":[report]}})).unwrap_err().code, "INVALID_EVIDENCE");
+    let size_error = api::execute(project.root(), "artifact_check", json!({"operation_id":"wrong-visual-size","expected_revision":project.revision(),"input":{"id":"demo","reports":[report]}})).unwrap_err();
+    assert_eq!(size_error.code, "INVALID_EVIDENCE");
+    assert!(
+        size_error.message.contains("expected="),
+        "{}",
+        size_error.message
+    );
+    assert!(
+        size_error.message.contains("actual=1x1"),
+        "{}",
+        size_error.message
+    );
+    assert!(
+        size_error.message.contains("截图与登记视口尺寸不符"),
+        "{}",
+        size_error.message
+    );
     fs::write(&screenshot, "0 elements outside the board").unwrap();
     fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
     assert_eq!(api::execute(project.root(), "artifact_check", json!({"operation_id":"log-as-image","expected_revision":project.revision(),"input":{"id":"demo","reports":[report]}})).unwrap_err().code, "INVALID_EVIDENCE");
@@ -2342,7 +2620,8 @@ fn changed_verification_contract_rejects_old_observations_for_identical_files() 
     );
     registration["verification_cases"][0]["procedure"] = json!("增加额度耗尽后拒绝调用的核对");
     project.write("artifact_register", registration);
-    let after = project.call("artifact_status", json!({"id":"spec"}))["manifest"].clone();
+    let after =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
     assert_eq!(before["artifact_digest"], after["artifact_digest"]);
     assert_ne!(before["verification_digest"], after["verification_digest"]);
     let mut remapped: pm_studio::delivery::ArtifactManifest =
@@ -2412,7 +2691,7 @@ fn shared_rule_contract_rejects_omissions_drift_and_unbound_files() {
     );
     project.write("artifact_register", json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":[]}));
     let manifest: ArtifactManifest = serde_json::from_value(
-        project.call("artifact_status", json!({"id":"spec"}))["manifest"].clone(),
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone(),
     )
     .unwrap();
     let workspace = Workspace::open(project.root()).unwrap();
@@ -2482,7 +2761,8 @@ fn document_and_prototype_can_complete_using_the_same_rule_inventory() {
     ]);
     project.write("artifact_register",json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":[]}));
     project.review_document("spec");
-    let document = project.call("artifact_status", json!({"id":"spec"}))["manifest"].clone();
+    let document =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
     let mut prototype = json!({"id":"app","kind":"prototype","path":"product/pm/artifacts/app.html","inputs":["user"],"checks":[],"rule_contract":document["rule_contract"],"business_rules":document["business_rules"],"prototype_plan":{"design_basis":"桌面应用状态","tokens":{"text":"#111"},"pages":[{"id":"app","primary_job":"创建应用","trace_refs":["user"],"required_text":["应用"],"actions":["创建"],"states":["已创建"]}]}});
     plan_fixture(&mut prototype);
     prototype["verification_cases"][0]["covers"]
@@ -2577,7 +2857,8 @@ fn business_rules_require_decisions_sources_and_distinct_failure_cases() {
         ],
     );
     project.write("artifact_register", json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":[]}));
-    let registered = project.call("artifact_status", json!({"id":"spec"}))["manifest"].clone();
+    let registered =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
     let mut manifest: pm_studio::delivery::ArtifactManifest =
         serde_json::from_value(registered).unwrap();
     let mut failure = manifest.verification_cases[0].clone();
@@ -3475,7 +3756,7 @@ fn canvas_design_lock_reclaim_file_scope_and_addboard_merge_hold() {
         json!({"directory":"demo","schema_version":1,"revision":revision,"fingerprint":fingerprint,
             "change":{"action":"edit","file":"index.html","selector":"#a","text":"A2","hash":hash}}),
     );
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_secs(3));
     assert!(
         fs::read_to_string(root.join("demo/index.html"))
             .unwrap()
@@ -3830,4 +4111,2323 @@ fn design_generation_without_requests_file_skips_lease_renewal_quickly() {
         "无 requests.json 时 design_generation 应走早退快路径，实际耗时 {elapsed:?}"
     );
     assert!(!requests.exists(), "早退路径不得创建空 requests.json");
+}
+
+#[test]
+fn v42_model_inference_cannot_be_self_accepted_by_ai_but_human_can_decide() {
+    let mut project = Project::new();
+    let mut inference = source("infer", "model_inference", "模型先验：高峰期需要排队");
+    inference["status"] = json!("accepted");
+    let error = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "self-accept",
+            "expected_revision": project.revision(),
+            "reason": "AI 试图自审模型先验",
+            "records": [inference],
+            "artifacts": []
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "INFERENCE_REQUIRES_HUMAN_APPROVAL");
+    assert_eq!(error.message, "infer");
+    assert!(error.next_action.contains("等待用户在工作台确认采纳"));
+
+    let mut proposed = source("infer", "model_inference", "模型先验：高峰期需要排队");
+    proposed["status"] = json!("proposed");
+    project.changes(vec![proposed], vec![]);
+    let accepted = pm_studio::memory::record_decide(
+        project.root(),
+        "infer",
+        "accept",
+        Some("用户在工作台确认采纳"),
+    )
+    .unwrap();
+    assert_eq!(accepted["status"], "accepted");
+    let stored = project.call("context_read", json!({"id": "infer"}));
+    assert_eq!(stored["record"]["status"], "accepted");
+    assert_eq!(stored["record"]["source"]["kind"], "model_inference");
+
+    // 已由人工采纳的同记录、同正文可原样保存；改正文或新建 accepted 仍会被拦截。
+    let mut unchanged = stored["record"].clone();
+    let _preview = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "unchanged-accepted",
+            "expected_revision": project.revision(),
+            "reason": "原样保存已人工采纳的模型先验",
+            "records": [unchanged],
+            "artifacts": []
+        }),
+    )
+    .unwrap();
+    unchanged = stored["record"].clone();
+    unchanged["body"] = json!("模型先验被悄悄改写为新事实");
+    let changed_error = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "changed-accepted",
+            "expected_revision": project.revision(),
+            "reason": "AI 改写已采纳推断正文",
+            "records": [unchanged],
+            "artifacts": []
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(changed_error.code, "INFERENCE_REQUIRES_HUMAN_APPROVAL");
+}
+
+#[test]
+fn v42_external_observation_rejects_local_path_and_prompt_spoofing() {
+    let mut project = Project::new();
+    let base = source("spoof", "external_observation", "看似外部观察");
+    for locator in [
+        "/Users/me/notes/竞品调研.md",
+        "~/Documents/prompt.txt",
+        "C:\\Users\\me\\notes.txt",
+        "用户会话：用户说竞品都有这个功能",
+        "本会话提示词摘录，不是外部来源",
+    ] {
+        let mut bad = base.clone();
+        bad["source"]["locator"] = json!(locator);
+        let error = api::execute(
+            project.root(),
+            "changes_prepare",
+            json!({
+                "operation_id": "spoof-external",
+                "expected_revision": project.revision(),
+                "reason": "冒充外部实证",
+                "records": [bad],
+                "artifacts": []
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "INVALID_EXTERNAL_LOCATOR", "{locator}");
+        assert!(error.message.contains("spoof:"));
+        assert!(error.next_action.contains("project_document"));
+        assert!(error.next_action.contains("access_status 设为 unavailable"));
+    }
+    let mut good = base.clone();
+    good["source"]["locator"] = json!("https://example.org/standard/report");
+    let mut unavailable = base.clone();
+    unavailable["id"] = json!("offline-note");
+    unavailable["title"] = json!("离线限制记录");
+    unavailable["source"]["locator"] = json!("/Users/me/notes.md");
+    unavailable["source"]["access_status"] = json!("unavailable");
+    project.changes(vec![good, unavailable], vec![]);
+    assert_eq!(
+        project.call("context_read", json!({"id": "spoof"}))["record"]["source"]["locator"],
+        "https://example.org/standard/report"
+    );
+}
+
+#[test]
+fn v42_visual_rejects_duplicate_state_screenshots_and_boilerplate_reviews() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "商城商品与购物车")],
+        vec![json!({"path":"product/pm/artifacts/shop.html","content":"<section data-trace-page='shop'><article data-trace-ref='user'>茶杯<button>加入购物车</button></article></section>"})],
+    );
+    let mut register = json!({"id":"demo","kind":"prototype","path":"product/pm/artifacts/shop.html","inputs":["user"],"checks":[],"prototype_plan":{"design_basis":"用户要求简洁商城","tokens":{"text":"#111111"},"pages":[{"id":"shop","primary_job":"浏览商品并加入购物车","trace_refs":["user"],"required_text":["茶杯"],"actions":["加入购物车"],"states":["购物车为空","已加入","提交失败"]}]}});
+    plan_fixture(&mut register);
+    project.write("artifact_register", register);
+    let report = project.report(
+        "demo",
+        "visual",
+        "passed",
+        vec![("visual", json!("fixture-observed"))],
+    );
+    let path = project.root().join("product/pm/artifacts/demo-visual.log");
+    let valid: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let reviews = valid["observations"]["visual_reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 3);
+    let viewport = reviews[0]["viewport"].as_str().unwrap().to_owned();
+    let shots: Vec<String> = reviews
+        .iter()
+        .map(|row| row["screenshot"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        shots
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3
+    );
+
+    // 同一状态截图路径：三个状态全指向第一张截图。
+    let mut same_path = valid.clone();
+    for row in same_path["observations"]["visual_reviews"]
+        .as_array_mut()
+        .unwrap()
+    {
+        row["screenshot"] = json!(shots[0]);
+    }
+    fs::write(&path, serde_json::to_vec(&same_path).unwrap()).unwrap();
+    let path_error = api::execute(
+        project.root(),
+        "artifact_check",
+        json!({"operation_id":"state-path","expected_revision":project.revision(),"input":{"id":"demo","reports":[report]}}),
+    )
+    .unwrap_err();
+    assert_eq!(path_error.code, "DUPLICATE_STATE_SCREENSHOTS");
+    assert_eq!(
+        path_error.message,
+        format!("页面 shop ({viewport}) 的 3 个状态全部复用同一张截图")
+    );
+    assert!(path_error.next_action.contains("分别截图"));
+
+    // 路径不同但字节哈希完全相同：复制第一张截图的字节到其余状态。
+    let originals: Vec<Vec<u8>> = shots
+        .iter()
+        .map(|shot| fs::read(project.root().join(shot)).unwrap())
+        .collect();
+    for shot in &shots[1..] {
+        fs::write(project.root().join(shot), &originals[0]).unwrap();
+    }
+    fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
+    let hash_error = api::execute(
+        project.root(),
+        "artifact_check",
+        json!({"operation_id":"state-hash","expected_revision":project.revision(),"input":{"id":"demo","reports":[report]}}),
+    )
+    .unwrap_err();
+    assert_eq!(hash_error.code, "DUPLICATE_STATE_SCREENSHOTS");
+    for (index, shot) in shots.iter().enumerate() {
+        fs::write(project.root().join(shot), &originals[index]).unwrap();
+    }
+
+    // 模板复读：虽然每行塞入 page/state/viewport，归一化后仍是同一个模板。
+    let mut boilerplate = valid.clone();
+    for row in boilerplate["observations"]["visual_reviews"]
+        .as_array_mut()
+        .unwrap()
+    {
+        row["observation"] = json!(format!(
+            "{} {} {}：整个页面布局合理，信息密度适中，组件对齐且文字清晰可读。",
+            row["page"].as_str().unwrap(),
+            row["state"].as_str().unwrap(),
+            row["viewport"].as_str().unwrap()
+        ));
+    }
+    fs::write(&path, serde_json::to_vec(&boilerplate).unwrap()).unwrap();
+    let boilerplate_error = api::execute(
+        project.root(),
+        "artifact_check",
+        json!({"operation_id":"boilerplate-visual","expected_revision":project.revision(),"input":{"id":"demo","reports":[report]}}),
+    )
+    .unwrap_err();
+    assert_eq!(boilerplate_error.code, "BOILERPLATE_VISUAL_REVIEW");
+    assert_eq!(
+        boilerplate_error.message,
+        "visual_reviews 逐页观察文案高度模板化重复"
+    );
+    assert!(boilerplate_error.next_action.contains("不得复制套话"));
+}
+
+#[test]
+fn v42_human_signoff_approved_rejected_and_stale_on_artifact_change() {
+    let tools = api::tools().unwrap();
+    assert_eq!(tools.len(), 54);
+    assert!(!tools.iter().any(|tool| tool.name.contains("signoff")));
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool.name == "studio-artifact-signoff")
+    );
+
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "退货期限 15 天")],
+        vec![
+            json!({"path":"product/pm/artifacts/spec.md","content":"退货期限 15 天，签收测试原文"}),
+        ],
+    );
+    let register = json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]});
+    project.write("artifact_register", register.clone());
+    use pm_studio::delivery::signoff::{SignoffInput, apply, view};
+    let rejected_without_comment = SignoffInput {
+        artifact_id: "spec".into(),
+        scope: "rule:R01".into(),
+        decision: "rejected".into(),
+        comment: "   ".into(),
+        request_id: None,
+    };
+    let invalid = apply(project.root(), &rejected_without_comment).unwrap_err();
+    assert_eq!(invalid.code, "INVALID_INPUT");
+
+    let approved = apply(
+        project.root(),
+        &SignoffInput {
+            artifact_id: "spec".into(),
+            scope: "artifact".into(),
+            decision: "approved".into(),
+            comment: "整包验收通过".into(),
+            request_id: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(approved["decision"], "approved");
+    let studio = pm_studio::studio::project(project.root()).unwrap();
+    let artifact = studio["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "spec")
+        .unwrap()
+        .clone();
+    assert_eq!(artifact["human_signoff"]["overall"]["decision"], "approved");
+    assert_eq!(artifact["human_signoff"]["overall"]["stale"], false);
+    assert_eq!(artifact["human_signoff"]["stale"], false);
+
+    let rejected = apply(
+        project.root(),
+        &SignoffInput {
+            artifact_id: "spec".into(),
+            scope: "check:business_review".into(),
+            decision: "rejected".into(),
+            comment: "退货地址说明缺失，请补充".into(),
+            request_id: Some("req-signoff-1".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(rejected["decision"], "rejected");
+    let manifest: pm_studio::delivery::ArtifactManifest = serde_json::from_value(
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone(),
+    )
+    .unwrap();
+    let workspace = Workspace::open(project.root()).unwrap();
+    let after_reject = view(&workspace, &manifest).unwrap();
+    let item = after_reject["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["scope"] == "check:business_review")
+        .unwrap();
+    assert_eq!(item["decision"], "rejected");
+    assert_eq!(item["request_id"], "req-signoff-1");
+    assert_eq!(item["stale"], false);
+    assert!(after_reject["history"].as_array().unwrap().len() >= 2);
+    drop(workspace);
+
+    // 产物变更并重新登记后，旧人的签收自动 stale，不能假绿。
+    fs::write(
+        project.root().join("product/pm/artifacts/spec.md"),
+        "退货期限 30 天，已改产物",
+    )
+    .unwrap();
+    project.write("artifact_register", register.clone());
+    let stale_studio = pm_studio::studio::project(project.root()).unwrap();
+    let stale_artifact = stale_studio["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "spec")
+        .unwrap();
+    assert_eq!(stale_artifact["human_signoff"]["overall"]["stale"], true);
+    assert_eq!(stale_artifact["human_signoff"]["stale"], true);
+    assert_eq!(
+        stale_artifact["human_signoff"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["scope"] == "check:business_review")
+            .unwrap()["stale"],
+        true
+    );
+    assert_eq!(
+        stale_artifact["progress"]["state"], "pending",
+        "人工签收不改变 M4 机器验证状态"
+    );
+}
+
+#[test]
+fn v42_stage_conflict_and_invalid_evidence_include_actionable_details() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "阶段冲突测试")],
+        vec![],
+    );
+    project.write(
+        "task_start",
+        json!({"id":"task","contract":contract("discuss","project","model_first")}),
+    );
+    let task = project.task();
+    let stage_error = api::execute(
+        project.root(),
+        "task_checkpoint",
+        json!({
+            "operation_id":"wrong-stage",
+            "expected_revision":project.revision(),
+            "input":{"id":"task","task_revision":task["revision"],"stage":"synthesis","result":result()}
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(stage_error.code, "STAGE_CONFLICT");
+    assert!(stage_error.message.contains("current_stage=knowledge"));
+    assert!(
+        stage_error
+            .message
+            .contains("allowed_next_stages=[knowledge]")
+    );
+    assert!(stage_error.next_action.contains("current_stage=knowledge"));
+    assert!(
+        stage_error
+            .next_action
+            .contains("allowed_next_stages=[knowledge]")
+    );
+
+    let mut evidence_project = Project::new();
+    let original = "退货期限 15 天，证据报错测试原文";
+    evidence_project.changes(
+        vec![source("user", "user_statement", original)],
+        vec![json!({"path":"product/pm/artifacts/spec.md","content":original})],
+    );
+    evidence_project.write(
+        "artifact_register",
+        json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]}),
+    );
+    let report = evidence_project.report(
+        "spec",
+        "business_review",
+        "passed",
+        vec![("document-text", json!(original))],
+    );
+    let manifest_digest = evidence_project.call("artifact_status", json!({"id":"spec"}))["manifest"]
+        ["artifact_digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let report_file = evidence_project
+        .root()
+        .join(report["evidence"][0].as_str().unwrap());
+    let valid_execution: Value = serde_json::from_slice(&fs::read(&report_file).unwrap()).unwrap();
+    let log_rel = valid_execution["results"][0]["evidence"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let log_file = evidence_project.root().join(&log_rel);
+    let valid_log: Value = serde_json::from_slice(&fs::read(&log_file).unwrap()).unwrap();
+    let check = |reports: Value| {
+        api::execute(
+            evidence_project.root(),
+            "artifact_check",
+            json!({
+                "operation_id":"detail-check",
+                "expected_revision":evidence_project.revision(),
+                "input":{"id":"spec","reports":reports}
+            }),
+        )
+        .unwrap_err()
+    };
+
+    let mut ghost = valid_execution.clone();
+    ghost["results"][0]["case_id"] = json!("ghost-case");
+    fs::write(&report_file, serde_json::to_vec(&ghost).unwrap()).unwrap();
+    let ghost_error = check(json!([report.clone()]));
+    assert_eq!(ghost_error.code, "INVALID_EVIDENCE");
+    assert!(ghost_error.message.contains("case_id=ghost-case"));
+    assert!(ghost_error.message.contains("verification_cases"));
+    assert!(ghost_error.message.contains("document-text"));
+    fs::write(&report_file, serde_json::to_vec(&valid_execution).unwrap()).unwrap();
+
+    let mut digest_report = report.clone();
+    digest_report["target_digest"] = json!("f".repeat(64));
+    let digest_error = check(json!([digest_report]));
+    assert!(
+        digest_error
+            .message
+            .contains("report.target_digest expected=")
+    );
+    assert!(digest_error.message.contains(&manifest_digest));
+    assert!(digest_error.message.contains("actual="));
+
+    let mut missing_observations = valid_log.clone();
+    missing_observations
+        .as_object_mut()
+        .unwrap()
+        .remove("observations");
+    fs::write(
+        &log_file,
+        serde_json::to_vec(&missing_observations).unwrap(),
+    )
+    .unwrap();
+    let observations_error = check(json!([report.clone()]));
+    assert!(observations_error.message.contains("case_id=document-text"));
+    assert!(observations_error.message.contains("observations"));
+    assert!(observations_error.message.contains("missing field"));
+
+    let mut failed_assertion = valid_log.clone();
+    failed_assertion["observations"]["value"] = json!("不是原文的值");
+    fs::write(&log_file, serde_json::to_vec(&failed_assertion).unwrap()).unwrap();
+    let mut failed_execution = valid_execution.clone();
+    failed_execution["results"][0]["actual"] = json!({"value": false});
+    fs::write(&report_file, serde_json::to_vec(&failed_execution).unwrap()).unwrap();
+    let assertion_error = check(json!([report.clone()]));
+    assert!(
+        assertion_error.message.contains("断言未通过"),
+        "{}",
+        assertion_error.message
+    );
+    assert!(assertion_error.message.contains("case_id=document-text"));
+    assert!(assertion_error.message.contains("assertion_id=value"));
+    assert!(assertion_error.message.contains("expected=true"));
+    assert!(assertion_error.message.contains("actual=false"));
+    assert!(assertion_error.message.contains("observation_value="));
+    fs::write(&log_file, serde_json::to_vec(&valid_log).unwrap()).unwrap();
+    fs::write(&report_file, serde_json::to_vec(&valid_execution).unwrap()).unwrap();
+}
+
+#[test]
+fn v46_record_optional_domain_assets_template_are_backward_compatible_and_validated() {
+    let mut project = Project::new();
+    let old = source(
+        "legacy-note",
+        "user_statement",
+        "旧格式记录没有新增可选字段",
+    );
+    project.changes(vec![old], vec![]);
+    let old_read = project.call("context_read", json!({"id": "legacy-note"}));
+    assert!(old_read["record"].get("domain").is_none());
+    assert!(old_read["record"].get("assets").is_none());
+
+    let mut ui = source(
+        "ui-system",
+        "project_document",
+        "Design System 组件规范与样式 Token",
+    );
+    ui["domain"] = json!("ui");
+    ui["template"] = json!("research-external");
+    ui["assets"] = json!(["product/pm/sources/assets/ui-system/reference.png"]);
+    project.changes(vec![ui], vec![]);
+    let stored = project.call("context_read", json!({"id": "ui-system"}));
+    assert_eq!(stored["record"]["domain"], "ui");
+    assert_eq!(stored["record"]["template"], "research-external");
+    assert_eq!(
+        stored["record"]["assets"],
+        json!(["product/pm/sources/assets/ui-system/reference.png"])
+    );
+    let frontmatter =
+        fs::read_to_string(project.root().join("product/pm/sources/ui-system.md")).unwrap();
+    assert!(frontmatter.contains("domain: ui"));
+    assert!(frontmatter.contains("template: research-external"));
+
+    for bad in [
+        "pm/sources/assets/ui-system/reference.svg",
+        "product/pm/sources/assets/ui-system/../escape.png",
+        "product/pm/sources/assets/other/reference.png",
+        "/tmp/reference.png",
+    ] {
+        let mut invalid = source("ui-bad-asset", "project_document", "非法参考图路径");
+        invalid["domain"] = json!("ui");
+        invalid["assets"] = json!([bad]);
+        let error = api::execute(
+            project.root(),
+            "changes_prepare",
+            json!({
+                "operation_id": "bad-asset",
+                "expected_revision": project.revision(),
+                "reason": "验证参考图路径",
+                "records": [invalid],
+                "artifacts": []
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "INVALID_ASSET", "{bad}");
+    }
+}
+
+#[test]
+fn v46_source_asset_upload_remove_uses_workspace_transaction_and_validates_raster_magic() {
+    let mut project = Project::new();
+    let mut record = source("ui-ref", "project_document", "界面配色与样式参考");
+    record["domain"] = json!("ui");
+    project.changes(vec![record], vec![]);
+    let before = project.revision();
+    let png = [
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, b'I', b'E', b'N', b'D',
+    ];
+    let uploaded = pm_studio::memory::studio_source_asset_upload(
+        project.root(),
+        &json!({"record_id": "ui-ref", "filename": "reference.png", "data": pm_studio::contracts::encode_base64(&png)}),
+    )
+    .unwrap();
+    let asset = uploaded["asset"].as_str().unwrap().to_owned();
+    assert!(asset.starts_with("product/pm/sources/assets/ui-ref/"));
+    assert!(asset.ends_with(".png"));
+    assert_eq!(fs::read(project.root().join(&asset)).unwrap(), png);
+    assert_ne!(project.revision(), before);
+    let read = project.call("context_read", json!({"id": "ui-ref"}));
+    assert_eq!(read["record"]["assets"], json!([asset]));
+
+    let svg = pm_studio::memory::studio_source_asset_upload(
+        project.root(),
+        &json!({"record_id": "ui-ref", "filename": "bad.svg", "data": pm_studio::contracts::encode_base64(b"<svg/>")}),
+    )
+    .unwrap_err();
+    assert_eq!(svg.code, "INVALID_ASSET");
+    let fake = pm_studio::memory::studio_source_asset_upload(
+        project.root(),
+        &json!({"record_id": "ui-ref", "filename": "fake.png", "data": pm_studio::contracts::encode_base64(b"not a png")}),
+    )
+    .unwrap_err();
+    assert_eq!(fake.code, "INVALID_ASSET");
+
+    let removed = pm_studio::memory::studio_source_asset_remove(
+        project.root(),
+        &json!({"record_id": "ui-ref", "asset": asset}),
+    )
+    .unwrap();
+    assert_eq!(removed["assets"], json!([]));
+    assert!(!project.root().join(asset).exists());
+    let read_after = project.call("context_read", json!({"id": "ui-ref"}));
+    assert_eq!(read_after["record"].get("assets"), None);
+}
+
+#[test]
+fn v46_explicit_research_and_decision_templates_fail_closed_but_free_records_warn_only() {
+    let mut project = Project::new();
+    let valid_research = "## 调研对象\n外部规范中的表单校验\n\n## 核心结论\n- 先指出字段错误，再给出修复建议\n\n## 本次做法\n**复用**：沿用字段级反馈\n\n## 原始依据\n- 来源：https://example.com/guide\n- 原文引文：先说明如何修复\n";
+    let mut research = source("research-valid", "external_observation", valid_research);
+    research["title"] = json!("外部规范：表单校验");
+    research["domain"] = json!("ui");
+    research["template"] = json!("research-external");
+    let prepared = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "research-valid-prepare",
+            "expected_revision": project.revision(),
+            "reason": "验证调研模板",
+            "records": [research],
+            "artifacts": []
+        }),
+    )
+    .unwrap();
+    assert!(prepared["structure_warnings"].is_array());
+    project.write("changes_apply", json!({"id":"research-valid-prepare"}));
+
+    let invalid_research = "## 调研对象\n外部规范中的表单校验\n\n## 核心结论\n经 web_fetch 实际打开 https://example.com/guide（HTTP 200）。\n\n## 本次做法\n**复用**：沿用字段级反馈\n\n## 原始依据\n- 来源：https://example.com/guide\n";
+    for (id, body, expected) in [
+        ("research-web", invalid_research, "web_fetch"),
+        (
+            "research-no-original",
+            "## 调研对象\n对象\n\n## 核心结论\n- 结论\n\n## 本次做法\n**复用**：沿用\n",
+            "原始依据",
+        ),
+    ] {
+        let mut bad = source(id, "external_observation", body);
+        bad["template"] = json!("research-external");
+        let error = api::execute(
+            project.root(),
+            "changes_prepare",
+            json!({
+                "operation_id": format!("{id}-prepare"),
+                "expected_revision": project.revision(),
+                "reason": "验证调研模板负例",
+                "records": [bad],
+                "artifacts": []
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "TEMPLATE_STRUCTURE_INVALID");
+        assert!(error.message.contains(expected), "{}", error.message);
+    }
+
+    let valid_decision = "## 决策问题\n是否引入新的审核流程？\n\n## 可选方案\n- 方案 A（推荐）：保留现有流程\n- 方案 B：引入分级审核\n\n## 推荐理由与依据\n风险更低。\n\n## 拍板结果\n待拍板\n";
+    let mut decision = source("decision-valid", "model_inference", valid_decision);
+    decision["status"] = json!("proposed");
+    decision["template"] = json!("decision-card");
+    project.changes(vec![decision], vec![]);
+
+    let mut bad_decision = source(
+        "decision-invalid",
+        "model_inference",
+        "## 决策问题\n是否引入？\n\n## 可选方案\n- 方案 A：仅一个方案\n",
+    );
+    bad_decision["status"] = json!("proposed");
+    bad_decision["template"] = json!("decision-card");
+    let error = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "decision-invalid-prepare",
+            "expected_revision": project.revision(),
+            "reason": "验证决策模板负例",
+            "records": [bad_decision],
+            "artifacts": []
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "TEMPLATE_STRUCTURE_INVALID");
+    assert!(error.message.contains("2 个"));
+
+    // 没有 template 的自由旧记录保持宽容：成功并仅返回 structure_warnings。
+    let old = source(
+        "free-old",
+        "external_observation",
+        "旧格式调研记录，没有小标题和 URL",
+    );
+    let response = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "free-old-prepare",
+            "expected_revision": project.revision(),
+            "reason": "旧自由记录兼容",
+            "records": [old],
+            "artifacts": []
+        }),
+    )
+    .unwrap();
+    assert!(
+        response["structure_warnings"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+    project.write("changes_apply", json!({"id":"free-old-prepare"}));
+}
+
+#[test]
+fn v46_project_adopt_scan_detects_source_axure_and_pm_docs_without_execution() {
+    let source = tempfile::tempdir().unwrap();
+    fs::create_dir_all(source.path().join("src/pages")).unwrap();
+    fs::create_dir_all(source.path().join("src/router")).unwrap();
+    fs::create_dir_all(source.path().join("src/styles")).unwrap();
+    fs::create_dir_all(source.path().join(".codegraph")).unwrap();
+    fs::write(
+        source.path().join("package.json"),
+        r#"{"dependencies":{"vue":"^3","ant-design-vue":"^4"},"devDependencies":{"tailwindcss":"^3"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("src/router/index.ts"),
+        "export const routes=[{path:'/home'},{path:'/orders/create'}]",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("src/pages/Home.vue"),
+        "<template><h1>首页</h1></template>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("src/pages/OrderCreate.vue"),
+        "<template><h1>建单</h1></template>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("src/styles/tokens.css"),
+        ":root { --color-brand: #0055ff; --font-body: Inter; }",
+    )
+    .unwrap();
+    fs::write(source.path().join("shot.png"), b"fake screenshot").unwrap();
+    let result = api::execute(source.path(), "project_adopt_scan", json!({})).unwrap();
+    assert_eq!(result["detected_kind"], "source");
+    assert_eq!(result["codegraph_available"], true);
+    assert_eq!(result["summary"]["files_truncated"], false);
+    let serialized = result.to_string();
+    assert!(serialized.contains("Vue"));
+    assert!(serialized.contains("Ant Design"));
+    assert!(serialized.contains("--color-brand"));
+    assert!(serialized.contains("/home"));
+    assert!(serialized.contains("src/pages/OrderCreate.vue"));
+    assert!(
+        result["suggested_next_steps"]
+            .to_string()
+            .contains("codegraph")
+    );
+    let limited = api::execute(
+        source.path(),
+        "project_adopt_scan",
+        json!({"mode":"source","max_pages":1,"max_files":1}),
+    )
+    .unwrap();
+    assert!(limited["pages"].as_array().unwrap().len() <= 1);
+    assert_eq!(limited["summary"]["files_truncated"], true);
+
+    let axure = tempfile::tempdir().unwrap();
+    fs::create_dir_all(axure.path().join("data")).unwrap();
+    fs::create_dir_all(axure.path().join("resources/scripts/axure")).unwrap();
+    fs::write(
+        axure.path().join("data/document.js"),
+        r#"$axure.loadDocument({"sitemap":{"rootNodes":[{"pageName":"首页","page":{"url":"首页.html"},"children":[{"pageName":"订单列表","page":{"url":"订单列表.html"}}]},{"pageName":"设置","page":{"url":"设置.html"}}]}});"#,
+    )
+    .unwrap();
+    fs::write(
+        axure.path().join("首页.html"),
+        r#"<html><head><title>首页</title></head><body><div data-label="新建订单"></div><a href="订单列表.html">订单列表</a><script>window.pwned = true;</script></body></html>"#,
+    )
+    .unwrap();
+    fs::write(
+        axure.path().join("订单列表.html"),
+        "<html><body data-label='订单列表'></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        axure.path().join("设置.html"),
+        "<html><body><h1>设置</h1></body></html>",
+    )
+    .unwrap();
+    let ax = api::execute(axure.path(), "project_adopt_scan", json!({})).unwrap();
+    assert_eq!(ax["detected_kind"], "axure");
+    assert_eq!(ax["pages"].as_array().unwrap().len(), 3);
+    assert!(ax["pages"].to_string().contains("首页"));
+    assert!(ax["pages"].to_string().contains("订单列表"));
+    assert!(ax["pages"].to_string().contains("新建订单"));
+    assert!(ax["pages"].to_string().contains("订单列表.html"));
+    assert!(!axure.path().join("pwned").exists());
+
+    let docs = tempfile::tempdir().unwrap();
+    fs::write(
+        docs.path().join("产品说明.md"),
+        "# 产品说明\n\n## 背景\n文字\n\n## 规则\n更多",
+    )
+    .unwrap();
+    fs::write(docs.path().join("会议.txt"), "会议记录").unwrap();
+    fs::write(docs.path().join("需求.pdf"), "PDF").unwrap();
+    fs::write(docs.path().join("首页截图.png"), "PNG").unwrap();
+    let dm = api::execute(docs.path(), "project_adopt_scan", json!({})).unwrap();
+    assert_eq!(dm["detected_kind"], "pm-docs");
+    assert!(dm["docs_outline"].to_string().contains("# 产品说明"));
+    assert!(dm["docs_outline"].to_string().contains("## 规则"));
+    assert!(
+        dm["docs_outline"]
+            .to_string()
+            .contains("需由宿主转换或读取")
+    );
+    assert!(dm["screenshots"].to_string().contains("首页截图.png"));
+
+    let escape = api::execute(
+        source.path(),
+        "project_adopt_scan",
+        json!({"path":"../outside"}),
+    )
+    .unwrap_err();
+    assert_eq!(escape.code, "PATH_REJECTED");
+}
+
+#[test]
+fn v48_tools_schema_is_compact_and_preserves_54_tools_and_trace() {
+    let tools = api::tools().unwrap();
+    assert_eq!(tools.len(), 54);
+    let compact = serde_json::to_string(&tools).unwrap();
+    assert!(
+        compact.len() <= 34_000,
+        "tools compact JSON too large: {} bytes",
+        compact.len()
+    );
+    for tool in &tools {
+        assert!(!tool.name.is_empty());
+        let desc = tool.description.as_deref().unwrap_or("");
+        assert!(!desc.is_empty(), "empty description for {}", tool.name);
+        let schema = serde_json::Value::Object(tool.input_schema.as_ref().clone());
+        assert_eq!(
+            schema["type"], "object",
+            "non-object schema for {}",
+            tool.name
+        );
+        assert!(
+            schema["properties"]["_trace"]["properties"]["task_id"].is_object(),
+            "missing _trace.task_id for {}",
+            tool.name
+        );
+        assert!(
+            schema["properties"]["_trace"]["properties"]["run_id"].is_object(),
+            "missing _trace.run_id for {}",
+            tool.name
+        );
+    }
+}
+
+#[test]
+fn v461_cli_outputs_compact_json_by_default_and_pretty_with_flag() {
+    let bin = env!("CARGO_BIN_EXE_pm-studio");
+    let compact = std::process::Command::new(bin)
+        .arg("tools")
+        .output()
+        .unwrap();
+    assert!(compact.status.success());
+    let compact_str = String::from_utf8(compact.stdout).unwrap();
+    let trimmed = compact_str.trim();
+    assert!(
+        !trimmed.contains('\n'),
+        "default tools CLI output should be single-line compact JSON"
+    );
+    assert!(
+        trimmed.len() <= 31_500,
+        "compact CLI tools={}",
+        trimmed.len()
+    );
+
+    let pretty = std::process::Command::new(bin)
+        .args(["--pretty", "tools"])
+        .output()
+        .unwrap();
+    assert!(pretty.status.success());
+    let pretty_str = String::from_utf8(pretty.stdout).unwrap();
+    assert!(
+        pretty_str.contains("\n  "),
+        "--pretty tools output should be indented JSON"
+    );
+}
+
+#[test]
+fn v461_artifact_status_defaults_to_summary_and_errors_are_self_explaining() {
+    let mut project = Project::new();
+    project.changes(
+        vec![json!({
+            "schema_version":1,"id":"user","title":"用户要求","kind":"source","status":"accepted",
+            "source_refs":[],"relations":[],"rationale":"","revisit_when":null,
+            "source":{"kind":"user_statement","locator":"chat:1","captured_at":"2026-12-21","published_at":null,"access_status":"obtained"},
+            "body":"明确退货规则"
+        })],
+        vec![json!({"path":"product/pm/artifacts/spec.md","content":"# 规格\n\n允许查看，未登录拒绝访问。\n"})],
+    );
+    let rev = project.revision();
+    let rev_err = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({
+            "operation_id": "stale-rev",
+            "expected_revision": "stale-revision-000",
+            "reason": "冲突测试",
+            "records": [],
+            "artifacts": []
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(rev_err.code, "REVISION_CONFLICT");
+    assert!(
+        rev_err.next_action.contains(&rev),
+        "expected current_revision {rev} in next_action: {}",
+        rev_err.next_action
+    );
+
+    let mut c = contract("deliver", "project", "model_first");
+    c["artifacts"] = json!(["spec"]);
+    c["acceptance"] = json!(["明确退货规则"]);
+    project.write("task_start", json!({"id":"task","contract":c}));
+    let stage_err = api::execute(
+        project.root(),
+        "task_checkpoint",
+        json!({
+            "operation_id": "bad-stage",
+            "expected_revision": project.revision(),
+            "input": {
+                "id": "task",
+                "task_revision": project.task()["revision"],
+                "stage": "validation",
+                "result": result()
+            }
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(stage_err.code, "STAGE_CONFLICT");
+    assert!(stage_err.message.contains("current_stage="));
+    assert!(stage_err.message.contains("allowed_next_stages="));
+
+    project.write(
+        "artifact_register",
+        json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":[]}),
+    );
+    let summary = project.call("artifact_status", json!({"id":"spec"}));
+    assert!(summary.get("hint").is_some());
+    assert!(summary["manifest"]["report_summary"].is_array());
+    assert!(summary["manifest"].get("verification_cases").is_none());
+    assert!(serde_json::to_string(&summary).unwrap().len() <= 8_000);
+
+    let verbose = project.call("artifact_status", json!({"id":"spec","verbose":true}));
+    assert!(verbose["manifest"]["reports"].is_array());
+    assert!(verbose["manifest"]["verification_cases"].is_array());
+
+    let ev_err = api::execute(
+        project.root(),
+        "artifact_check",
+        json!({
+            "operation_id":"bad-ev",
+            "expected_revision": project.revision(),
+            "input":{"id":"spec","reports":[{"check":"business_review","target_digest":"wrong","executor":"","status":"passed","evidence":[],"limitations":[]}]}
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(ev_err.code, "INVALID_EVIDENCE");
+    assert!(ev_err.next_action.contains("pm/artifacts/.evidence/spec/"));
+}
+
+#[test]
+fn v47_change_impact_maps_pages_rules_assets_cases_and_change_tiers_compactly() {
+    let project = Project::new();
+    let root = project.root();
+    let artifacts = root.join("product/pm/artifacts/proto-demo");
+    fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(root.join("product/pm/manifests")).unwrap();
+    fs::write(
+        artifacts.join("home.html"),
+        r##"<link rel="stylesheet" href="shared.css"><script src="shared.js"></script><a href="detail.html">detail</a>"##,
+    )
+    .unwrap();
+    fs::write(
+        artifacts.join("detail.html"),
+        r##"<link rel="stylesheet" href="shared.css"><script src="shared.js"></script><a href="home.html">home</a>"##,
+    )
+    .unwrap();
+    fs::write(
+        artifacts.join("other.html"),
+        r##"<a href="home.html">home</a>"##,
+    )
+    .unwrap();
+    fs::write(
+        artifacts.join("canvas.json"),
+        r#"{"version":1,"pages":[{"file":"home.html"},{"file":"detail.html"},{"file":"other.html"}],"links":[["home.html","other.html"]]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("product/pm/artifacts/demo-prd.md"),
+        "# 示例 PRD\n\n## 页面主页（home.html）\n<!-- pm:board=home.html -->\n\n- 关联规则：`R01`\n\n### [R01-home] 规则 R01：主页规则\n主页行为必须可解释。\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("product/pm/manifests/doc-demo.json"),
+        serde_json::to_vec(
+            &json!({"id":"doc-demo","kind":"document","path":"product/pm/artifacts/demo-prd.md"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("product/pm/manifests/proto-demo.json"),
+        serde_json::to_vec(&json!({
+            "id":"proto-demo","kind":"prototype","path":"product/pm/artifacts/proto-demo/home.html",
+            "prototype_pages":{"home":"product/pm/artifacts/proto-demo/home.html","detail":"product/pm/artifacts/proto-demo/detail.html","other":"product/pm/artifacts/proto-demo/other.html"},
+            "prototype_plan":{"pages":[{"id":"home"},{"id":"detail"},{"id":"other"}]},
+            "business_rules":[{"id":"R01-home","decision":"主页规则" }],
+            "verification_cases":[
+                {"id":"home-ui","check":"browser_interaction","covers":["page:home","rule:R01-home"],"steps":[{"action":"open","page":"home"},{"action":"click","selector":"button"},{"action":"observe","id":"t","selector":"#title"}]},
+                {"id":"detail-only","check":"browser_interaction","covers":["page:detail"],"steps":[{"action":"open","page":"detail"},{"action":"click","selector":"#goHome"}]}
+            ]
+        })).unwrap(),
+    )
+    .unwrap();
+    let before = project.revision();
+    let impact = api::execute(
+        root,
+        "change_impact",
+        json!({"target_pages":["home"],"change_kind":"ui_only"}),
+    )
+    .unwrap();
+    assert_eq!(before, project.revision());
+    assert_eq!(impact["target_pages"], json!(["home"]));
+    assert_eq!(impact["change_tier"], "ui_local");
+    assert_eq!(impact["recommended_tier"], "ui_local");
+    assert!(
+        impact["minimal_action_path"]
+            .as_str()
+            .unwrap()
+            .contains("verify-browser --preview --page home")
+    );
+    assert!(
+        impact["minimal_action_path"]
+            .as_str()
+            .unwrap()
+            .contains("artifact_register(refresh_digests: true)")
+    );
+    assert_eq!(impact["upstream_pages"], json!(["detail", "other"]));
+    assert_eq!(impact["downstream_pages"], json!(["detail", "other"]));
+    assert_eq!(impact["shared_assets"], json!(["shared.css", "shared.js"]));
+    assert_eq!(impact["business_rules"][0]["id"], "R01-home");
+    assert!(
+        impact["prd_sections"]
+            .to_string()
+            .contains("主页（home.html）")
+    );
+    assert_eq!(impact["verification_cases"].as_array().unwrap().len(), 1);
+    assert_eq!(impact["verification_cases"][0]["id"], "home-ui");
+    assert_eq!(impact["fragile_selectors"], json!(["button"]));
+    assert!(impact["warnings"].to_string().contains("button"));
+    assert!(serde_json::to_string(&impact).unwrap().len() <= 6_000);
+
+    let scoped = api::execute(
+        root,
+        "change_impact",
+        json!({"target_pages":["home"],"change_kind":"interaction"}),
+    )
+    .unwrap();
+    assert_eq!(scoped["change_tier"], "scoped_change");
+    let full = api::execute(
+        root,
+        "change_impact",
+        json!({"target_pages":["home"],"change_kind":"new_feature"}),
+    )
+    .unwrap();
+    assert_eq!(full["change_tier"], "full_delivery");
+    let by_rule = api::execute(root, "change_impact", json!({"rule_ids":["R01"]})).unwrap();
+    assert_eq!(by_rule["target_pages"], json!(["home"]));
+    assert_eq!(
+        api::execute(root, "change_impact", json!({"target_pages":["missing"]}))
+            .unwrap_err()
+            .code,
+        "UNKNOWN_PAGE"
+    );
+    assert_eq!(
+        api::execute(root, "change_impact", json!({}))
+            .unwrap_err()
+            .code,
+        "INVALID_INPUT"
+    );
+    let tools = api::tools().unwrap();
+    assert!(tools.iter().any(|tool| tool.name == "change_impact"));
+}
+
+#[test]
+fn v47_change_tier_ui_local_delivers_without_research_and_full_delivery_stays_strict() {
+    use pm_studio::workflow::{ChangeTier, TaskContract};
+    let legacy: TaskContract =
+        serde_json::from_value(contract("discuss", "project", "model_first")).unwrap();
+    assert_eq!(legacy.change_tier, ChangeTier::FullDelivery);
+    assert!(
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("change_tier")
+            .is_none()
+    );
+    let mut project = Project::new();
+    project.changes(
+        vec![
+            source("user", "user_statement", "调整商城文案"),
+            source("model", "model_inference", "定位受影响商品页"),
+        ],
+        vec![json!({"path":"product/pm/artifacts/shop.html","content":"<section data-trace-page='shop'><article data-trace-ref='user'>茶杯<button>加入购物车</button></article></section>"})],
+    );
+    let mut local = contract("deliver", "project", "model_first");
+    local["goal"] = json!("调整商城商品页文案");
+    local["artifacts"] = json!(["demo"]);
+    local["acceptance"] = json!(["操作成功"]);
+    local["change_tier"] = json!("ui_local");
+    project.write(
+        "task_start",
+        json!({"id":"ui-local","contract":local.clone()}),
+    );
+    let started = project.call("task_resume", json!({"id":"ui-local"}));
+    assert_eq!(started["task"]["stage"], "delivery");
+    assert_eq!(started["task"]["contract"]["change_tier"], "ui_local");
+    assert!(started["task"]["results"].get("synthesis").is_none());
+    let mut register = json!({"id":"demo","kind":"prototype","path":"product/pm/artifacts/shop.html","inputs":["user"],"checks":[],"prototype_plan":{"design_basis":"用户要求简洁商城","tokens":{"text":"#111111"},"pages":[{"id":"shop","primary_job":"浏览商品并加入购物车","trace_refs":["user"],"required_text":["茶杯"],"actions":["加入购物车"],"states":["购物车为空","已加入"]}]}});
+    plan_fixture(&mut register);
+    register["verification_cases"][0]["covers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("acceptance:操作成功"));
+    project.write("artifact_register", register);
+    let reports = [
+        "browser_interaction",
+        "accessibility",
+        "business_content",
+        "visual",
+        "layout",
+    ]
+    .into_iter()
+    .map(|check| {
+        project.report(
+            "demo",
+            check,
+            "passed",
+            vec![(check, json!("fixture-observed"))],
+        )
+    })
+    .collect::<Vec<_>>();
+    project.write("artifact_check", json!({"id":"demo","reports":reports}));
+    assert_eq!(
+        project.call("artifact_status", json!({"id":"demo"}))["passed"],
+        true
+    );
+    let revision =
+        project.call("task_resume", json!({"id":"ui-local"}))["task"]["revision"].clone();
+    project.write(
+        "task_checkpoint",
+        json!({"id":"ui-local","task_revision":revision,"stage":"delivery","result":result()}),
+    );
+    let validation = project.call("task_resume", json!({"id":"ui-local"}));
+    assert_eq!(validation["task"]["stage"], "validation");
+    let mut checkpoint = result();
+    checkpoint["acceptance"] = json!([{"criterion":"操作成功","evidence_refs":["artifact:demo"]}]);
+    project.write("task_checkpoint", json!({"id":"ui-local","task_revision":validation["task"]["revision"],"stage":"validation","result":checkpoint}));
+    let finishing = project.call("task_resume", json!({"id":"ui-local"}));
+    assert_eq!(finishing["task"]["stage"], "finish");
+    assert_eq!(finishing["task"]["results"].get("synthesis"), None);
+    project.write(
+        "task_finish",
+        json!({"id":"ui-local","task_revision":finishing["task"]["revision"]}),
+    );
+    assert_eq!(
+        project.call("task_resume", json!({"id":"ui-local"}))["task"]["status"],
+        "completed"
+    );
+
+    // scoped_change may reuse an existing confirmed research baseline and start at delivery.
+    let mut scoped = local;
+    scoped["change_tier"] = json!("scoped_change");
+    project.write("task_start", json!({"id":"scoped","contract":scoped}));
+    assert_eq!(
+        project.call("task_resume", json!({"id":"scoped"}))["task"]["stage"],
+        "delivery"
+    );
+
+    // Without a baseline, scoped_change stays on the normal knowledge path.
+    let empty = Project::new();
+    let mut no_baseline = contract("deliver", "project", "model_first");
+    no_baseline["change_tier"] = json!("scoped_change");
+    no_baseline["context_refs"] = json!([]);
+    empty.call(
+        "task_start",
+        json!({"operation_id":"scoped-empty","expected_revision":empty.revision(),"input":{"id":"scoped-empty","contract":no_baseline}}),
+    );
+    assert_eq!(
+        empty.call("task_resume", json!({"id":"scoped-empty"}))["task"]["stage"],
+        "knowledge"
+    );
+
+    // FullDelivery keeps the strict four-stage gate: synthesis without an assessment is still rejected.
+    let mut full = contract("deliver", "project", "model_first");
+    full["goal"] = json!("完整交付商城规则");
+    project.write("task_start", json!({"id":"full","contract":full}));
+    assert_eq!(
+        project.call("task_resume", json!({"id":"full"}))["task"]["stage"],
+        "knowledge"
+    );
+    project.write(
+        "task_checkpoint",
+        json!({"id":"full","task_revision":1,"stage":"knowledge","result":result()}),
+    );
+    let blocked = api::execute(
+        project.root(),
+        "task_checkpoint",
+        json!({"operation_id":"full-without-assessment","expected_revision":project.revision(),"input":{"id":"full","task_revision":2,"stage":"synthesis","result":result()}}),
+    )
+    .unwrap_err();
+    assert_eq!(blocked.code, "ASSESSMENT_REQUIRED");
+}
+
+#[test]
+fn v47_artifact_register_refresh_digests_keeps_fields_and_rejects_preview_reports() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "第一版规则")],
+        vec![json!({"path":"product/pm/artifacts/spec.md","content":"第一版规则"})],
+    );
+    project.write(
+        "artifact_register",
+        json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]}),
+    );
+    project.review_document("spec");
+    let old =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
+    assert!(!old["reports"].as_array().unwrap().is_empty());
+    assert_eq!(old["verification_cases"].as_array().unwrap().len(), 1);
+    assert_eq!(old["business_rules"].as_array().unwrap().len(), 1);
+    assert_eq!(old["verification_digest"].as_str().unwrap().len(), 64);
+
+    fs::write(
+        project.root().join("product/pm/artifacts/spec.md"),
+        "第二版规则",
+    )
+    .unwrap();
+    let receipt = api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"refresh-spec","expected_revision":project.revision(),"input":{"id":"spec","refresh_digests":true}}),
+    )
+    .unwrap();
+    assert_eq!(receipt["operation_id"], "refresh-spec");
+    let after =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
+    assert_eq!(
+        after["file_digests"]["product/pm/artifacts/spec.md"],
+        json!(digest("第二版规则".as_bytes()))
+    );
+    assert_ne!(after["artifact_digest"], old["artifact_digest"]);
+    assert_eq!(after["input_digests"], old["input_digests"]);
+    assert_eq!(after["required_checks"], old["required_checks"]);
+    assert_eq!(after["verification_cases"], old["verification_cases"]);
+    assert_eq!(after["business_rules"], old["business_rules"]);
+    assert_eq!(after["rule_contract"], old["rule_contract"]);
+    assert_eq!(after["reports"], old["reports"]);
+
+    // 局部更新只覆盖传入的字段，其余仍继承；摘要随契约一起重算。
+    let mut cases = old["verification_cases"].clone();
+    cases[0]["procedure"] = json!("第二版验收说明");
+    api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"refresh-cases","expected_revision":project.revision(),"input":{"id":"spec","refresh_digests":true,"verification_cases":cases}}),
+    )
+    .unwrap();
+    let updated =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
+    assert_eq!(
+        updated["verification_cases"][0]["procedure"],
+        "第二版验收说明"
+    );
+    assert_eq!(updated["business_rules"], old["business_rules"]);
+    assert_eq!(updated["file_digests"], after["file_digests"]);
+    assert_ne!(updated["verification_digest"], old["verification_digest"]);
+
+    let preview_report = json!({
+        "target_digest": updated["artifact_digest"], "executor":"pm-studio-browser", "check":"business_review",
+        "status":"passed", "evidence":["preview.json"], "limitations":[], "preview":true
+    });
+    let rejected = api::execute(
+        project.root(),
+        "artifact_check",
+        json!({"operation_id":"preview-rejected","expected_revision":project.revision(),"input":{"id":"spec","reports":[preview_report]}}),
+    )
+    .unwrap_err();
+    assert_eq!(rejected.code, "PREVIEW_REPORT_REJECTED");
+    assert!(rejected.message.contains("preview"));
+    assert_eq!(
+        api::execute(project.root(), "artifact_status", json!({"id":"spec"})).unwrap()["passed"],
+        false
+    );
+}
+
+#[test]
+fn v48_mcp_profiles_are_core_11_full_54_and_catalog_partition_is_exact() {
+    let core = api::mcp_tools(api::McpProfile::Core).unwrap();
+    let core_names: Vec<String> = core.iter().map(|tool| tool.name.to_string()).collect();
+    let expected: Vec<String> = api::CORE_TOOL_NAMES
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    assert_eq!(core_names, expected);
+    assert_eq!(core.len(), 11);
+    let core_bytes = serde_json::to_string(&core).unwrap().len();
+    assert!(core_bytes <= 9_500, "core tools compact JSON: {core_bytes}");
+
+    let full = api::mcp_tools(api::McpProfile::Full).unwrap();
+    assert_eq!(full.len(), 54);
+    let full_bytes = serde_json::to_string(&full).unwrap().len();
+    assert!(
+        full_bytes <= 34_000,
+        "full tools compact JSON: {full_bytes}"
+    );
+
+    let mut catalog = Vec::new();
+    for tool in &full {
+        let name = tool.name.to_string();
+        assert_ne!(
+            api::tool_category(&name),
+            "unknown",
+            "missing category: {name}"
+        );
+        if api::tool_tier(&name) == "core" {
+            assert!(core_names.contains(&name));
+        } else {
+            catalog.push(name);
+        }
+    }
+    assert_eq!(catalog.len(), 43);
+    let mut union: Vec<String> = core_names
+        .iter()
+        .cloned()
+        .chain(catalog.iter().cloned())
+        .collect();
+    union.sort();
+    union.dedup();
+    assert_eq!(
+        union.len(),
+        54,
+        "core 11 + catalog 43 must cover all 54 exactly"
+    );
+
+    for (category, count) in [
+        ("delivery", 11),
+        ("knowledge", 15),
+        ("design", 3),
+        ("workbench", 14),
+    ] {
+        let result = api::tool_search(&api::ToolSearchInput {
+            names: None,
+            query: None,
+            category: Some(category.into()),
+            include_schema: None,
+            limit: None,
+        })
+        .unwrap();
+        assert_eq!(result["matched"], count, "{category}");
+        for name in result["names"].as_str().unwrap().split(' ') {
+            assert_eq!(api::tool_category(name), category);
+            assert_eq!(api::tool_tier(name), "catalog");
+        }
+    }
+    assert_eq!(api::McpProfile::parse("core"), Some(api::McpProfile::Core));
+    assert_eq!(api::McpProfile::parse("full"), Some(api::McpProfile::Full));
+    assert_eq!(api::McpProfile::parse("other"), None);
+}
+
+#[test]
+fn v48_tool_search_and_call_are_connected_without_double_journaling() {
+    let project = Project::new();
+    let root = project.root();
+
+    let empty = api::execute(root, "pm_tool_search", json!({})).unwrap();
+    assert_eq!(empty["total_tools"], 54);
+    assert_eq!(empty["matched"], 54);
+    assert_eq!(empty["names"].as_str().unwrap().split(' ').count(), 54);
+    assert!(empty.get("tools").is_none());
+    assert!(serde_json::to_vec(&empty).unwrap().len() <= 1500);
+
+    let search = api::execute(root, "pm_tool_search", json!({"query":"task_finish"})).unwrap();
+    assert_eq!(search["matched"], 1);
+    assert_eq!(search["tools"][0]["name"], "task_finish");
+    assert_eq!(search["tools"][0]["tier"], "catalog");
+    assert!(search["tools"][0]["input_schema"]["properties"]["input"].is_object());
+
+    let broad = api::execute(
+        root,
+        "pm_tool_search",
+        json!({"query":"workbench","limit":5}),
+    )
+    .unwrap();
+    assert!(broad["matched"].as_u64().unwrap() > 3);
+    assert!(broad["tools"][0].get("input_schema").is_none());
+    let explicit = api::execute(
+        root,
+        "pm_tool_search",
+        json!({"query":"workbench","limit":1,"include_schema":true}),
+    )
+    .unwrap();
+    assert!(explicit["tools"][0].get("input_schema").is_some());
+    assert_eq!(
+        api::execute(root, "pm_tool_search", json!({"category":"nope"}))
+            .unwrap_err()
+            .code,
+        "INVALID_INPUT"
+    );
+
+    let invocation = || pm_studio::observability::Invocation {
+        transport: "cli",
+        client: None,
+        request_id: None,
+    };
+    let result = pm_studio::observability::execute(
+        root,
+        "pm_tool_call",
+        json!({"name":"task_list","arguments":{}}),
+        invocation(),
+    )
+    .unwrap();
+    assert!(result["tasks"].is_array());
+    let log_path = root.join(".pm-studio/runtime/observability/events.jsonl");
+    let lines = |path: &Path| -> Vec<Value> {
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let events = lines(&log_path);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["tool"] == "task_list" && event["outcome"] == "success")
+            .count(),
+        1
+    );
+    assert!(events.iter().all(|event| event["tool"] != "pm_tool_call"));
+
+    let recursion = pm_studio::observability::execute(
+        root,
+        "pm_tool_call",
+        json!({"name":"pm_tool_call","arguments":{}}),
+        invocation(),
+    )
+    .unwrap_err();
+    assert_eq!(recursion.code, "INVALID_INPUT");
+    let events = lines(&log_path);
+    assert!(
+        events
+            .iter()
+            .any(|event| event["tool"] == "pm_tool_call" && event["outcome"] == "error")
+    );
+
+    let contract = json!({"goal":"检查 trace 透传","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"});
+    let revision = api::execute(root, "project_open", json!({})).unwrap()["revision"].clone();
+    api::execute(
+        root,
+        "task_start",
+        json!({"operation_id":"trace-start","expected_revision":revision,"input":{"id":"trace-task","contract":contract}}),
+    )
+    .unwrap();
+    let traced = pm_studio::observability::execute(
+        root,
+        "pm_tool_call",
+        json!({"name":"task_resume","arguments":{"id":"trace-task"},"_trace":{"task_id":"trace-task","run_id":"run-trace"}}),
+        invocation(),
+    )
+    .unwrap();
+    assert_eq!(traced["task"]["id"], "trace-task");
+    let events = lines(&log_path);
+    assert!(events.iter().any(|event| event["tool"] == "task_resume"
+        && event["run_id"] == "run-trace"
+        && event["outcome"] == "success"));
+    assert!(
+        events
+            .iter()
+            .filter(|event| event["outcome"] == "success")
+            .all(|event| event["tool"] != "pm_tool_call")
+    );
+}
+
+#[test]
+fn v48_gate_mode_defaults_fast_and_switches_through_m1_transaction() {
+    use pm_studio::workspace::{GateMode, ProjectConfig, Workspace};
+    let project = Project::new();
+    let root = project.root();
+    let snapshot = api::execute(root, "project_open", json!({})).unwrap();
+    assert_eq!(snapshot["config"]["gate_mode"], "fast");
+
+    let mut old = snapshot["config"].clone();
+    old.as_object_mut().unwrap().remove("gate_mode");
+    let parsed: ProjectConfig = serde_json::from_value(old).unwrap();
+    assert_eq!(parsed.gate_mode, GateMode::Fast);
+
+    let before_revision = snapshot["revision"].as_str().unwrap().to_owned();
+    let mut workspace = Workspace::open(root).unwrap();
+    let strict = workspace.set_gate_mode(GateMode::Strict).unwrap();
+    assert_eq!(strict.config.gate_mode, GateMode::Strict);
+    assert_eq!(strict.config.id, "shop");
+    assert_eq!(strict.config.data_root, "product/pm");
+    assert!(strict.revision != before_revision);
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(root.join(".pm-studio/project.json")).unwrap()).unwrap();
+    assert_eq!(persisted["gate_mode"], "strict");
+    drop(workspace);
+    assert_eq!(
+        api::execute(root, "project_open", json!({})).unwrap()["config"]["gate_mode"],
+        "strict"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pm-studio"))
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "studio-set-gate-mode",
+            "--input",
+            r#"{"gate_mode":"fast"}"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let restored: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(restored["config"]["gate_mode"], "fast");
+    assert_eq!(
+        api::execute(root, "project_open", json!({})).unwrap()["config"]["gate_mode"],
+        "fast"
+    );
+    let tools = api::tools().unwrap();
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool.name.contains("gate_mode") || tool.name.contains("gate-mode"))
+    );
+    assert!(
+        serde_json::from_value::<pm_studio::workspace::GateModeInput>(
+            json!({"gate_mode":"strict","unknown":1})
+        )
+        .is_err()
+    );
+
+    // 回到同一修订后再切一次（来回切换）不能复用旧 operation_id 的旧回执而静默不落盘。
+    let mut workspace = Workspace::open(root).unwrap();
+    let again = workspace.set_gate_mode(GateMode::Strict).unwrap();
+    assert_eq!(again.config.gate_mode, GateMode::Strict);
+    drop(workspace);
+    let persisted_again: Value =
+        serde_json::from_slice(&fs::read(root.join(".pm-studio/project.json")).unwrap()).unwrap();
+    assert_eq!(persisted_again["gate_mode"], "strict");
+}
+
+fn v481_collect_dangling_refs(value: &Value, defs: &Value, missing: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(reference) = map.get("$ref").and_then(Value::as_str)
+                && let Some(key) = reference.strip_prefix("#/$defs/")
+                && defs.get(key).is_none()
+            {
+                missing.push(reference.to_owned());
+            }
+            for child in map.values() {
+                v481_collect_dangling_refs(child, defs, missing);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                v481_collect_dangling_refs(item, defs, missing);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn v481_schema_health_is_zero_dangling_zero_enum_damage_and_within_budget() {
+    let all = api::tools().unwrap();
+    assert_eq!(all.len(), 54);
+    let core = api::mcp_tools(api::McpProfile::Core).unwrap();
+    assert_eq!(core.len(), 11);
+    let all_bytes = serde_json::to_string(&all).unwrap().len();
+    let core_bytes = serde_json::to_string(&core).unwrap().len();
+    assert!(core_bytes <= 9_500, "core compact JSON {core_bytes}");
+    assert!(all_bytes <= 34_000, "full compact JSON {all_bytes}");
+    for tools in [&all, &core] {
+        for tool in tools {
+            let schema = Value::Object(tool.input_schema.as_ref().clone());
+            let null = Value::Null;
+            let defs = schema.get("$defs").unwrap_or(&null);
+            let mut missing = Vec::new();
+            v481_collect_dangling_refs(&schema, defs, &mut missing);
+            assert!(
+                missing.is_empty(),
+                "{} has dangling refs: {missing:?}",
+                tool.name
+            );
+        }
+    }
+    let schema = |name: &str| -> Value {
+        Value::Object(
+            all.iter()
+                .find(|tool| tool.name.as_ref() == name)
+                .unwrap()
+                .input_schema
+                .as_ref()
+                .clone(),
+        )
+    };
+    assert_eq!(
+        schema("design_generation")["properties"]["phase"]["enum"],
+        json!(["begin", "update", "end", "cancel"])
+    );
+    assert_eq!(
+        schema("design_generation")["properties"]["action"]["anyOf"][0]["enum"],
+        json!([
+            "navigate",
+            "inspect",
+            "create",
+            "edit_text",
+            "edit_style",
+            "layout",
+            "delete",
+            "update"
+        ])
+    );
+    assert_eq!(
+        schema("artifact_register")["properties"]["input"]["properties"]["kind"]["anyOf"][0]["enum"],
+        json!(["document", "prototype", "implementation"])
+    );
+    assert_eq!(
+        schema("change_impact")["$defs"]["ChangeKind"]["enum"],
+        json!(["ui_only", "interaction", "logic_data", "new_feature"])
+    );
+    assert_eq!(
+        schema("task_checkpoint")["properties"]["input"]["properties"]["stage"]["enum"],
+        json!([
+            "context",
+            "knowledge",
+            "synthesis",
+            "delivery",
+            "validation",
+            "finish"
+        ])
+    );
+    for (name, field, expected) in [
+        (
+            "doc_read",
+            "mode",
+            json!([
+                "outline", "section", "slice", "features", "flows", "contract", "comments",
+                "history"
+            ]),
+        ),
+        (
+            "doc_edit",
+            "action",
+            json!([
+                "replace_section",
+                "insert_section",
+                "delete_section",
+                "upsert_rule",
+                "edit_table_cell",
+                "upsert_table_row",
+                "delete_table_row",
+                "set_lock",
+                "comment_add",
+                "comment_resolve",
+                "comment_delete",
+                "batch",
+                "undo",
+                "redo",
+                "undo_group",
+                "accept_group"
+            ]),
+        ),
+        (
+            "workbench_requests",
+            "action",
+            json!([
+                "list",
+                "create",
+                "claim",
+                "renew",
+                "release",
+                "force_release",
+                "complete",
+                "reject",
+                "cancel"
+            ]),
+        ),
+        (
+            "workbench_requests",
+            "kind",
+            json!(["workbench", "project", "doc", "canvas"]),
+        ),
+        (
+            "workbench_requests",
+            "scope",
+            json!(["project", "personal", "all"]),
+        ),
+        (
+            "workbench_requests",
+            "status",
+            json!(["pending", "claimed", "done", "rejected", "cancelled"]),
+        ),
+        ("design_edit", "scope", json!(["global", "file"])),
+        (
+            "pm_tool_search",
+            "category",
+            json!([
+                "all",
+                "core",
+                "delivery",
+                "knowledge",
+                "design",
+                "workbench"
+            ]),
+        ),
+    ] {
+        assert_eq!(
+            schema(name)["properties"][field]["enum"],
+            expected,
+            "{name}.{field}"
+        );
+    }
+    let change = &schema("design_edit")["properties"]["change"];
+    assert_eq!(change["type"], "object");
+    assert_eq!(change["required"], json!(["action"]));
+    assert_eq!(
+        change["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .len(),
+        27
+    );
+    assert!(change.get("additionalProperties").is_none());
+    assert!(
+        change["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "edit")
+    );
+    let edit = schema("design_edit");
+    assert_eq!(edit["properties"]["schema_version"]["default"], 1);
+    assert!(
+        !edit["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "schema_version")
+    );
+}
+
+#[test]
+fn v481_tool_search_names_returns_full_schema_and_all_examples_deserialize() {
+    let project = Project::new();
+    let names = [
+        "design_edit",
+        "doc_edit",
+        "design_generation",
+        "workbench_requests",
+        "change_impact",
+        "task_start",
+        "task_checkpoint",
+        "artifact_register",
+        "artifact_check",
+        "changes_prepare",
+        "doc_read",
+    ];
+    let result = api::execute(
+        project.root(),
+        "pm_tool_search",
+        json!({"names": names, "include_schema": true}),
+    )
+    .unwrap();
+    assert_eq!(result["matched"], names.len());
+    let tools = result["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), names.len());
+    for name in names {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert!(
+            tool["input_schema"].is_object(),
+            "missing full schema for {name}"
+        );
+        let examples = tool["examples"].as_array().unwrap();
+        assert!(!examples.is_empty() && examples.len() <= 4);
+        for example in examples {
+            let parsed = serde_json::from_value::<api::Request>(json!({
+                "tool": name,
+                "arguments": example
+            }))
+            .unwrap_or_else(|error| {
+                panic!("{name} example does not deserialize: {error}: {example}")
+            });
+            if name == "design_edit" {
+                let request = match parsed {
+                    api::Request::DesignEdit(input) => input,
+                    _ => unreachable!(),
+                };
+                let action = request.change["action"].as_str().unwrap();
+                assert!(
+                    [
+                        "edit",
+                        "insert",
+                        "delete",
+                        "duplicate",
+                        "override",
+                        "deleteOverride",
+                        "color",
+                        "editToken",
+                        "editRule",
+                        "deleteRule",
+                        "syncComponent",
+                        "reorder",
+                        "reparent",
+                        "group",
+                        "ungroup",
+                        "addBoard",
+                        "updateBoard",
+                        "deleteBoard",
+                        "batch",
+                        "layout",
+                        "reset",
+                        "undo",
+                        "redo",
+                        "undoGroup",
+                        "restore",
+                        "note",
+                        "resolve"
+                    ]
+                    .contains(&action)
+                );
+            }
+        }
+    }
+    let task_checkpoint = api::tool_full_schema("task_checkpoint").unwrap();
+    assert_eq!(
+        task_checkpoint["properties"]["input"]["properties"]["stage"]["enum"],
+        json!([
+            "context",
+            "knowledge",
+            "synthesis",
+            "delivery",
+            "validation",
+            "finish"
+        ])
+    );
+    let artifact = api::tool_full_schema("artifact_register").unwrap();
+    let cases = &artifact["properties"]["input"]["properties"]["verification_cases"]["items"];
+    assert!(
+        cases["properties"]["id"].is_object(),
+        "verification_cases.items lost its fields"
+    );
+    assert!(
+        artifact["properties"]["input"]["properties"]["business_rules"]["items"]["properties"]
+            .is_object()
+    );
+    assert!(
+        artifact["properties"]["input"]["properties"]
+            .get("upsert_verification_cases")
+            .is_some()
+    );
+    assert!(
+        artifact["properties"]["input"]["properties"]
+            .get("remove_verification_case_ids")
+            .is_some()
+    );
+    assert_eq!(api::tool_examples("task_start").len(), 1);
+    let mut all_examples = 0;
+    for tool in &api::tools().unwrap() {
+        let examples = api::tool_examples(tool.name.as_ref());
+        if !examples.is_empty() {
+            all_examples += examples.len();
+            assert!(
+                [
+                    "design_edit",
+                    "doc_edit",
+                    "design_generation",
+                    "workbench_requests",
+                    "change_impact",
+                    "task_start",
+                    "task_checkpoint",
+                    "artifact_register",
+                    "artifact_check",
+                    "changes_prepare",
+                    "doc_read"
+                ]
+                .contains(&tool.name.as_ref())
+            );
+        }
+    }
+    assert!(all_examples >= 10);
+    assert_eq!(
+        api::execute(
+            project.root(),
+            "pm_tool_search",
+            json!({"names": vec!["x"; 13]})
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_INPUT"
+    );
+}
+
+#[test]
+fn v481_errors_guide_one_step_and_design_edit_schema_version_defaults_to_one() {
+    let project = Project::new();
+    let root = project.root();
+    fs::create_dir(root.join("demo")).unwrap();
+    let html = "<!doctype html><html><body><h1 id=\"hero\">初始标题</h1></body></html>";
+    fs::write(root.join("demo/index.html"), html).unwrap();
+    let read = project.call(
+        "design_read",
+        json!({"directory":"demo","file":"index.html"}),
+    );
+    let edited = api::execute(
+        root,
+        "design_edit",
+        json!({
+            "directory":"demo",
+            "revision":read["revision"],
+            "fingerprint":read["fingerprint"],
+            "change":{"action":"edit","file":"index.html","selector":"#hero","text":"新标题","hash":read["hash"]}
+        }),
+    )
+    .unwrap();
+    assert!(edited["hashes"]["index.html"].is_string());
+    assert!(
+        fs::read_to_string(root.join("demo/index.html"))
+            .unwrap()
+            .contains("新标题")
+    );
+    let read2 = project.call(
+        "design_read",
+        json!({"directory":"demo","file":"index.html"}),
+    );
+    let invalid = api::execute(
+        root,
+        "design_edit",
+        json!({
+            "directory":"demo","scope":"file","file_hashes":{"index.html":read2["hash"]},
+            "change":{"action":"definitely-not-a-canvas-action"}
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(invalid.code, "INVALID_INPUT");
+    assert!(invalid.message.contains("change.action"));
+    assert!(
+        invalid
+            .next_action
+            .contains("pm_tool_search(names:[\"design_edit\"], include_schema:true)")
+    );
+    let invalid_shape = api::execute(
+        root,
+        "design_edit",
+        json!({"directory":"demo","scope":"file","file_hashes":{"index.html":read2["hash"]},"change":"not-an-object"}),
+    )
+    .unwrap_err();
+    assert_eq!(invalid_shape.code, "INVALID_INPUT");
+
+    fs::write(root.join("product/pm/artifacts/doc.md"), "# 文档\n\n正文\n").unwrap();
+    let bad_action = api::execute(
+        root,
+        "doc_edit",
+        json!({"path":"product/pm/artifacts/doc.md","action":"not-a-doc-action"}),
+    )
+    .unwrap_err();
+    assert_eq!(bad_action.code, "INVALID_INPUT");
+    for action in [
+        "replace_section",
+        "delete_section",
+        "upsert_rule",
+        "edit_table_cell",
+        "comment_add",
+        "undo_group",
+        "accept_group",
+    ] {
+        assert!(
+            bad_action.next_action.contains(action),
+            "{}",
+            bad_action.next_action
+        );
+    }
+    assert!(
+        bad_action
+            .next_action
+            .contains("pm_tool_search(names:[\"doc_edit\"]")
+    );
+    let serde_error =
+        api::execute(root, "doc_read", json!({"path":"x.md","unexpected":1})).unwrap_err();
+    assert_eq!(serde_error.code, "INVALID_INPUT");
+    assert!(
+        serde_error
+            .next_action
+            .contains("pm_tool_search(names:[\"doc_read\"], include_schema:true)")
+    );
+}
+
+#[test]
+fn v481_project_open_summary_is_compact_readonly_and_scans_docs_prototypes_requests_tasks() {
+    let mut project = Project::new();
+    let root = project.root();
+    fs::create_dir_all(root.join("product/pm/artifacts/proto")).unwrap();
+    fs::create_dir_all(root.join("product/pm/artifacts/.evidence")).unwrap();
+    fs::write(root.join("product/pm/artifacts/a.md"), "# A\n").unwrap();
+    fs::write(
+        root.join("product/pm/artifacts/.evidence/hidden.md"),
+        "# hidden\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("product/pm/artifacts/proto/index.html"),
+        "<h1>原型</h1>",
+    )
+    .unwrap();
+    fs::write(root.join("product/pm/artifacts/proto/canvas.json"), "{}").unwrap();
+    project.call(
+        "workbench_requests",
+        json!({"action":"create","prompt":"请评审"}),
+    );
+    let mut contract = contract("discuss", "project", "model_first");
+    contract["context_refs"] = json!([]);
+    project.write(
+        "task_start",
+        json!({"id":"task-summary","contract":contract}),
+    );
+    let snapshot = project.call("project_open", json!({}));
+    assert!(
+        snapshot["config"].is_object()
+            && snapshot["root"].is_string()
+            && snapshot["revision"].is_string()
+    );
+    let summary = &snapshot["summary"];
+    assert_eq!(summary["docs"], json!(["product/pm/artifacts/a.md"]));
+    assert_eq!(
+        summary["prototype_dirs"],
+        json!(["product/pm/artifacts/proto"])
+    );
+    assert_eq!(summary["pending_requests"], 1);
+    assert_eq!(summary["active_tasks"][0]["id"], "task-summary");
+    assert_eq!(summary["active_tasks"][0]["stage"], "knowledge");
+    assert_eq!(summary["active_tasks"][0]["change_tier"], "full_delivery");
+    assert!(serde_json::to_vec(summary).unwrap().len() < 400);
+    assert_eq!(project.revision(), snapshot["revision"].as_str().unwrap());
+}
+
+#[test]
+fn v481_changes_prepare_auto_apply_is_one_step_and_default_stays_two_step() {
+    let project = Project::new();
+    let root = project.root();
+    let applied = api::execute(
+        root,
+        "changes_prepare",
+        json!({
+            "operation_id":"auto-apply",
+            "expected_revision":project.revision(),
+            "reason":"直接写入知识产物",
+            "records":[],
+            "artifacts":[{"path":"product/pm/artifacts/auto.md","content":"# Auto\n"}],
+            "auto_apply":true
+        }),
+    )
+    .unwrap();
+    assert_eq!(applied["applied"], true);
+    assert!(applied["receipt"].is_object());
+    assert_eq!(applied["revision"], project.revision());
+    assert!(root.join("product/pm/artifacts/auto.md").is_file());
+    assert!(!root.join(".pm-studio/prepared/auto-apply.json").exists());
+    let prepared = api::execute(
+        root,
+        "changes_prepare",
+        json!({
+            "operation_id":"manual-2-step",
+            "expected_revision":project.revision(),
+            "reason":"预览后提交",
+            "records":[],
+            "artifacts":[{"path":"product/pm/artifacts/manual.md","content":"# Manual\n"}]
+        }),
+    )
+    .unwrap();
+    assert!(prepared.get("applied").is_none());
+    assert!(!root.join("product/pm/artifacts/manual.md").exists());
+    assert!(
+        root.join(".pm-studio/prepared/manual-2-step.json")
+            .is_file()
+    );
+    let done = api::execute(
+        root,
+        "changes_apply",
+        json!({"operation_id":"manual-apply","expected_revision":project.revision(),"input":{"id":"manual-2-step"}}),
+    )
+    .unwrap();
+    assert!(done["revision"].is_string());
+    assert!(root.join("product/pm/artifacts/manual.md").is_file());
+}
+
+#[test]
+fn v481_method_read_outline_section_truncates_big_reference_without_changing_digest() {
+    let project = Project::new();
+    let root = project.root();
+    let outline = api::execute(
+        root,
+        "method_read",
+        json!({"id":"prototype-plan","reference":"prototype-templates.md","mode":"outline"}),
+    )
+    .unwrap();
+    assert!(outline["content"].is_null());
+    assert!(serde_json::to_string(&outline).unwrap().len() < 1_500);
+    assert_eq!(outline["outline_total"], 81);
+    let outline2 = outline["outline"].as_array().unwrap();
+    assert!(
+        outline2
+            .iter()
+            .any(|entry| entry[1] == "零、Pencil MCP Manifest 模板")
+    );
+    let section = api::execute(
+        root,
+        "method_read",
+        json!({"id":"prototype-plan","reference":"prototype-templates.md","mode":"section","heading":"零、Pencil MCP Manifest 模板"}),
+    )
+    .unwrap();
+    assert!(
+        section["content"]
+            .as_str()
+            .unwrap()
+            .contains("Pencil MCP Manifest")
+    );
+    assert_eq!(section["heading"], "零、Pencil MCP Manifest 模板");
+    assert!(section["line_start"].as_u64().unwrap() <= section["line_end"].as_u64().unwrap());
+    let default = api::execute(
+        root,
+        "method_read",
+        json!({"id":"prototype-plan","reference":"prototype-templates.md"}),
+    )
+    .unwrap();
+    assert_eq!(default["truncated"], true);
+    assert_eq!(default["total_chars"], 64_250);
+    assert_eq!(default["content"].as_str().unwrap().chars().count(), 12_000);
+    assert!(default["outline"].is_array());
+    let full =
+        pm_studio::capabilities::read("prototype-plan", None, Some("prototype-templates.md"))
+            .unwrap();
+    assert_eq!(default["digest"], full["digest"]);
+    assert_eq!(
+        default["digest"],
+        digest(full["content"].as_str().unwrap().as_bytes())
+    );
+    let explicit = api::execute(
+        root,
+        "method_read",
+        json!({"id":"prototype-plan","reference":"prototype-templates.md","max_chars":20000}),
+    )
+    .unwrap();
+    assert_eq!(
+        explicit["content"].as_str().unwrap().chars().count(),
+        20_000
+    );
+    assert_eq!(explicit["truncated"], true);
+    let all = api::execute(
+        root,
+        "method_read",
+        json!({"id":"prototype-plan","reference":"prototype-templates.md","max_chars":100000}),
+    )
+    .unwrap();
+    assert_eq!(all["truncated"], false);
+    assert_eq!(all["content"].as_str().unwrap().chars().count(), 64_250);
+}
+
+#[test]
+fn v481_artifact_register_incremental_cases_keep_unmentioned_and_reject_full_conflict() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "验收规则")],
+        vec![json!({"path":"product/pm/artifacts/spec.md","content":"# 规格\n\n验收规则"})],
+    );
+    project.write(
+        "artifact_register",
+        json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]}),
+    );
+    let before =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
+    let original = before["verification_cases"].as_array().unwrap().clone();
+    assert_eq!(original.len(), 1);
+    let mut extra = original[0].clone();
+    extra["id"] = json!("case-extra");
+    extra["procedure"] = json!("增量新增用例");
+    let added = api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"v481-case-add","expected_revision":project.revision(),"input":{"id":"spec","refresh_digests":true,"upsert_verification_cases":[extra]}}),
+    )
+    .unwrap();
+    assert!(added["operation_id"].is_string());
+    let after_add =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
+    let cases = after_add["verification_cases"].as_array().unwrap();
+    assert_eq!(cases.len(), original.len() + 1);
+    assert!(cases.iter().any(|case| case["id"] == "case-extra"));
+    assert!(cases.iter().any(|case| case["id"] == original[0]["id"]));
+    let mut replacement = original[0].clone();
+    replacement["procedure"] = json!("按 id 覆盖后的说明");
+    api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"v481-case-update","expected_revision":project.revision(),"input":{"id":"spec","refresh_digests":true,"upsert_verification_cases":[replacement],"remove_verification_case_ids":["case-extra"]}}),
+    )
+    .unwrap();
+    let after_update =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
+    let cases = after_update["verification_cases"].as_array().unwrap();
+    assert_eq!(cases.len(), original.len());
+    assert!(!cases.iter().any(|case| case["id"] == "case-extra"));
+    assert!(
+        cases.iter().any(
+            |case| case["id"] == original[0]["id"] && case["procedure"] == "按 id 覆盖后的说明"
+        )
+    );
+    let conflict = api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"v481-case-conflict","expected_revision":project.revision(),"input":{"id":"spec","refresh_digests":true,"verification_cases":cases,"upsert_verification_cases":[original[0].clone()]}}),
+    )
+    .unwrap_err();
+    assert_eq!(conflict.code, "INVALID_INPUT");
+    let no_refresh = api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"v481-case-norefresh","expected_revision":project.revision(),"input":{"id":"spec","upsert_verification_cases":[original[0].clone()]}}),
+    )
+    .unwrap_err();
+    assert_eq!(no_refresh.code, "INVALID_INPUT");
+}
+
+#[test]
+fn v481_workbench_claim_inlines_handoff_content_with_boundaries_and_symlink_guard() {
+    let project = Project::new();
+    let root = project.root();
+    fs::create_dir_all(root.join(".pm-studio/handoffs")).unwrap();
+    let content = "第一行\n第二行\n";
+    fs::write(root.join(".pm-studio/handoffs/review-1.md"), content).unwrap();
+    let created = project.call(
+        "workbench_requests",
+        json!({"action":"create","prompt":"处理评审变更篮","target":{"file":".pm-studio/handoffs/review-1.md"}}),
+    );
+    let id = created["request"]["id"].as_str().unwrap().to_owned();
+    let claimed = project.call(
+        "workbench_requests",
+        json!({"action":"claim","id":id,"actor":"reviewer","run_id":"run-1"}),
+    );
+    assert_eq!(claimed["handoff_content"], content);
+    assert_eq!(claimed["handoff_truncated"], false);
+
+    let long = "测".repeat(6000);
+    fs::write(root.join(".pm-studio/handoffs/long.md"), &long).unwrap();
+    let created = project.call(
+        "workbench_requests",
+        json!({"action":"create","prompt":"处理超长变更篮","target":{"file":".pm-studio/handoffs/long.md"}}),
+    );
+    let id = created["request"]["id"].as_str().unwrap().to_owned();
+    let long_claim = project.call(
+        "workbench_requests",
+        json!({"action":"claim","id":id,"actor":"reviewer","run_id":"run-2"}),
+    );
+    assert_eq!(long_claim["handoff_truncated"], true);
+    let clipped = long_claim["handoff_content"].as_str().unwrap();
+    assert!(clipped.len() <= 16 * 1024);
+    assert!(clipped.chars().all(|character| character == '测'));
+    assert_eq!(clipped.chars().count(), 16_383 / 3);
+
+    #[cfg(unix)]
+    {
+        fs::write(root.join("outside-secret.md"), "SECRET").unwrap();
+        let link = root.join(".pm-studio/handoffs/link.md");
+        std::os::unix::fs::symlink(root.join("outside-secret.md"), &link).unwrap();
+        let created = project.call(
+            "workbench_requests",
+            json!({"action":"create","prompt":"链接攻击","target":{"file":".pm-studio/handoffs/link.md"}}),
+        );
+        let id = created["request"]["id"].as_str().unwrap().to_owned();
+        let blocked = project.call(
+            "workbench_requests",
+            json!({"action":"claim","id":id,"actor":"reviewer","run_id":"run-3"}),
+        );
+        assert!(blocked.get("handoff_content").is_none());
+        assert!(!blocked.to_string().contains("SECRET"));
+    }
+}
+
+#[test]
+fn v49_workbench_claim_canvas_returns_current_file_hash_target_context_and_stale() {
+    let project = Project::new();
+    let root = project.root();
+    let dir = root.join("product/pm/artifacts/proto");
+    fs::create_dir_all(&dir).unwrap();
+    let html = "<!doctype html><html><body><main><h1 id=\"hero\">创建页标题</h1><p id=\"hint\">等待点选择</p></main></body></html>";
+    fs::write(dir.join("page.html"), html).unwrap();
+    let snap = project.call(
+        "design_snapshot",
+        json!({"directory":"product/pm/artifacts/proto"}),
+    );
+    let board_id = snap["boards"][0]["id"].as_str().unwrap().to_owned();
+    let created = project.call(
+        "workbench_requests",
+        json!({"action":"create","kind":"canvas","prompt":"把标题改短","target":{"directory":"product/pm/artifacts/proto","file":"page.html","board_id":board_id,"selectors":["#hero"]}}),
+    );
+    let id = created["id"].as_str().unwrap().to_owned();
+    let claimed = project.call(
+        "workbench_requests",
+        json!({"action":"claim","kind":"canvas","id":id,"actor":"agent-a","run_id":"run-1","target":{"file":"page.html"}}),
+    );
+    assert_eq!(claimed["current_file_hash"], json!(digest(html.as_bytes())));
+    assert_eq!(claimed["stale"], json!(false));
+    let context = claimed["target_context"].as_str().unwrap();
+    assert!(context.len() <= 4096);
+    assert!(context.contains("#hero") || context.contains("创建页标题"));
+    assert_eq!(claimed["request"]["file"], json!("page.html"));
+
+    let created = project.call(
+        "workbench_requests",
+        json!({"action":"create","kind":"canvas","prompt":"再次修改","target":{"directory":"product/pm/artifacts/proto","file":"page.html","board_id":board_id,"selectors":["#hero"]}}),
+    );
+    let id = created["id"].as_str().unwrap().to_owned();
+    fs::write(dir.join("page.html"), format!("{html}\n<!-- changed -->")).unwrap();
+    let stale = project.call(
+        "workbench_requests",
+        json!({"action":"claim","kind":"canvas","id":id,"actor":"agent-b","run_id":"run-2","target":{"file":"page.html"}}),
+    );
+    assert_eq!(stale["stale"], json!(true));
+    assert_ne!(stale["current_file_hash"], claimed["current_file_hash"]);
 }

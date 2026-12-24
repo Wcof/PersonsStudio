@@ -30,7 +30,6 @@ import {
   validateFragment,
 } from './source.mjs';
 import {
-  actorColor,
   asset,
   catalog,
   digest,
@@ -46,166 +45,12 @@ import {
   validPoints,
 } from './catalog.mjs';
 
-const LOCK_BUDGET_MS = 3000;
-const STALE_DAMAGED_LOCK_MS = 30_000;
-const STALE_PID_REUSE_MS = 120_000;
+import { LOCK_BUDGET_MS, acquireLockAsync, acquireLockSync, atomic, releaseLockFile } from './storage.mjs';
+import { openCheckpoints } from './checkpoints.mjs';
+import { openRequests } from './requests.mjs';
+
 const MAX_OWNER_HISTORY = 40;
 const MAX_HISTORY_BYTES = 16 * 1024 * 1024;
-const MAX_CHECKPOINTS = 16;
-const MAX_SINGLE_CHECKPOINT_BYTES = 16 * 1024 * 1024;
-const MAX_TOTAL_CHECKPOINTS_BYTES = 32 * 1024 * 1024;
-
-function validGroupId(id) {
-  return typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id);
-}
-
-function atomic(file, content) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = path.join(path.dirname(file), '.' + randomUUID());
-  const mode = fs.lstatSync(file, { throwIfNoEntry: false })?.mode ?? 0o600;
-  const fd = fs.openSync(tmp, 'wx', mode);
-  try {
-    fs.writeFileSync(fd, content);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(tmp, file);
-}
-
-function tryOpenLockFile(lockPath, token) {
-  const fd = fs.openSync(lockPath, 'wx', 0o600);
-  try {
-    const payload = JSON.stringify({
-      pid: process.pid,
-      started_at: Date.now(),
-      token,
-    });
-    fs.writeFileSync(fd, payload);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function releaseLockFile(lockPath, token) {
-  try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed?.token === token) fs.unlinkSync(lockPath);
-  } catch {
-    /* lock already removed or superseded */
-  }
-}
-
-function isPidDead(pid) {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (err) {
-    return err.code === 'ESRCH';
-  }
-}
-
-function tryReclaimStaleLock(lockPath) {
-  let stat;
-  try {
-    stat = fs.lstatSync(lockPath);
-  } catch (err) {
-    return err.code === 'ENOENT';
-  }
-  let raw = '';
-  try {
-    raw = fs.readFileSync(lockPath, 'utf8');
-  } catch (err) {
-    return err.code === 'ENOENT';
-  }
-  const now = Date.now();
-  let parsed = null;
-  try {
-    parsed = raw ? JSON.parse(raw) : null;
-  } catch {
-    parsed = null;
-  }
-  if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 0 && typeof parsed.token === 'string') {
-    const dead = isPidDead(parsed.pid);
-    const pidReused = !dead && Number.isFinite(parsed.started_at) && now - parsed.started_at > STALE_PID_REUSE_MS;
-    if (!dead && !pidReused) return false;
-    try {
-      const stat2 = fs.lstatSync(lockPath);
-      const parsed2 = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-      if (stat2.ino === stat.ino && parsed2?.token === parsed.token) {
-        fs.unlinkSync(lockPath);
-        return true;
-      }
-    } catch (err) {
-      if (err.code === 'ENOENT') return true;
-    }
-    return false;
-  }
-  if (now - stat.mtimeMs > STALE_DAMAGED_LOCK_MS) {
-    try {
-      const stat2 = fs.lstatSync(lockPath);
-      if (stat2.ino === stat.ino) {
-        fs.unlinkSync(lockPath);
-        return true;
-      }
-    } catch (err) {
-      if (err.code === 'ENOENT') return true;
-    }
-  }
-  return false;
-}
-
-const syncSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
-function sleepSync(ms) {
-  if (ms <= 0) return;
-  Atomics.wait(syncSleepBuffer, 0, 0, ms);
-}
-
-function acquireLockSync(lockPath, budgetMs = LOCK_BUDGET_MS) {
-  const token = randomUUID();
-  const deadline = Date.now() + budgetMs;
-  let delay = 15;
-  while (true) {
-    try {
-      tryOpenLockFile(lockPath, token);
-      return token;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      if (tryReclaimStaleLock(lockPath)) continue;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw codedError('WORKSPACE_BUSY', '画布正在被其他操作写入，请稍后重试');
-      }
-      sleepSync(Math.min(delay, remaining));
-      delay = Math.min(60, delay * 2);
-    }
-  }
-}
-
-async function acquireLockAsync(lockPath, budgetMs = LOCK_BUDGET_MS) {
-  const token = randomUUID();
-  const deadline = Date.now() + budgetMs;
-  let delay = 15;
-  while (true) {
-    try {
-      tryOpenLockFile(lockPath, token);
-      return token;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      if (tryReclaimStaleLock(lockPath)) continue;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw codedError('WORKSPACE_BUSY', '画布正在被其他操作写入，请稍后重试');
-      }
-      const waitMs = Math.min(delay, remaining);
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-      delay = Math.min(60, delay * 2);
-    }
-  }
-}
-
 function boardHtml(title, bodyHtml = '') {
   const esc = (value) =>
     value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -254,6 +99,38 @@ function linksInvolvingFile(links, file) {
     .map((pair) => [pair[0], pair[1]]);
 }
 
+function restoredBoardLinks(root, config, file, restoreLinks) {
+  const baseLinks = (config.links || []).filter(
+    (pair) =>
+      Array.isArray(pair) &&
+      pair.length === 2 &&
+      !pair.some((id) => id === file || (typeof id === 'string' && id.startsWith(file + '?'))),
+  );
+  const validBoardIds = new Set();
+  for (const p of config.pages) {
+    if (p.states && Object.keys(p.states).length) {
+      for (const st of Object.keys(p.states)) validBoardIds.add(`${p.file}?state=${st}`);
+    } else {
+      validBoardIds.add(p.file);
+    }
+  }
+  for (const name of fs.readdirSync(root)) {
+    if (/\.html?$/i.test(name) && !config.pages.some((p) => p.file === name)) validBoardIds.add(name);
+  }
+  for (const pair of restoreLinks) {
+    if (
+      Array.isArray(pair) &&
+      pair.length === 2 &&
+      validBoardIds.has(pair[0]) &&
+      validBoardIds.has(pair[1]) &&
+      !baseLinks.some((ex) => ex[0] === pair[0] && ex[1] === pair[1])
+    ) {
+      baseLinks.push([pair[0], pair[1]]);
+    }
+  }
+  return baseLinks;
+}
+
 function mergeBoardEntryIntoDiskConfig(root, file, targetPage, restoreLinks = []) {
   // 条目级恢复发生在文件已被增删的中间态，不能先做整份清单的 discover 校验。
   const hashList = {};
@@ -276,35 +153,7 @@ function mergeBoardEntryIntoDiskConfig(root, file, targetPage, restoreLinks = []
   // Keep only pages whose HTML files actually exist on disk
   config.pages = config.pages.filter((p) => p && typeof p.file === 'string' && fs.existsSync(path.join(root, p.file)));
   if (Array.isArray(config.links) || restoreLinks.length) {
-    const baseLinks = (config.links || []).filter(
-      (pair) =>
-        Array.isArray(pair) &&
-        pair.length === 2 &&
-        !pair.some((id) => id === file || (typeof id === 'string' && id.startsWith(file + '?'))),
-    );
-    const validBoardIds = new Set();
-    for (const p of config.pages) {
-      if (p.states && Object.keys(p.states).length) {
-        for (const st of Object.keys(p.states)) validBoardIds.add(`${p.file}?state=${st}`);
-      } else {
-        validBoardIds.add(p.file);
-      }
-    }
-    for (const name of fs.readdirSync(root)) {
-      if (/\.html?$/i.test(name) && !config.pages.some((p) => p.file === name)) validBoardIds.add(name);
-    }
-    for (const pair of restoreLinks) {
-      if (
-        Array.isArray(pair) &&
-        pair.length === 2 &&
-        validBoardIds.has(pair[0]) &&
-        validBoardIds.has(pair[1]) &&
-        !baseLinks.some((ex) => ex[0] === pair[0] && ex[1] === pair[1])
-      ) {
-        baseLinks.push([pair[0], pair[1]]);
-      }
-    }
-    if (config.links !== undefined || restoreLinks.length) config.links = baseLinks;
+    config.links = restoredBoardLinks(root, config, file, restoreLinks);
   }
   atomic(configPath, JSON.stringify(config, null, 2) + '\n');
 }
@@ -371,26 +220,7 @@ function addBoard(root, current, body) {
   };
 }
 
-function updateBoard(root, current, body) {
-  const file =
-    typeof body.file === 'string' && body.file.trim()
-      ? body.file.trim()
-      : typeof body.id === 'string'
-        ? body.id.split('?')[0]
-        : '';
-  ensure(
-    file && !file.includes('/') && Object.hasOwn(current.hashes, file) && /\.html?$/i.test(file),
-    '找不到要更新的画板文件',
-  );
-  const { configPath, hadConfig, beforeConfig, config } = readOrInitConfig(root, current);
-  const existingPage = config.pages.find((p) => p.file === file);
-  const beforePage = existingPage ? structuredClone(existingPage) : { file };
-  const beforeLinks = linksInvolvingFile(config.links, file);
-  let page = existingPage;
-  if (!page) {
-    page = { file };
-    config.pages.push(page);
-  }
+function applyBoardFields(page, config, body) {
   let touched = false;
   if (body.title !== undefined) {
     ensure(typeof body.title === 'string' && body.title.trim().length >= 1 && body.title.trim().length <= 120, '无效的画板名称');
@@ -430,6 +260,29 @@ function updateBoard(root, current, body) {
     touched = true;
   }
   ensure(touched, '尚未提供需要更新的画板字段');
+}
+
+function updateBoard(root, current, body) {
+  const file =
+    typeof body.file === 'string' && body.file.trim()
+      ? body.file.trim()
+      : typeof body.id === 'string'
+        ? body.id.split('?')[0]
+        : '';
+  ensure(
+    file && !file.includes('/') && Object.hasOwn(current.hashes, file) && /\.html?$/i.test(file),
+    '找不到要更新的画板文件',
+  );
+  const { configPath, hadConfig, beforeConfig, config } = readOrInitConfig(root, current);
+  const existingPage = config.pages.find((p) => p.file === file);
+  const beforePage = existingPage ? structuredClone(existingPage) : { file };
+  const beforeLinks = linksInvolvingFile(config.links, file);
+  let page = existingPage;
+  if (!page) {
+    page = { file };
+    config.pages.push(page);
+  }
+  applyBoardFields(page, config, body);
   atomic(configPath, JSON.stringify(config, null, 2) + '\n');
   try {
     discover(root, extractTokens);
@@ -857,6 +710,21 @@ function applySingleFileOp(before, file, body, { root, current, allowLocked = fa
 }
 
 // 同一画板的人机并发：仅按稳定 selector 重定位并逐项核对 before_fields，决不用 path 重放。
+function checkEditedFields(changes, baseline, readField, kind) {
+  if (!obj(changes) || !Object.keys(changes).length) return;
+  if (!obj(baseline)) throw codedError('EDIT_CONFLICT', '缺少' + kind + '基线字段，无法安全合并');
+  for (const rawKey of Object.keys(changes)) {
+    const key = rawKey.toLowerCase();
+    const label = kind === '样式' ? '样式属性' : kind;
+    if (!Object.hasOwn(baseline, key)) {
+      throw codedError('EDIT_CONFLICT', '缺少' + label + ' ' + key + ' 的原值，无法安全重放');
+    }
+    if ((readField(key) ?? null) !== (baseline[key] ?? null)) {
+      throw codedError('EDIT_CONFLICT', '目标元素的' + kind + ' ' + key + ' 已被其他操作修改，未覆盖最新原稿');
+    }
+  }
+}
+
 function tryRebaseHumanEdit(currentHtml, file, body, allowLocked) {
   if (typeof body.selector !== 'string' || !body.selector.trim() || !obj(body.before_fields)) {
     throw codedError('EDIT_CONFLICT', '原稿已变化，请重新选择元素');
@@ -879,38 +747,8 @@ function tryRebaseHumanEdit(currentHtml, file, body, allowLocked) {
       throw codedError('EDIT_CONFLICT', '目标元素的文字已被其他操作修改，未覆盖最新原稿');
     }
   }
-  if (obj(body.style) && Object.keys(body.style).length > 0) {
-    if (!obj(bf.style)) {
-      throw codedError('EDIT_CONFLICT', '缺少样式基线字段，无法安全合并');
-    }
-    for (const rawKey of Object.keys(body.style)) {
-      const k = rawKey.toLowerCase();
-      if (!Object.hasOwn(bf.style, k)) {
-        throw codedError('EDIT_CONFLICT', `缺少样式属性 ${k} 的原值，无法安全重放`);
-      }
-      const currentVal = fields.styleMap.get(k) ?? null;
-      const expectedVal = bf.style[k] ?? null;
-      if (currentVal !== expectedVal) {
-        throw codedError('EDIT_CONFLICT', `目标元素的样式 ${k} 已被其他操作修改，未覆盖最新原稿`);
-      }
-    }
-  }
-  if (obj(body.attrs) && Object.keys(body.attrs).length > 0) {
-    if (!obj(bf.attrs)) {
-      throw codedError('EDIT_CONFLICT', '缺少属性基线字段，无法安全合并');
-    }
-    for (const rawKey of Object.keys(body.attrs)) {
-      const k = rawKey.toLowerCase();
-      if (!Object.hasOwn(bf.attrs, k)) {
-        throw codedError('EDIT_CONFLICT', `缺少属性 ${k} 的原值，无法安全重放`);
-      }
-      const currentVal = fields.attrs[k] ?? null;
-      const expectedVal = bf.attrs[k] ?? null;
-      if (currentVal !== expectedVal) {
-        throw codedError('EDIT_CONFLICT', `目标元素的属性 ${k} 已被其他操作修改，未覆盖最新原稿`);
-      }
-    }
-  }
+  checkEditedFields(body.style, bf.style, (key) => fields.styleMap.get(key), '样式');
+  checkEditedFields(body.attrs, bf.attrs, (key) => fields.attrs[key], '属性');
   const rebasedBody = {
     action: 'edit',
     offset: fields.offset,
@@ -980,60 +818,51 @@ function tryRebaseHistoryReplay(currentHtml, entry, direction, allowLocked) {
   return editElement(currentHtml, patch, { allowLocked });
 }
 
-// 按 owner 隔离执行 undo / redo（支持人工组操作、人工新建/删除画板撤回、同页字段级反向重放）
+// 单步重放和整轮撤回共用落盘与恢复流程，各自在调用前完成冲突校验。
+function applyReplay(root, workingFiles, boardEntryOps, originalDisk) {
+  // 落盘阶段
+  const configPath = path.join(root, 'canvas.json');
+  const hadConfig = fs.existsSync(configPath);
+  const beforeConfig = hadConfig ? fs.readFileSync(configPath, 'utf8') : null;
+  try {
+    for (const [file, nextText] of workingFiles) {
+      const fullPath = path.join(root, file);
+      if (nextText === null) {
+        fs.rmSync(fullPath, { force: true });
+      } else {
+        atomic(fullPath, nextText);
+      }
+    }
+    for (const bOp of boardEntryOps) {
+      mergeBoardEntryIntoDiskConfig(root, bOp.file, bOp.page, bOp.links);
+    }
+    discover(root, extractTokens);
+  } catch (err) {
+    for (const [file, prevText] of originalDisk) {
+      const fullPath = path.join(root, file);
+      if (prevText === null) fs.rmSync(fullPath, { force: true });
+      else atomic(fullPath, prevText);
+    }
+    if (hadConfig) atomic(configPath, beforeConfig);
+    else fs.rmSync(configPath, { force: true });
+    throw err;
+  }
+}
+
+function replayEntries(history, isUndo, owner, actorId) {
+  const own = history.filter((entry) => (entry.owner || 'human') === owner &&
+    !(owner === 'ai' && actorId && entry.actor_id && entry.actor_id !== actorId));
+  const lastActive = own.findLastIndex((entry) => !entry.undone);
+  const anchor = own[isUndo ? lastActive : lastActive + 1];
+  ensure(anchor, isUndo ? '没有可撤销的修改记录' : '没有可重做的修改记录');
+  if (!anchor.group_id || owner !== 'human') return [anchor];
+  const candidates = isUndo ? own.toReversed() : own.slice(lastActive + 1);
+  return candidates.filter((entry) => Boolean(entry.undone) !== isUndo && entry.group_id === anchor.group_id);
+}
+
 function executeOwnerReplay(root, data, body, owner, actorId, allowLocked) {
   const isUndo = body.action === 'undo';
-  const matchesOwner = (h) => {
-    if ((h.owner || 'human') !== owner) return false;
-    if (owner === 'ai' && actorId && h.actor_id && h.actor_id !== actorId) return false;
-    return true;
-  };
-
-  let entries = [];
-  if (isUndo) {
-    let targetIdx = -1;
-    for (let i = data.history.length - 1; i >= 0; i--) {
-      if (!data.history[i].undone && matchesOwner(data.history[i])) {
-        targetIdx = i;
-        break;
-      }
-    }
-    ensure(targetIdx >= 0, '没有可撤销的修改记录');
-    const anchor = data.history[targetIdx];
-    if (anchor.group_id && owner === 'human') {
-      for (let i = data.history.length - 1; i >= 0; i--) {
-        const h = data.history[i];
-        if (!h.undone && matchesOwner(h) && h.group_id === anchor.group_id) entries.push(h);
-      }
-    } else {
-      entries = [anchor];
-    }
-  } else {
-    let lastActiveIdx = -1;
-    for (let i = data.history.length - 1; i >= 0; i--) {
-      if (!data.history[i].undone && matchesOwner(data.history[i])) {
-        lastActiveIdx = i;
-        break;
-      }
-    }
-    let targetIdx = -1;
-    for (let i = lastActiveIdx + 1; i < data.history.length; i++) {
-      if (data.history[i].undone && matchesOwner(data.history[i])) {
-        targetIdx = i;
-        break;
-      }
-    }
-    ensure(targetIdx >= 0, '没有可重做的修改记录');
-    const anchor = data.history[targetIdx];
-    if (anchor.group_id && owner === 'human') {
-      for (let i = targetIdx; i < data.history.length; i++) {
-        const h = data.history[i];
-        if (h.undone && matchesOwner(h) && h.group_id === anchor.group_id) entries.push(h);
-      }
-    } else {
-      entries = [anchor];
-    }
-  }
+  const entries = replayEntries(data.history, isUndo, owner, actorId);
 
   // 先在内存中规划所有文件的变更，校验全部通过后再落盘
   const workingFiles = new Map(); // file -> string | null
@@ -1097,33 +926,7 @@ function executeOwnerReplay(root, data, body, owner, actorId, allowLocked) {
     affectedFiles.add(file);
   }
 
-  // 落盘阶段
-  const configPath = path.join(root, 'canvas.json');
-  const hadConfig = fs.existsSync(configPath);
-  const beforeConfig = hadConfig ? fs.readFileSync(configPath, 'utf8') : null;
-  try {
-    for (const [file, nextText] of workingFiles) {
-      const fullPath = path.join(root, file);
-      if (nextText === null) {
-        fs.rmSync(fullPath, { force: true });
-      } else {
-        atomic(fullPath, nextText);
-      }
-    }
-    for (const bOp of boardEntryOps) {
-      mergeBoardEntryIntoDiskConfig(root, bOp.file, bOp.page, bOp.links);
-    }
-    discover(root, extractTokens);
-  } catch (err) {
-    for (const [file, prevText] of originalDisk) {
-      const fullPath = path.join(root, file);
-      if (prevText === null) fs.rmSync(fullPath, { force: true });
-      else atomic(fullPath, prevText);
-    }
-    if (hadConfig) atomic(configPath, beforeConfig);
-    else fs.rmSync(configPath, { force: true });
-    throw err;
-  }
+  applyReplay(root, workingFiles, boardEntryOps, originalDisk);
 
   for (const entry of entries) entry.undone = isUndo;
   syncDerivedCursor(data);
@@ -1250,6 +1053,16 @@ function runSyncComponent(root, data, body, current, { owner, actorId, groupId, 
 }
 
 // 原子批量事务：允许 Agent 或多选面板在单次调用内顺序执行最多 32 条跨画板/跨元素 CRUD。
+function rollbackBoards(rollbacks) {
+  for (const undo of rollbacks.toReversed()) {
+    try {
+      undo();
+    } catch {
+      // 仍要尝试恢复同一批次中更早的画板，调用者会抛出原始错误。
+    }
+  }
+}
+
 function runBatch(root, data, body, current, { owner, actorId, groupId, allowLocked, scope, fileHashes }) {
   ensure(Array.isArray(body.ops) && body.ops.length >= 1 && body.ops.length <= 32, 'batch 需要 1 至 32 条 ops');
   const drafts = new Map();
@@ -1298,676 +1111,143 @@ function runBatch(root, data, body, current, { owner, actorId, groupId, allowLoc
     'ungroup',
   ]);
 
+  function applyStep(raw, i) {
+    ensure(obj(raw) && typeof raw.action === 'string', `batch 第 ${i + 1} 步缺少有效 action`);
+    const op = { ...raw, file: raw.file ?? body.file };
+    if (op.action === 'addBoard') {
+      const added = addBoard(root, latestSnapshot, op);
+      boardRollbacks.push(added.undo);
+      latestSnapshot = discover(root, extractTokens);
+      const createdFile = added.created.file;
+      const createdText = read(asset(root, createdFile));
+      createdInBatch.add(createdFile);
+      drafts.set(createdFile, createdText);
+      originals.set(createdFile, null);
+      diskTargets.set(createdFile, asset(root, createdFile));
+      checkpointBoardEntries.push(added.boardEntry);
+      affectedFiles.add(createdFile);
+      lastIntent = 'create';
+      results.push({ action: 'addBoard', ...added.created });
+      return;
+    }
+    if (op.action === 'updateBoard') {
+      const updated = updateBoard(root, latestSnapshot, op);
+      boardRollbacks.push(updated.undo);
+      latestSnapshot = discover(root, extractTokens);
+      checkpointBoardEntries.push(updated.boardEntry);
+      affectedFiles.add(updated.updated.file);
+      lastIntent = 'layout';
+      results.push({ action: 'updateBoard', ...updated.updated });
+      return;
+    }
+    if (op.action === 'deleteBoard') {
+      ensure(!drafts.has(op.file), '同一 batch 中不能先改写再删除同一画板');
+      const deleted = deleteBoard(root, latestSnapshot, op, { allowLocked });
+      boardRollbacks.push(deleted.undo);
+      latestSnapshot = discover(root, extractTokens);
+      checkpointFileChanges.push(deleted.fileChange);
+      checkpointBoardEntries.push(deleted.boardEntry);
+      affectedFiles.add(deleted.deleted.file);
+      lastIntent = 'delete';
+      results.push({ action: 'deleteBoard', ...deleted.deleted });
+      return;
+    }
+    if (['layout', 'reset', 'note', 'resolve'].includes(op.action)) {
+      const meta = metadata(data, op, latestSnapshot.boards);
+      for (const f of meta.files) affectedFiles.add(f);
+      lastIntent = meta.action;
+      results.push({ action: op.action });
+      return;
+    }
+    if (singleActionsInBatch.has(op.action)) {
+      const file = op.file;
+      ensure(typeof file === 'string' && file.length > 0, `batch 第 ${i + 1} 步缺少 file`);
+      const before = loadDraft(file);
+      const applied = applySingleFileOp(before, file, op, {
+        root,
+        current: latestSnapshot,
+        allowLocked,
+      });
+      ensure(Buffer.byteLength(applied.after) <= limit, '批量编辑后文件超过 3 MiB 上限');
+      drafts.set(file, applied.after);
+      affectedFiles.add(file);
+      if (applied.target) affectedTargets.push(applied.target);
+      lastIntent = applied.intent;
+      results.push(applied.result);
+    } else {
+      throw Error('batch 不支持动作：' + op.action);
+    }
+  }
+
   try {
-    for (let i = 0; i < body.ops.length; i++) {
-      const raw = body.ops[i];
-      ensure(obj(raw) && typeof raw.action === 'string', `batch 第 ${i + 1} 步缺少有效 action`);
-      const op = { ...raw, file: raw.file ?? body.file };
-      if (op.action === 'addBoard') {
-        const added = addBoard(root, latestSnapshot, op);
-        boardRollbacks.push(added.undo);
-        latestSnapshot = discover(root, extractTokens);
-        const createdFile = added.created.file;
-        const createdText = read(asset(root, createdFile));
-        createdInBatch.add(createdFile);
-        drafts.set(createdFile, createdText);
-        originals.set(createdFile, null);
-        diskTargets.set(createdFile, asset(root, createdFile));
-        checkpointBoardEntries.push(added.boardEntry);
-        affectedFiles.add(createdFile);
-        lastIntent = 'create';
-        results.push({ action: 'addBoard', ...added.created });
-      } else if (op.action === 'updateBoard') {
-        const updated = updateBoard(root, latestSnapshot, op);
-        boardRollbacks.push(updated.undo);
-        latestSnapshot = discover(root, extractTokens);
-        checkpointBoardEntries.push(updated.boardEntry);
-        affectedFiles.add(updated.updated.file);
-        lastIntent = 'layout';
-        results.push({ action: 'updateBoard', ...updated.updated });
-      } else if (op.action === 'deleteBoard') {
-        ensure(!drafts.has(op.file), '同一 batch 中不能先改写再删除同一画板');
-        const deleted = deleteBoard(root, latestSnapshot, op, { allowLocked });
-        boardRollbacks.push(deleted.undo);
-        latestSnapshot = discover(root, extractTokens);
-        checkpointFileChanges.push(deleted.fileChange);
-        checkpointBoardEntries.push(deleted.boardEntry);
-        affectedFiles.add(deleted.deleted.file);
-        lastIntent = 'delete';
-        results.push({ action: 'deleteBoard', ...deleted.deleted });
-      } else if (['layout', 'reset', 'note', 'resolve'].includes(op.action)) {
-        const meta = metadata(data, op, latestSnapshot.boards);
-        for (const f of meta.files) affectedFiles.add(f);
-        lastIntent = meta.action;
-        results.push({ action: op.action });
-      } else if (singleActionsInBatch.has(op.action)) {
-        const file = op.file;
-        ensure(typeof file === 'string' && file.length > 0, `batch 第 ${i + 1} 步缺少 file`);
-        const before = loadDraft(file);
-        const applied = applySingleFileOp(before, file, op, {
-          root,
-          current: latestSnapshot,
-          allowLocked,
-        });
-        ensure(Buffer.byteLength(applied.after) <= limit, '批量编辑后文件超过 3 MiB 上限');
-        drafts.set(file, applied.after);
-        affectedFiles.add(file);
-        if (applied.target) affectedTargets.push(applied.target);
-        lastIntent = applied.intent;
-        results.push(applied.result);
-      } else {
-        throw Error('batch 不支持动作：' + op.action);
-      }
-    }
+    for (const [index, op] of body.ops.entries()) applyStep(op, index);
+    return finishBatch();
   } catch (error) {
-    for (const undo of boardRollbacks.toReversed()) {
-      try {
-        undo();
-      } catch {
-        /* best effort rollback */
-      }
-    }
+    rollbackBoards(boardRollbacks);
     throw error;
   }
 
-  const fileWrites = [];
-  for (const [file, after] of drafts) {
-    const before = originals.get(file);
-    if (after === before) continue;
-    const onDiskBefore = createdInBatch.has(file) ? read(diskTargets.get(file)) : before;
-    if (after !== onDiskBefore) {
-      fileWrites.push({ file, target: diskTargets.get(file), before: onDiskBefore, after });
+  function finishBatch() {
+    const fileWrites = [];
+    for (const [file, after] of drafts) {
+      const before = originals.get(file);
+      if (after === before) continue;
+      const onDiskBefore = createdInBatch.has(file) ? read(diskTargets.get(file)) : before;
+      if (after !== onDiskBefore) {
+        fileWrites.push({ file, target: diskTargets.get(file), before: onDiskBefore, after });
+      }
+      checkpointFileChanges.push({ file, before, after });
     }
-    checkpointFileChanges.push({ file, before, after });
-    const matchingBe = checkpointBoardEntries.find((b) => b.file === file);
-    pushHistory(data, {
-      file,
-      before,
-      after,
-      owner,
-      actor_id: actorId,
-      group_id: groupId,
-      summary: body.summary || body.actor?.label || null,
-      ...(matchingBe ? { op_meta: { kind: 'board', board_entry: matchingBe } } : {}),
-    });
-  }
-  for (const delChange of checkpointFileChanges.filter((c) => c.after === null || !drafts.has(c.file))) {
-    const matchingBe = checkpointBoardEntries.find((b) => b.file === delChange.file);
-    pushHistory(data, {
-      file: delChange.file,
-      before: delChange.before,
-      after: delChange.after,
-      owner,
-      actor_id: actorId,
-      group_id: groupId,
-      summary: body.summary || body.actor?.label || null,
-      ...(matchingBe ? { op_meta: { kind: 'board', board_entry: matchingBe } } : {}),
-    });
-  }
+    const ordered = checkpointFileChanges.filter((item) => item.after !== null && drafts.has(item.file));
+    ordered.push(...checkpointFileChanges.filter((item) => item.after === null || !drafts.has(item.file)));
+    for (const change of ordered) {
+      const boardEntry = checkpointBoardEntries.find((board) => board.file === change.file);
+      pushHistory(data, {
+        ...change,
+        owner,
+        actor_id: actorId,
+        group_id: groupId,
+        summary: body.summary || body.actor?.label || null,
+        ...(boardEntry ? { op_meta: { kind: 'board', board_entry: boardEntry } } : {}),
+      });
+    }
 
-  return {
-    fileWrites,
-    boardRollbacks,
-    checkpointFileChanges,
-    checkpointBoardEntries,
-    results,
-    affected: {
-      action: lastIntent,
-      files: [...affectedFiles],
-      targets: affectedTargets.slice(-16),
-    },
-  };
+    return {
+      fileWrites,
+      boardRollbacks,
+      checkpointFileChanges,
+      checkpointBoardEntries,
+      results,
+      affected: {
+        action: lastIntent,
+        files: [...affectedFiles],
+        targets: affectedTargets.slice(-16),
+      },
+    };
+  }
 }
 
 export function openProject(project, relative) {
   const { base, root, location, filename, load } = catalog(project, relative);
   const generationDir = path.join(base, location, 'generation');
   const checkpointsDir = path.join(base, location, 'checkpoints');
-  const requestsFile = path.join(base, location, 'requests.json');
-  const requestsLockPath = path.join(base, location, 'requests.lock');
-
-  function ensureSafeSubdir(subdir, create = false) {
-    let cur = base;
-    for (const part of path.relative(base, subdir).split(path.sep)) {
-      cur = path.join(cur, part);
-      if (!fs.existsSync(cur)) {
-        if (!create) return false;
-        fs.mkdirSync(cur, { mode: 0o700 });
-      }
-      ensure(fs.lstatSync(cur).isDirectory(), '画布工作区目录不能包含符号链接');
-    }
-    return true;
-  }
-
-  function checkpointFile(groupId) {
-    ensure(validGroupId(groupId), '无效的 group_id');
-    return path.join(checkpointsDir, groupId + '.json');
-  }
-
-  function readAllCheckpoints() {
-    if (!ensureSafeSubdir(checkpointsDir, false)) return [];
-    const list = [];
-    for (const name of fs.readdirSync(checkpointsDir).filter((n) => n.endsWith('.json')).sort()) {
-      const full = path.join(checkpointsDir, name);
-      try {
-        const stat = fs.lstatSync(full);
-        if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_TOTAL_CHECKPOINTS_BYTES) continue;
-        const cp = JSON.parse(fs.readFileSync(full, 'utf8'));
-        if (obj(cp) && validGroupId(cp.group_id)) {
-          list.push({ cp, full, size: stat.size });
-        }
-      } catch {
-        /* skip malformed checkpoint */
-      }
-    }
-    return list.sort((a, b) => (a.cp.updated_at || 0) - (b.cp.updated_at || 0));
-  }
-
-  function listCheckpointsSummary() {
-    return readAllCheckpoints()
-      .map(({ cp }) => ({
-        group_id: cp.group_id,
-        owner: cp.owner,
-        actor_id: cp.actor_id,
-        actor_name: cp.actor_name,
-        actor_color: cp.actor_color,
-        summary: cp.summary,
-        files: Object.keys(cp.files || {}),
-        created_at: cp.created_at,
-        updated_at: cp.updated_at,
-        undone: cp.undone === true,
-        dismissed: cp.dismissed === true,
-        rollback_available: cp.rollback_available === true,
-        rollback_reason: cp.rollback_reason || null,
-      }))
-      .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
-  }
-
-  function validateCheckpointOwnershipBeforeRun(groupId, owner, actorId) {
-    if (!groupId) return;
-    ensure(validGroupId(groupId), '无效的 group_id');
-    if (!ensureSafeSubdir(checkpointsDir, false)) return;
-    const full = checkpointFile(groupId);
-    if (!fs.existsSync(full)) return;
-    const existing = JSON.parse(read(full, MAX_TOTAL_CHECKPOINTS_BYTES));
-    if (existing.owner !== owner || (owner === 'ai' && existing.actor_id !== actorId)) {
-      throw codedError('GROUP_OWNERSHIP_MISMATCH', 'group_id 归属不匹配，不能复用其他操作者的检查点');
-    }
-    if (existing.undone) {
-      throw codedError('GROUP_OWNERSHIP_MISMATCH', '该 group_id 已撤回，请生成新的 group_id');
-    }
-  }
-
-  function recordCheckpoint(groupId, actor, summary, fileChanges, boardEntries) {
-    ensureSafeSubdir(checkpointsDir, true);
-    const actorId = (typeof actor?.id === 'string' && actor.id.trim()) || 'ai-default';
-    const actorName = (typeof actor?.name === 'string' && actor.name.trim()) || actorId;
-    const actorColorVal =
-      typeof actor?.color === 'string' && /^#[a-f0-9]{6}$/i.test(actor.color)
-        ? actor.color
-        : actorColor(actorId);
-    const full = checkpointFile(groupId);
-    let cp;
-    if (fs.existsSync(full)) {
-      cp = JSON.parse(read(full, MAX_TOTAL_CHECKPOINTS_BYTES));
-      if (cp.owner !== 'ai' || cp.actor_id !== actorId) {
-        throw codedError('GROUP_OWNERSHIP_MISMATCH', 'group_id 归属不匹配');
-      }
-      cp.updated_at = Date.now();
-      if (summary) cp.summary = String(summary).slice(0, 140);
-    } else {
-      cp = {
-        schema_version: 1,
-        group_id: groupId,
-        owner: 'ai',
-        actor_id: actorId,
-        actor_name: actorName,
-        actor_color: actorColorVal,
-        summary: String(summary || actor?.label || 'AI 更新').slice(0, 140),
-        created_at: Date.now(),
-        updated_at: Date.now(),
-        undone: false,
-        dismissed: false,
-        rollback_available: true,
-        rollback_reason: null,
-        files: {},
-        board_entries: {},
-      };
-    }
-
-    for (const fc of fileChanges) {
-      const beforeHash = fc.before === null ? null : digest(fc.before);
-      const afterHash = fc.after === null ? null : digest(fc.after);
-      if (!Object.hasOwn(cp.files, fc.file)) {
-        cp.files[fc.file] = {
-          before: fc.before,
-          after: fc.after,
-          before_hash: beforeHash,
-          after_hash: afterHash,
-          interrupted: false,
-        };
-      } else {
-        const prev = cp.files[fc.file];
-        if (prev.after_hash !== beforeHash) {
-          prev.interrupted = true;
-          cp.rollback_available = false;
-          cp.rollback_reason = `文件 ${fc.file} 在本轮中途被其他修改介入，不可整轮撤回`;
-        }
-        prev.after = fc.after;
-        prev.after_hash = afterHash;
-      }
-    }
-
-    for (const be of boardEntries) {
-      if (!Object.hasOwn(cp.board_entries, be.file)) {
-        cp.board_entries[be.file] = structuredClone(be);
-      } else {
-        cp.board_entries[be.file].after_page = structuredClone(be.after_page);
-        cp.board_entries[be.file].after_links = structuredClone(be.after_links);
-      }
-    }
-
-    // 先淘汰超出 16 个槽位的旧检查点
-    const existingList = readAllCheckpoints().filter((item) => item.cp.group_id !== groupId);
-    while (existingList.length >= MAX_CHECKPOINTS) {
-      const oldest = existingList.shift();
-      fs.rmSync(oldest.full, { force: true });
-    }
-
-    let serialized = JSON.stringify(cp);
-    let byteLen = Buffer.byteLength(serialized);
-    if (byteLen > MAX_SINGLE_CHECKPOINT_BYTES) {
-      for (const f of Object.values(cp.files)) {
-        f.before = null;
-        f.after = null;
-        f.oversized = true;
-      }
-      cp.rollback_available = false;
-      cp.rollback_reason = '超过检查点存储上限，本轮不可整轮撤回';
-      serialized = JSON.stringify(cp);
-      byteLen = Buffer.byteLength(serialized);
-    }
-
-    let othersBytes = existingList.reduce((sum, item) => sum + item.size, 0);
-    while (othersBytes + byteLen > MAX_TOTAL_CHECKPOINTS_BYTES && existingList.length > 0) {
-      const oldest = existingList.shift();
-      othersBytes -= oldest.size;
-      fs.rmSync(oldest.full, { force: true });
-    }
-    if (othersBytes + byteLen > MAX_TOTAL_CHECKPOINTS_BYTES) {
-      for (const f of Object.values(cp.files)) {
-        f.before = null;
-        f.after = null;
-        f.oversized = true;
-      }
-      cp.rollback_available = false;
-      cp.rollback_reason = '超过检查点存储上限，本轮不可整轮撤回';
-      serialized = JSON.stringify(cp);
-    }
-
-    atomic(full, serialized);
-    return cp;
-  }
-
-  function executeUndoGroup(data, body, allowLocked) {
-    const groupId = body.group_id;
-    ensure(validGroupId(groupId), '请提供有效的 group_id');
-    ensureSafeSubdir(checkpointsDir, false);
-    const full = checkpointFile(groupId);
-    ensure(fs.existsSync(full), '找不到对应的轮次检查点：' + groupId);
-    const cp = JSON.parse(read(full, MAX_TOTAL_CHECKPOINTS_BYTES));
-    ensure(!cp.undone, '该轮次已撤回');
-    if (!cp.rollback_available) {
-      throw codedError('UNDO_CONFLICT', cp.rollback_reason || '该轮次不可整轮撤回');
-    }
-
-    const fileEntries = Object.entries(cp.files || {});
-    const originalDisk = new Map();
-    for (const [file, record] of fileEntries) {
-      if (record.interrupted || record.oversized) {
-        throw codedError('UNDO_CONFLICT', cp.rollback_reason || `文件 ${file} 不可整轮撤回`);
-      }
-      const fullPath = path.join(root, file);
-      const exists = fs.existsSync(fullPath);
-      if (record.after_hash === null) {
-        if (exists) {
-          throw codedError('UNDO_CONFLICT', `文件已变化（${file} 在本轮后被重新创建），不可整轮撤回`);
-        }
-        originalDisk.set(file, null);
-      } else {
-        if (!exists) {
-          throw codedError('UNDO_CONFLICT', `文件已变化（${file} 已被删除），不可整轮撤回`);
-        }
-        const diskText = /^components\//i.test(file) ? read(fullPath) : read(asset(root, file));
-        if (digest(diskText) !== record.after_hash) {
-          throw codedError('UNDO_CONFLICT', `文件已变化（${file} 在本轮后有新修改），不可整轮撤回`);
-        }
-        if (record.before === null && !allowLocked && /\.html?$/i.test(file) && boardHasLockedElements(diskText)) {
-          throw codedError('ELEMENT_LOCKED', `画板 ${file} 内含已锁定元素，请先解锁再整轮撤回`);
-        }
-        originalDisk.set(file, diskText);
-      }
-    }
-
-    // 校验不会删光所有顶层画板
-    const topAfterRollback = new Set(
-      fs.readdirSync(root).filter((n) => /\.html?$/i.test(n)),
-    );
-    for (const [file, record] of fileEntries) {
-      if (!file.includes('/') && /\.html?$/i.test(file)) {
-        if (record.before === null) topAfterRollback.delete(file);
-        else topAfterRollback.add(file);
-      }
-    }
-    ensure(topAfterRollback.size >= 1, '不能撤回至零块画板');
-
-    const configPath = path.join(root, 'canvas.json');
-    const hadConfig = fs.existsSync(configPath);
-    const beforeConfig = hadConfig ? fs.readFileSync(configPath, 'utf8') : null;
-    try {
-      for (const [file, record] of fileEntries) {
-        const fullPath = path.join(root, file);
-        if (record.before === null) {
-          fs.rmSync(fullPath, { force: true });
-        } else {
-          atomic(fullPath, record.before);
-        }
-      }
-      // 按条目恢复 canvas.json，绝不覆盖人在之后新建或重命名的其他画板！
-      for (const [file, be] of Object.entries(cp.board_entries || {})) {
-        mergeBoardEntryIntoDiskConfig(root, file, be.before_page ?? null, be.before_links ?? []);
-      }
-      discover(root, extractTokens);
-    } catch (err) {
-      for (const [file, prevText] of originalDisk) {
-        const fullPath = path.join(root, file);
-        if (prevText === null) fs.rmSync(fullPath, { force: true });
-        else atomic(fullPath, prevText);
-      }
-      if (hadConfig) atomic(configPath, beforeConfig);
-      else fs.rmSync(configPath, { force: true });
-      throw err;
-    }
-
-    for (const h of data.history) {
-      if (h.group_id === groupId) h.undone = true;
-    }
-    syncDerivedCursor(data);
-    cp.undone = true;
-    cp.updated_at = Date.now();
-    atomic(full, JSON.stringify(cp));
-    return {
-      undone_group: groupId,
-      affected: {
-        action: 'update',
-        files: fileEntries.map(([f]) => f),
-        targets: [],
-      },
-    };
-  }
-
-  function executeDismissCheckpoint(body) {
-    const groupId = body.group_id;
-    ensure(validGroupId(groupId), '请提供有效的 group_id');
-    if (!ensureSafeSubdir(checkpointsDir, false)) return;
-    const full = checkpointFile(groupId);
-    if (!fs.existsSync(full)) return;
-    const cp = JSON.parse(read(full, MAX_TOTAL_CHECKPOINTS_BYTES));
-    cp.dismissed = true;
-    cp.updated_at = Date.now();
-    atomic(full, JSON.stringify(cp));
-  }
-
-  // ── design_requests：画布内「人 → AI」指令队列 ─────────────────────────────
-  const REQUEST_STATUSES = ['pending', 'claimed', 'done', 'rejected', 'cancelled'];
-  const REQUEST_LEASE_MS = 5 * 60 * 1000;
-
-  function readRequestsState() {
-    if (!fs.existsSync(requestsFile)) return { version: 1, requests: [] };
-    let parsed;
-    try {
-      parsed = JSON.parse(read(requestsFile, 4 * 1024 * 1024));
-    } catch {
-      throw Error('画布指令数据异常，请检查 requests.json 或从备份恢复');
-    }
-    ensure(
-      obj(parsed) && parsed.version === 1 && Array.isArray(parsed.requests) && parsed.requests.length <= 200,
-      '画布指令数据异常，请检查 requests.json',
-    );
-    return parsed;
-  }
-
-  function withRequestsLock(fn) {
-    const home = directory(base, location, true);
-    fs.mkdirSync(home, { recursive: true });
-    const token = acquireLockSync(requestsLockPath, 3000);
-    try {
-      return fn();
-    } finally {
-      releaseLockFile(requestsLockPath, token);
-    }
-  }
-
-  function saveRequestsState(state) {
-    atomic(requestsFile, JSON.stringify(state));
-  }
-
-  function requestDefaults(now) {
-    return {
-      status: 'pending',
-      lease_expires_at: null,
-      group_id: null,
-      resolution_note: null,
-      run_id: null,
-      actor: null,
-      created_at: now,
-    };
-  }
-
-  function createRequest(body) {
-    return withRequestsLock(() => {
-      const state = readRequestsState();
-      ensure(state.requests.length < 200, '画布指令已达 200 条上限');
-      const snapshotNow = discover(root, extractTokens);
-      const file = typeof body.file === 'string' ? body.file : '';
-      ensure(/\.html?$/i.test(file) && Object.hasOwn(snapshotNow.hashes, file) && !file.includes('/'), '无效的指令目标文件');
-      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-      ensure(prompt.length >= 1 && prompt.length <= 2000, '指令内容需为 1 至 2000 个字符');
-      const snippet = typeof body.snippet === 'string' ? body.snippet : '';
-      ensure(Buffer.byteLength(snippet) <= 4096, '指令片段不得超过 4096 字节');
-      const targets = Array.isArray(body.targets) ? body.targets : [];
-      ensure(targets.length >= 1 && targets.length <= 32, '指令需选择 1 至 32 个目标');
-      const cleanTargets = targets.map((t) => {
-        ensure(obj(t) && typeof t.selector === 'string' && t.selector.length <= 512 && t.selector.length > 0, '无效的目标选择器');
-        const bounds = obj(t.bounds) && ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(t.bounds[k]))
-          ? { x: Math.round(t.bounds.x), y: Math.round(t.bounds.y), width: Math.round(t.bounds.width), height: Math.round(t.bounds.height) }
-          : null;
-        return {
-          selector: t.selector,
-          ...(Array.isArray(t.path) && t.path.length ? { path: t.path.map(Number) } : {}),
-          ...(bounds ? { bounds } : {}),
-        };
-      });
-      const boardId = typeof body.board_id === 'string' && body.board_id ? body.board_id : file;
-      ensure(snapshotNow.boards.some((b) => b.id === boardId), '无效的指令画板');
-      const record = {
-        id: 'req-' + randomUUID().replace(/-/g, '').slice(0, 12),
-        ...requestDefaults(Date.now()),
-        file,
-        board_id: boardId,
-        file_hash: snapshotNow.hashes[file],
-        targets: cleanTargets,
-        prompt,
-        snippet,
-        actor: typeof body.actor === 'string' && body.actor.trim() ? body.actor.trim().slice(0, 80) : 'human',
-      };
-      state.requests.push(record);
-      saveRequestsState(state);
-      return record;
-    });
-  }
-
-  function requestById(state, id) {
-    const item = state.requests.find((r) => r.id === id);
-    ensure(item, '找不到对应的画布指令：' + String(id));
-    return item;
-  }
-
-  function resolveRequestTargets(html, target) {
-    try {
-      const fields = getElementFields(html, { selector: target.selector });
-      return { selector: target.selector, ok: true, offset: fields.offset, tag: fields.tag, text: fields.text, locked: fields.locked };
-    } catch {
-      return { selector: target.selector, ok: false };
-    }
-  }
-
-  function requestClaimView(record) {
-    const snapshotNow = discover(root, extractTokens);
-    const file = record.file;
-    let html = '';
-    try {
-      html = read(asset(root, file));
-    } catch {}
-    const resolvedTargets = (record.targets || []).map((t) => resolveRequestTargets(html, t));
-    const stale = resolvedTargets.some((t) => !t.ok) || snapshotNow.hashes[file] !== record.file_hash;
-    let subtree = [];
-    const first = (record.targets || [])[0];
-    if (first && resolvedTargets[0]?.ok) {
-      try {
-        subtree = sourceTree(html, { selector: first.selector }).items || [];
-      } catch {}
-    }
-    return {
-      request: record,
-      stale,
-      resolved_targets: resolvedTargets,
-      subtree,
-      file_hash: snapshotNow.hashes[file] || null,
-      revision: load().revision,
-      fingerprint: snapshotNow.fingerprint,
-      tokens: (snapshotNow.tokens || []).filter((t) => t.file === file),
-    };
-  }
-
-  function requestsDispatch(input) {
-    const action = typeof input?.action === 'string' ? input.action : 'list';
-    if (action === 'create') return createRequest(input);
-    if (action === 'list') return withRequestsLock(() => {
-      const state = readRequestsState();
-      const status = input.status;
-      let list = state.requests;
-      if (status) list = list.filter((r) => r.status === status);
-      return { requests: list.toSorted((a, b) => (b.created_at || 0) - (a.created_at || 0)) };
-    });
-    if (action === 'claim') {
-      ensure(typeof input.id === 'string' && typeof input.actor === 'string' && input.actor.trim(), 'claim 需要 id、actor 与 run_id');
-      ensure(typeof input.run_id === 'string' && input.run_id.length > 0, 'claim 需要 run_id');
-      return withRequestsLock(() => {
-        const state = readRequestsState();
-        const item = requestById(state, input.id);
-        const now = Date.now();
-        const expired = item.status === 'claimed' && now > (item.lease_expires_at || 0);
-        if (!(item.status === 'pending' || expired)) throw codedError('REQUEST_ALREADY_CLAIMED', '该画布指令已被其他 Agent 认领');
-        item.status = 'claimed';
-        item.actor = input.actor.trim().slice(0, 80);
-        item.run_id = input.run_id;
-        item.lease_expires_at = now + REQUEST_LEASE_MS;
-        saveRequestsState(state);
-        return requestClaimView(item);
-      });
-    }
-    if (action === 'renew') {
-      return withRequestsLock(() => {
-        const state = readRequestsState();
-        const item = requestById(state, input.id);
-        if (!(item.status === 'claimed' && item.run_id === input.run_id && Date.now() <= (item.lease_expires_at || 0))) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以续期');
-        item.lease_expires_at = Date.now() + REQUEST_LEASE_MS;
-        saveRequestsState(state);
-        return { request: item };
-      });
-    }
-    if (action === 'release') {
-      return withRequestsLock(() => {
-        const state = readRequestsState();
-        const item = requestById(state, input.id);
-        ensure(item.status === 'claimed' || item.status === 'pending', 'REQUEST_NOT_CLAIMED');
-        item.status = 'pending';
-        item.run_id = null;
-        item.lease_expires_at = null;
-        saveRequestsState(state);
-        return { request: item };
-      });
-    }
-    if (action === 'cancel') {
-      return withRequestsLock(() => {
-        const state = readRequestsState();
-        const item = requestById(state, input.id);
-        ensure(item.status === 'pending' || item.status === 'claimed', 'REQUEST_ALREADY_FINISHED');
-        item.status = 'cancelled';
-        item.resolution_note = input.note || '已由用户取消';
-        item.lease_expires_at = null;
-        saveRequestsState(state);
-        return { request: item };
-      });
-    }
-    if (action === 'complete') {
-      return withRequestsLock(() => {
-        const state = readRequestsState();
-        const item = requestById(state, input.id);
-        if (item.status === 'cancelled') throw codedError('REQUEST_CANCELLED', '指令已被用户取消，不能完成');
-        if (!(item.status === 'claimed' && item.run_id === input.run_id)) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以完成该指令');
-        ensure(typeof input.group_id === 'string' && validGroupId(input.group_id), 'complete 需要有效的 group_id');
-        item.status = 'done';
-        item.group_id = input.group_id;
-        item.resolution_note = typeof input.note === 'string' ? input.note.slice(0, 2000) : null;
-        item.lease_expires_at = null;
-        saveRequestsState(state);
-        return { request: item };
-      });
-    }
-    if (action === 'reject') {
-      return withRequestsLock(() => {
-        const state = readRequestsState();
-        const item = requestById(state, input.id);
-        if (item.status === 'cancelled') throw codedError('REQUEST_CANCELLED', '指令已被用户取消');
-        if (!(item.status === 'claimed' && item.run_id === input.run_id)) throw codedError('REQUEST_NOT_OWNED', '只有当前认领者可以驳回该指令');
-        item.status = 'rejected';
-        item.resolution_note = typeof input.reason === 'string' ? input.reason.slice(0, 2000) : (input.note || null);
-        item.lease_expires_at = null;
-        saveRequestsState(state);
-        return { request: item };
-      });
-    }
-    if (action === 'renewByRun') {
-      // design_generation 同 run_id 自动续期（静默；不要求指令处于当前持有者状态）。
-      return withRequestsLock(() => {
-        const state = readRequestsState();
-        let count = 0;
-        for (const item of state.requests) {
-          if (item.status === 'claimed' && item.run_id === input.run_id) {
-            item.lease_expires_at = Date.now() + REQUEST_LEASE_MS;
-            count++;
-          }
-        }
-        if (count) saveRequestsState(state);
-        return { renewed: count };
-      });
-    }
-    throw Error('不支持的画布指令操作：' + action);
-  }
-
-  function requestCounts() {
-    const state = readRequestsState();
-    const out = { pending: 0, claimed: 0, done: 0, rejected: 0, cancelled: 0 };
-    for (const r of state.requests) if (Object.hasOwn(out, r.status)) out[r.status]++;
-    return out;
-  }
+  const { readRequestsState, requestsDispatch, createRequest, requestCounts } =
+    openRequests({ base, root, location, load });
+  const {
+    listCheckpointsSummary, validateCheckpointOwnershipBeforeRun, recordCheckpoint,
+    executeDismissCheckpoint, executeUndoGroup,
+  } = openCheckpoints({ base, root, checkpointsDir, applyReplay, syncDerivedCursor });
 
   function snapshot() {
     const { revision, layout, notes, cursor, history } = load();
+    const discovered = discover(root, extractTokens);
+    // v4.2 WP6：证据目录（.evidence / .check-* / .v2-* / .z-*）永远不是画布页面或资源。
+    for (const file of Object.keys(discovered.hashes)) {
+      if (file.split('/').some((part) => part.startsWith('.') || part === 'node_modules')) delete discovered.hashes[file];
+    }
     return {
-      ...discover(root, extractTokens),
+      ...discovered,
+      directory: relative,
       revision,
       layout,
       notes,
@@ -2080,9 +1360,25 @@ export function openProject(project, relative) {
     return keys.length === 1 && keys[0] === '--pm-locked' && (body.style['--pm-locked'] === '0' || body.style['--pm-locked'] === '1');
   }
 
-  function saveLockedSection(body) {
-    const data = load(),
-      current = discover(root, extractTokens);
+  const singleFileActions = new Set([
+    'edit',
+    'override',
+    'delete',
+    'deleteOverride',
+    'duplicate',
+    'color',
+    'editToken',
+    'editRule',
+    'deleteRule',
+    'restore',
+    'insert',
+    'reorder',
+    'reparent',
+    'group',
+    'ungroup',
+  ]);
+
+  function saveContext(data, current, body) {
     const owner = body.owner === 'ai' ? 'ai' : 'human';
     const actorId =
       owner === 'ai'
@@ -2099,12 +1395,6 @@ export function openProject(project, relative) {
       );
     }
 
-    // dismissCheckpoint 纯设计审阅态（点击「采纳」），不改原稿，不改 M4 验收态
-    if (body.action === 'dismissCheckpoint') {
-      executeDismissCheckpoint(body);
-      return snapshot();
-    }
-
     const checkpointEligible =
       owner === 'ai' &&
       !['undo', 'redo', 'undoGroup', 'restore', 'layout', 'reset', 'note', 'resolve'].includes(body.action) &&
@@ -2118,116 +1408,57 @@ export function openProject(project, relative) {
       validateCheckpointOwnershipBeforeRun(groupId, owner, actorId);
     }
 
-    const singleFileActions = new Set([
-      'edit',
-      'override',
-      'delete',
-      'deleteOverride',
-      'duplicate',
-      'color',
-      'editToken',
-      'editRule',
-      'deleteRule',
-      'restore',
-      'insert',
-      'reorder',
-      'reparent',
-      'group',
-      'ungroup',
-    ]);
+    return { owner, actorId, groupId, allowLocked, scope, fileHashes, checkpointEligible };
+  }
 
-    let update = null;
-    let boardOp = null;
-    let batchOp = null;
-    let syncOp = null;
-    let replayOp = null;
-    let undoGroupOp = null;
-    let metaAffected = null;
-
-    if (body.action === 'undo' || body.action === 'redo') {
-      replayOp = executeOwnerReplay(root, data, body, owner, body.actor?.id || null, allowLocked);
-    } else if (body.action === 'undoGroup') {
-      undoGroupOp = executeUndoGroup(data, body, allowLocked);
-    } else if (singleFileActions.has(body.action)) {
-      update = changeSingleFile(root, data, body, current, {
-        owner,
-        actorId,
-        groupId,
-        allowLocked,
-        scope,
-        fileHashes,
-      });
-    } else if (body.action === 'addBoard') {
-      boardOp = addBoard(root, current, body);
-      pushHistory(data, {
-        file: boardOp.fileChange.file,
-        before: null,
-        after: boardOp.fileChange.after,
-        owner,
-        actor_id: actorId,
-        group_id: groupId,
-        summary: `新增画板 ${boardOp.created.title}`,
-        op_meta: { kind: 'board', board_entry: boardOp.boardEntry },
-      });
-    } else if (body.action === 'updateBoard') {
-      boardOp = updateBoard(root, current, body);
-    } else if (body.action === 'deleteBoard') {
-      boardOp = deleteBoard(root, current, body, { allowLocked });
-      pushHistory(data, {
-        file: boardOp.fileChange.file,
-        before: boardOp.fileChange.before,
-        after: boardOp.fileChange.after,
-        owner,
-        actor_id: actorId,
-        group_id: groupId,
-        summary: `删除画板 ${boardOp.deleted.id || boardOp.deleted.file}`,
-        op_meta: { kind: 'board', board_entry: boardOp.boardEntry },
-      });
-    } else if (body.action === 'batch') {
-      batchOp = runBatch(root, data, body, current, {
-        owner,
-        actorId,
-        groupId,
-        allowLocked,
-        scope,
-        fileHashes,
-      });
-    } else if (body.action === 'syncComponent') {
-      syncOp = runSyncComponent(root, data, body, current, {
-        owner,
-        actorId,
-        groupId,
-        allowLocked,
-      });
-    } else {
-      metaAffected = metadata(data, body, current.boards);
+  function prepareOperation(data, current, body, context) {
+    const { owner, actorId, groupId, allowLocked } = context;
+    switch (body.action) {
+      case 'undo':
+      case 'redo':
+        return { replayOp: executeOwnerReplay(root, data, body, owner, body.actor?.id || null, allowLocked) };
+      case 'undoGroup':
+        return { undoGroupOp: executeUndoGroup(data, body, allowLocked) };
+      case 'batch':
+        return { batchOp: runBatch(root, data, body, current, context) };
+      case 'syncComponent':
+        return { syncOp: runSyncComponent(root, data, body, current, context) };
+      case 'updateBoard':
+        return { boardOp: updateBoard(root, current, body) };
+      case 'addBoard':
+      case 'deleteBoard': {
+        const adding = body.action === 'addBoard';
+        const boardOp = adding ? addBoard(root, current, body) : deleteBoard(root, current, body, { allowLocked });
+        pushHistory(data, {
+          ...boardOp.fileChange,
+          owner,
+          actor_id: actorId,
+          group_id: groupId,
+          summary: adding
+            ? `新增画板 ${boardOp.created.title}`
+            : `删除画板 ${boardOp.deleted.id || boardOp.deleted.file}`,
+          op_meta: { kind: 'board', board_entry: boardOp.boardEntry },
+        });
+        return { boardOp };
+      }
+      default:
+        if (singleFileActions.has(body.action)) return { update: changeSingleFile(root, data, body, current, context) };
+        return { metaAffected: metadata(data, body, current.boards) };
     }
+  }
 
-    data.revision++;
-    syncDerivedCursor(data);
-    const serialized = JSON.stringify(validateState(data));
-    ensure(Buffer.byteLength(serialized) <= 40 * 1024 * 1024, '标注与版本已达容量上限');
-
+  function commitOperation(data, { update, batchOp, syncOp, boardOp }) {
+    const writes = update ? [update] : batchOp?.fileWrites ?? syncOp?.fileWrites ?? [];
     const written = [];
     try {
-      if (update) {
-        ensure(read(update.target) === update.before, '文件已变化，请刷新后重试');
-        atomic(update.target, update.after);
-        written.push(update);
-      }
-      if (batchOp) {
-        for (const item of batchOp.fileWrites) {
-          ensure(read(item.target) === item.before, '文件已变化，请刷新后重试');
-          atomic(item.target, item.after);
-          written.push(item);
-        }
-      }
-      if (syncOp) {
-        for (const item of syncOp.fileWrites) {
-          if (item.before !== null) ensure(read(item.target) === item.before, '文件已变化，请刷新后重试');
-          atomic(item.target, item.after);
-          written.push(item);
-        }
+      data.revision++;
+      syncDerivedCursor(data);
+      const serialized = JSON.stringify(validateState(data));
+      ensure(Buffer.byteLength(serialized) <= 40 * 1024 * 1024, '标注与版本已达容量上限');
+      for (const item of writes) {
+        if (item.before !== null) ensure(read(item.target) === item.before, '文件已变化，请刷新后重试');
+        atomic(item.target, item.after);
+        written.push(item);
       }
       atomic(filename, serialized);
     } catch (error) {
@@ -2239,49 +1470,36 @@ export function openProject(project, relative) {
         }
       }
       boardOp?.undo();
-      if (batchOp) {
-        for (const undo of batchOp.boardRollbacks.toReversed()) {
-          try {
-            undo();
-          } catch {
-            /* best effort rollback */
-          }
-        }
-      }
+      if (batchOp) rollbackBoards(batchOp.boardRollbacks);
       throw error;
     }
+  }
 
-    let checkpointInfo = null;
-    if (checkpointEligible && groupId) {
-      const cpFileChanges = [];
-      const cpBoardEntries = [];
-      if (update) cpFileChanges.push({ file: update.file, before: update.before, after: update.after });
-      if (boardOp?.fileChange) cpFileChanges.push(boardOp.fileChange);
-      if (boardOp?.boardEntry) cpBoardEntries.push(boardOp.boardEntry);
-      if (batchOp) {
-        cpFileChanges.push(...batchOp.checkpointFileChanges);
-        cpBoardEntries.push(...batchOp.checkpointBoardEntries);
-      }
-      if (syncOp) {
-        for (const item of syncOp.fileWrites) {
-          cpFileChanges.push({ file: item.file, before: item.before, after: item.after });
-        }
-      }
-      if (cpFileChanges.length || cpBoardEntries.length) {
-        checkpointInfo = recordCheckpoint(
-          groupId,
-          body.actor,
-          body.summary || body.actor?.label || null,
-          cpFileChanges,
-          cpBoardEntries,
-        );
-      }
+  function saveCheckpoint(body, { checkpointEligible, groupId }, { update, boardOp, batchOp, syncOp }) {
+    if (!checkpointEligible || !groupId) return null;
+    const files = [...(batchOp?.checkpointFileChanges ?? [])];
+    const boards = [...(batchOp?.checkpointBoardEntries ?? [])];
+    if (boardOp?.fileChange) files.push(boardOp.fileChange);
+    if (boardOp?.boardEntry) boards.push(boardOp.boardEntry);
+    for (const { file, before, after } of update ? [update] : syncOp?.fileWrites ?? []) {
+      files.push({ file, before, after });
     }
+    if (!files.length && !boards.length) return null;
+    return recordCheckpoint(groupId, body.actor, body.summary || body.actor?.label || null, files, boards);
+  }
 
+  function saveResult({ update, boardOp, batchOp, syncOp, replayOp, undoGroupOp, metaAffected }, checkpointInfo) {
     const result = snapshot();
     if (update?.inserted !== undefined) result.inserted = { file: update.file, offset: update.inserted };
     if (update?.rebased) result.rebased = true;
     if (update?.result) result.result = update.result;
+    if (update?.file) {
+      const offsets = {};
+      for (const node of scanElements(update.after, true)) {
+        if (Array.isArray(node.path)) offsets[node.path.join('.')] = node.start;
+      }
+      result.offsets = offsets;
+    }
     if (boardOp?.created) result.created = boardOp.created;
     if (boardOp?.updated) result.updated = boardOp.updated;
     if (boardOp?.deleted) result.deleted = boardOp.deleted;
@@ -2303,6 +1521,21 @@ export function openProject(project, relative) {
       metaAffected;
     if (affected?.files?.length) result.affected = affected;
     return result;
+  }
+
+  function saveLockedSection(body) {
+    const data = load(),
+      current = discover(root, extractTokens);
+    const context = saveContext(data, current, body);
+    // dismissCheckpoint 纯设计审阅态（点击「采纳」），不改原稿，不改 M4 验收态
+    if (body.action === 'dismissCheckpoint') {
+      executeDismissCheckpoint(body);
+      return snapshot();
+    }
+
+    const operation = prepareOperation(data, current, body, context);
+    commitOperation(data, operation);
+    return saveResult(operation, saveCheckpoint(body, context, operation));
   }
 
   function save(body) {
@@ -2365,6 +1598,7 @@ export function openProject(project, relative) {
     const hashes = {};
     for (const run of runs) {
       for (const file of run.files) {
+        if (String(file).split('/').some((part) => part.startsWith('.') || part === 'node_modules')) continue;
         if (Object.hasOwn(hashes, file)) continue;
         try {
           const target = asset(root, file);

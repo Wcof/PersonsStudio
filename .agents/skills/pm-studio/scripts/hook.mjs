@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({ options: { root: { type: 'string' }, binary: { type: 'string' }, host: { type: 'string' }, task: { type: 'string' } } });
-const deadline = Date.now() + 20000;
+const startedAt = Date.now();
+const deadline = startedAt + 30000;
 let stopState;
 const invocationId = `hook-${randomUUID()}`;
 let sessionId = null, observedEvent = 'InvalidInput', baselineSaved = false;
@@ -21,7 +22,7 @@ function observe(outcome, decision = 'none', issueCount = 0, errorCode = null) {
     input: JSON.stringify({ invocation_id: invocationId, host: values.host, session_id: sessionId,
       task_id: values.task ?? null, run_id: values.task ? runId : null, event: observedEvent, outcome, decision, issue_count: issueCount,
       checked_task_ids: checkedTaskIds,
-      error_code: errorCode, baseline_saved: baselineSaved, duration_ms: Math.max(0, Date.now() - deadline + 20000) }),
+      error_code: errorCode, baseline_saved: baselineSaved, duration_ms: Math.max(0, Date.now() - startedAt) }),
   });
   if (result.error || result.status !== 0) console.error('PM_STUDIO_OBSERVATION_FAILED：Hook 观测未保存，请检查 diagnostics 与 stderr');
 }
@@ -31,7 +32,7 @@ function call(tool, input = {}, taskId = null) {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new Error('PM Studio Hook 检查超时，请执行显式检查');
   const result = spawnSync(values.binary, ['--root', values.root, 'call', tool, '--input', JSON.stringify(input)], {
-    cwd: values.root, encoding: 'utf8', timeout: Math.min(5000, remaining), maxBuffer: 4 * 1024 * 1024,
+    cwd: values.root, encoding: 'utf8', timeout: Math.min(15000, remaining), maxBuffer: 4 * 1024 * 1024,
     env: { ...process.env, PM_STUDIO_PURPOSE: 'hook_check', PM_STUDIO_HOST: values.host, PM_STUDIO_SESSION_ID: sessionId ?? '',
       PM_STUDIO_TASK_ID: taskId ?? '', PM_STUDIO_RUN_ID: taskId && values.task === taskId ? runId ?? '' : '', PM_STUDIO_HOOK_INVOCATION_ID: invocationId },
   });
@@ -39,22 +40,77 @@ function call(tool, input = {}, taskId = null) {
   return JSON.parse(result.stdout);
 }
 
+/** Node 侧 <2ms 轻量读取：快速通道不拉起 Rust 子进程。 */
+function readGateMode(root) {
+  const declared = process.env.PM_STUDIO_GATE_MODE;
+  if (declared === 'fast' || declared === 'strict') return declared;
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(root, '.pm-studio/project.json'), 'utf8'));
+    return config?.gate_mode === 'strict' ? 'strict' : 'fast';
+  } catch {
+    return 'fast';
+  }
+}
+
+function countPendingRequests(root) {
+  try {
+    const file = path.join(root, '.pm-studio/workbench/requests.json');
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return 0;
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const requests = Array.isArray(value) ? value : Array.isArray(value?.requests) ? value.requests : [];
+    return requests.filter((item) => item?.status === 'pending').length;
+  } catch {
+    return 0;
+  }
+}
+
+function findActiveFullDeliveryTasks(root) {
+  const ids = [];
+  try {
+    const directory = path.join(root, '.pm-studio/runs');
+    for (const name of fs.readdirSync(directory)) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        const file = path.join(directory, name);
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || stat.size > 4 * 1024 * 1024) continue;
+        const task = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (task?.status === 'running' && (task.contract?.change_tier ?? 'full_delivery') === 'full_delivery')
+          ids.push(typeof task.id === 'string' ? task.id : name.slice(0, -5));
+      } catch { /* 非 JSON 或损坏文件静默跳过 */ }
+    }
+  } catch { /* 还没有运行目录 */ }
+  return ids;
+}
+
+function readState(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 对完成记录核对实际输入及文件；等待、取消和失败保持原状态。 */
-function inspect() {
+function inspect(onlyIds = null) {
   const tasks = call('task_list').tasks;
   if (!values.task && tasks.length > 128) throw new Error('任务超过 128 项，请通过 --task 显式检查当前任务');
   const result = {};
   for (const summary of tasks) {
     if (values.task && summary.id !== values.task) continue;
+    if (onlyIds && !onlyIds.includes(summary.id)) continue;
     checkedTaskIds.push(summary.id);
     const issues = [];
-    if (summary.status === 'running') issues.push(`任务 ${summary.id} 尚未完成（${summary.stage}）；继续推进，或在确有阻塞时用 task_status 保存等待原因`);
+    if (summary.status === 'running') issues.push(`任务 ${summary.id} 尚未完成（${summary.stage}）；继续推进，或用 pm_tool_call(task_status) 保存等待原因`);
     if (summary.status === 'completed') {
       try {
         const resumed = call('task_resume', { id: summary.id }, summary.id);
         issues.push(...resumed.completion_issues);
         if (resumed.invalidated_inputs.length) issues.push(`任务 ${summary.id} 的输入已失效：${resumed.invalidated_inputs.join(', ')}`);
         for (const id of resumed.task.contract.artifacts) {
+          if (resumed.delivery_status?.[id]?.state === 'verified') continue;
           try {
             const artifact = call('artifact_status', { id }, summary.id);
             if (!artifact.passed) issues.push(`产物 ${id} 未通过当前检查；过期项：${artifact.stale_inputs.join(', ')}；缺少或失败：${artifact.missing_or_failed_checks.join(', ')}；协议问题：${artifact.verification_issues.join(', ')}`);
@@ -98,6 +154,28 @@ function reportStopFailure(reason, errorCode = 'CHECK_FAILED', issueCount = 1) {
   } else { observe('failed', 'block_requested', issueCount, errorCode); console.log(JSON.stringify(block(reason))); }
 }
 
+/** L3 精简阻断：按阻断类型附带下一步精准工具提示。 */
+function hintsForIssue(issue) {
+  const hints = [];
+  if (issue.includes('尚未完成')) hints.push('running → 继续推进，或用 pm_tool_call(task_status) 保存等待原因');
+  if (/过期项：\s*[^；\s]/.test(issue)) hints.push('stale_inputs → 调 pm_tool_call(artifact_register, {refresh_digests:true}) 刷新摘要');
+  if (/缺少或失败：\s*[^；\s]/.test(issue)) hints.push('missing_or_failed_checks → 补齐检查并调 pm_tool_call(artifact_check) 重报');
+  if (/协议问题：\s*[^；\s]/.test(issue)) hints.push('verification_issues → 调 pm_tool_call(artifact_status, {verbose:true}) 查看逐项详情');
+  if (issue.includes('输入已失效')) hints.push('invalidated_inputs → 重新读取失效输入并复核受影响产物');
+  if (issue.includes('无法完成检查')) hints.push('调 pm_tool_call(artifact_status) 查看详情');
+  return hints;
+}
+
+function summarizeIssues(issues) {
+  const top = issues.slice(0, 3).join('；');
+  let reason = `PM Studio 完成检查未通过：${top}`;
+  if (issues.length > 3) reason += `（另有 ${issues.length - 3} 项，调用 pm_tool_call(artifact_status) 查看详情）`;
+  const hints = [...new Set(issues.flatMap(hintsForIssue))].slice(0, 3);
+  if (hints.length) reason += `。下一步：${hints.join('；')}。`;
+  reason += '若只想快速改图，可在 Studio 顶栏切回「快速迭代」模式。';
+  return reason;
+}
+
 async function main() {
   if (!values.root || !values.binary || !values.host) throw new Error('Hook 需要 --root、--binary 和 --host');
   if (!['codex', 'claude-code', 'codebuddy', 'workbuddy', 'zcode', 'deepseek-harness', 'cli'].includes(values.host)) throw new Error('不支持的 Hook 宿主');
@@ -118,10 +196,11 @@ async function main() {
   const input = JSON.parse(raw);
   if (!['UserPromptSubmit', 'Stop'].includes(input.hook_event_name)) throw new Error('不支持的 Hook 事件');
   if (typeof input.session_id !== 'string' || !input.session_id || typeof input.cwd !== 'string') throw new Error('Hook 缺少 session_id 或 cwd');
-  sessionId = input.session_id; observedEvent = input.hook_event_name; observe('started');
+  sessionId = input.session_id; observedEvent = input.hook_event_name;
   const cwd = fs.realpathSync(input.cwd);
   if (cwd !== root && !cwd.startsWith(`${root}${path.sep}`)) { observe('skipped', 'none', 0, 'OUTSIDE_PROJECT'); console.log('{}'); return; }
   if (!fs.existsSync(path.join(root, '.pm-studio/project.json'))) { observe('skipped', 'none', 0, 'PROJECT_NOT_INITIALIZED'); console.log('{}'); return; }
+  const gateMode = readGateMode(root);
   let directory = root;
   for (const part of ['.pm-studio', 'runtime', 'hook-state']) {
     directory = path.join(directory, part);
@@ -131,6 +210,8 @@ async function main() {
   const key = createHash('sha256').update(`${values.host}\0${input.session_id}`).digest('hex');
   const file = path.join(directory, `${key}.json`);
   if (fs.existsSync(file) && fs.lstatSync(file).isSymbolicLink()) throw new Error('Hook 会话文件不能是符号链接');
+  const state = readState(file);
+
   if (input.hook_event_name === 'UserPromptSubmit') {
     // 仅清理本工具拥有的过期会话快照；限制增长而不触碰其他文件。
     const snapshots = fs.readdirSync(directory).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
@@ -139,26 +220,69 @@ async function main() {
       if (stat.isFile() && Date.now() - stat.mtimeMs > 7 * 86400000) fs.unlinkSync(old);
     }
     if (fs.readdirSync(directory).length >= 256 && !fs.existsSync(file)) throw new Error('Hook 会话快照已达到 256 项，请清理过期会话后重试');
+    const pendingCount = countPendingRequests(root);
+    const previousPending = Number.isSafeInteger(state?.pending_count) ? state.pending_count : 0;
+    if (gateMode === 'fast') {
+      const activeFull = findActiveFullDeliveryTasks(root);
+      // L0 零打扰：非首轮、模式未变、无新增变更篮、无活跃 full_delivery —— 0 子进程、{} 退出。
+      if (state && state.mode === 'fast' && pendingCount <= previousPending && activeFull.length === 0) {
+        // 待处理从 1 清空到 0 时静默原子写回；否则下一次再新增为 1 会因旧 pending_count=1 被误判为未增长。
+        if (pendingCount < previousPending) save(file, { ...state, pending_count: pendingCount });
+        console.log('{}');
+        return;
+      }
+      // L1 轻指针：首轮 / 模式切换 / 新增待处理派单；不调用 inspect 扫历史任务。
+      save(file, { mode: 'fast', announced: true, pending_count: pendingCount, tasks: null, failures: 0, fingerprint: '' });
+      observe('success', 'none', 0);
+      let line = `[PM Studio · 快速迭代模式] 原型/PRD/产品迭代路由见 ${path.join(root, '.agents/skills/pm-studio/SKILL.md')}；日常改图直写静态多页 HTML 或用 design_edit，不强制重流程。`;
+      if (pendingCount > 0) line += ` 工作台有 ${pendingCount} 条待处理变更篮派单，如需处理请调 workbench_requests(action:"list")。`;
+      console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: line } }));
+      return;
+    }
     const tasks = inspect();
-    save(file, { tasks, failures: 0, fingerprint: '' });
+    save(file, { mode: 'strict', announced: true, pending_count: pendingCount, tasks, failures: 0, fingerprint: '' });
     baselineSaved = true;
     observe('success', 'none', Object.values(tasks).reduce((count, task) => count + task.issues.length, 0));
-    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `本项目已接入 PM Studio。用户说“帮我做一个需求”、要求 PRD、产品原型或输入 /PM Studio 时，主动读取 ${path.join(root, '.agents/skills/pm-studio/SKILL.md')}。开始先说明 .pm-studio/setup.json 中的实际接入状态。产品任务完成前必须通过 task_finish；等待用户或工具时用 task_status 保存实际原因。` } }));
+    const fresh = !state || state.mode !== 'strict' || pendingCount > previousPending;
+    if (fresh) {
+      let line = `[PM Studio · 严格交付模式] 当前为严格交付模式，正式任务完成前需通过 task_finish 与产物校验。路由见 ${path.join(root, '.agents/skills/pm-studio/SKILL.md')}。`;
+      if (pendingCount > 0) line += ` 工作台有 ${pendingCount} 条待处理变更篮派单，如需处理请调 workbench_requests(action:"list")。`;
+      console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: line } }));
+    } else console.log('{}');
     return;
   }
-  stopState = { file, baseline: { tasks: null, failures: 0, fingerprint: '' } };
-  if (fs.existsSync(file)) stopState.baseline = JSON.parse(fs.readFileSync(file, 'utf8'));
+
+  if (gateMode === 'fast') {
+    // 只检查本轮仍活跃的 full_delivery 任务；历史已完成任务绝不再拦截日常改图。
+    const active = findActiveFullDeliveryTasks(root);
+    if (!active.length) { console.log('{}'); return; }
+    stopState = { file, baseline: state ?? { mode: 'fast', announced: true, pending_count: 0, tasks: null, failures: 0, fingerprint: '' } };
+    if (!Number.isSafeInteger(stopState.baseline.failures) || stopState.baseline.failures < 0) stopState.baseline.failures = 0;
+    const current = inspect(active);
+    const issues = Object.values(current).flatMap(task => task.issues);
+    if (!issues.length) { observe('success', 'allow'); console.log('{}'); return; }
+    reportStopFailure(summarizeIssues(issues), 'CHECK_FAILED', issues.length);
+    return;
+  }
+
+  stopState = { file, baseline: state ?? { tasks: null, failures: 0, fingerprint: '' } };
   const baseline = stopState.baseline;
-  if (!baseline?.tasks || typeof baseline.tasks !== 'object' || Array.isArray(baseline.tasks) || !Number.isSafeInteger(baseline.failures) || baseline.failures < 0) {
-    if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) stopState.baseline = { tasks: null, failures: 0, fingerprint: '' };
+  if (!state || !Number.isSafeInteger(baseline.failures) || baseline.failures < 0) {
     throw new Error('缺少有效的本轮 Hook 起点，请重新提交需求，或对当前任务执行显式 --task 检查');
   }
   baselineSaved = true;
   const current = inspect();
-  const issues = Object.entries(current).filter(([id, task]) => JSON.stringify(task) !== JSON.stringify(baseline.tasks[id])).flatMap(([, task]) => task.issues);
+  let issues;
+  if (baseline.tasks && typeof baseline.tasks === 'object' && !Array.isArray(baseline.tasks)) {
+    issues = Object.entries(current).filter(([id, task]) => JSON.stringify(task) !== JSON.stringify(baseline.tasks[id])).flatMap(([, task]) => task.issues);
+  } else if (baseline.mode === 'fast') {
+    // 本轮中途由 fast 切到 strict：没有本轮基线，回退检查所有 running 任务。
+    issues = Object.entries(current).filter(([, task]) => task.status === 'running').flatMap(([, task]) => task.issues);
+  } else {
+    throw new Error('缺少有效的本轮 Hook 起点，请重新提交需求，或对当前任务执行显式 --task 检查');
+  }
   if (!issues.length) { observe('success', 'allow'); console.log('{}'); return; }
-  const reason = `PM Studio 完成检查未通过：${issues.join('；')}`;
-  reportStopFailure(reason, 'CHECK_FAILED', issues.length);
+  reportStopFailure(summarizeIssues(issues), 'CHECK_FAILED', issues.length);
 }
 
 main().catch(error => {

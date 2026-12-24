@@ -55,23 +55,49 @@ export function prototypeView(data, route, go) {
       if (request === g.request) failed(g, e.message);
     }
   }
+  function syncImmersive() {
+    const active = [...groups.values()].find((item) => item.view === 'demo' || item.view === 'trial');
+    for (const item of groups.values()) item.section.classList.toggle('immersive', item === active);
+    document.body.classList.toggle('studio-immersive', Boolean(active));
+  }
+  function addCanvasReview(g, msg) {
+    const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
+    api('review_cart_add', {
+      key: data.key,
+      kind: 'prototype_note',
+      title: String(payload.title || '画布选区意见').slice(0, 200),
+      summary: String(payload.summary || '').slice(0, 2000),
+      text: String(payload.text || payload.summary || '').slice(0, 2000),
+      comment: String(payload.comment || payload.summary || '').slice(0, 2000),
+      label: String(payload.label || '').slice(0, 200),
+      selector: String(payload.selector || '').slice(0, 512),
+      board: String(payload.board || g.name || '').slice(0, 200),
+      page: 'designs',
+      source: 'canvas-selection',
+      detail: { ...(payload.detail || {}), directory: g.dir },
+    })
+      .then(() => window.dispatchEvent(new Event('pm-review-cart-changed')))
+      .catch(() => {});
+  }
   function receive(event) {
     const msg = event.data;
+    const g = [...groups.values()].find((group) =>
+      group.frame && event.origin === group.origin && event.source === group.frame.contentWindow,
+    );
+    if (!g) return;
+    if (msg?.type === 'pm-studio-review-cart') return addCanvasReview(g, msg);
     if (msg?.type !== 'pm-studio-canvas' || typeof msg.dirty !== 'boolean') return;
-    for (const g of groups.values()) {
-      if (!g.frame || event.origin !== g.origin || event.source !== g.frame.contentWindow) continue;
-      clearTimeout(g.timeout);
-      if (msg.error && !g.ready) return failed(g, msg.error);
-      g.ready = true;
-      g.dirty = msg.dirty;
-      if (msg.changed) changed = true;
-      g.host.querySelector('.small')?.remove();
-      if (msg.view !== g.view) {
-        g.view = msg.view;
-        g.section.classList.toggle('focused', g.view !== 'overview');
-        if (groups.size > 1 && g.view !== 'overview') g.section.scrollIntoView({ block: 'start' });
-      }
-      return;
+    clearTimeout(g.timeout);
+    if (msg.error && !g.ready) return failed(g, msg.error);
+    g.ready = true;
+    g.dirty = msg.dirty;
+    if (msg.changed) changed = true;
+    g.host.querySelector('.small')?.remove();
+    if (msg.view !== g.view) {
+      g.view = msg.view;
+      g.section.classList.toggle('focused', g.view !== 'overview');
+      syncImmersive();
+      if (groups.size > 1 && g.view !== 'overview') g.section.scrollIntoView({ block: 'start' });
     }
   }
   // 只启动视口附近的画布，保留正在编辑的页面。
@@ -130,6 +156,7 @@ export function prototypeView(data, route, go) {
     dispose() {
       observer.disconnect();
       window.removeEventListener('message', receive);
+      document.body.classList.remove('studio-immersive');
       for (const group of groups.values()) unload(group);
     },
   };

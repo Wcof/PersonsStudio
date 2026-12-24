@@ -48,6 +48,8 @@ Codex 和 ZCode 的项目级信任不能通过复制文件代替。DeepSeek over
 
 Hook 注册 `UserPromptSubmit` 和 `Stop`，记录本轮起点并检查本轮变化；等待状态允许交还用户，本轮运行中的任务和新失效的完成证据要求继续处理。相同失败限制继续次数且保留未完成诊断。范围及显式检查见 [安装协议](install.md)。真实 MCP 探测通过，不代表宿主已信任配置或模型已调用工具。
 
+MCP 默认只暴露 11 个核心工具（`tools/list` 紧凑 JSON ≤9,000 B）；其余 43 个用 `pm_tool_search` 查书、`pm_tool_call` 调用，`tools/call` 仍直接受理全部 54 个名。需要旧式全量暴露时设 `PM_STUDIO_MCP_PROFILE=full`。`gate_mode` 为 `fast`（默认）时 Hook 只在首轮、模式切换或新增待处理变更篮时注入轻提示，日常 `Stop` 不再被历史已完成任务阻断；`strict` 与显式 `--task` 仍走完整门禁。
+
 Buddy 的 Stop 使用 `hookSpecificOutput.permissionDecision: deny` 和原因；`continue:false` 在已核对的 WorkBuddy 发行包中不设置 `blocking`，不会触发模型续跑。以实际宿主日志验收续跑，探针仅记录 `block_requested`。`diagnostics` 区分原生事件与 `ExplicitCheck`，不得将手动 CLI 通过当作原生 Hook 验收。
 
 运行关联遵循 [任务协议](workflow.md#run-observation)。Hook 保存检查的任务与内部调用身份；原生多任务检查不自动推断 run，显式 `--task` 检查可从当前子进程的 `PM_STUDIO_RUN_ID` 关联本次执行。内部 MCP `runtime_diagnostics` 和 CLI 使用同一只读视图，外部 MCP 仍需宿主证据核实。

@@ -1,6 +1,8 @@
 //! PM Studio 的本地领域实现，CLI 和 MCP 共享这些入口。
+pub mod adoption;
 pub mod api;
 pub mod capabilities;
+pub mod change_impact;
 pub mod contracts;
 pub mod delivery;
 pub mod design;

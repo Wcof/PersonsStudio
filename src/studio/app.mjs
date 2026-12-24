@@ -5,28 +5,22 @@ import { workbenchView, disposeWorkbenchFrames } from './workbench.mjs';
 import { globalTabs } from './topnav.mjs';
 import { api } from './client.mjs';
 import { render, titleFor, artifactName } from './view.mjs';
-import { projectTabs, projectNav, isBuiltinTab, pluginTabFrame, sidebarPanelViews } from './slots.mjs';
+import { projectTabs, projectNav, engineViews, isBuiltinTab, pluginTabFrame, sidebarPanelViews } from './slots.mjs';
 import { prdView } from './prd_view.mjs';
 import { discoveryView } from './discovery_view.mjs';
 import { verifyView } from './verify_view.mjs';
+import { showHandoffBar } from './handoff_bar.mjs';
+import { overviewView } from './overview_view.mjs';
+import { createReviewCart } from './review_cart.mjs';
+import { featuresView } from './features_view.mjs';
+import { flowsView } from './flows_view.mjs';
 
 const app = document.querySelector('#app'),
   dialog = document.querySelector('dialog'),
   toast = document.querySelector('#toast');
-const taskSections = {
-  tasks: '任务列表',
-  review: '交付验收',
-  knowledge: '研究与决策',
-  events: '执行记录',
-};
-const sections = {
-  ...taskSections,
-  docs: '文档',
-  discovery: '调研',
-  verify: '验收',
-};
-const parents = { task: 'tasks', doc: 'docs', record: 'knowledge' };
-const detailTitles = { task: '任务详情', doc: '阅读文档', record: '资料详情', review: '验收详情' };
+const sections = { overview: '概览', tasks: '引擎 / 调试', docs: '文档', discovery: '调研', verify: '验收', designs: '原型', features: '清单', flows: '流程' };
+const parents = { task: 'tasks', doc: 'docs', record: 'discovery' };
+const detailTitles = { task: '任务详情', doc: '阅读文档', record: '资料详情' };
 let canvas,
   data,
   workbench,
@@ -40,6 +34,8 @@ let canvas,
   serial = 0,
   slotFrames = [],
   prdViewInstance = null,
+  reviewCart = null,
+  gateSwitching = false,
   catalogLoading = false;
 const row = (...items) => box('row', items);
 function recovery(message, retry) {
@@ -94,27 +90,97 @@ function disposeSlots() {
   for (const frame of slotFrames) frame.destroy?.();
   slotFrames = [];
 }
+function defaultProjectPage(next) {
+  return 'overview';
+}
+function primaryDocument(next) {
+  const docs = next?.docs || [];
+  if (docs.length === 1) return docs[0];
+  const candidates = docs.filter(
+    (doc) => /(^|\/)prd\.md$/i.test(doc.path || '') || /(?:PRD|产品需求文档|产品需求规格)/.test(doc.title || ''),
+  );
+  if (!candidates.length) return null;
+  // 多份候选时，路径更靠近 artifacts 根目录的 PRD 视为本轮主 PRD。
+  return candidates.toSorted((a, b) => String(a.path).split('/').length - String(b.path).split('/').length || String(a.path).localeCompare(String(b.path)))[0];
+}
+const activeTask = (task) => !['completed', 'cancelled'].includes(task.status);
 function go(page, id = '', board, anchor = '') {
   if (page === 'cover') return makeCover(id, board);
   if (!canLeave()) return;
   if (page === 'canvas') page = 'designs';
+  // v4.5：单份或已明确主 PRD 直接打开阅读/编辑，不再先经过只有一行卡片的文档列表；
+  // 「查看全部文档」用 __all__ 哨兵显式要求清单页，不再被重定向回主 PRD。
+  if (page === 'docs' && data) {
+    const mainDocument = primaryDocument(data);
+    if (id === '__all__') id = '';
+    else if (mainDocument) {
+      page = 'doc';
+      id = mainDocument.path;
+    }
+  }
+  // 旧路由兼容：review → verify（定位到产物）、knowledge → discovery、events → 任务详情并展开运行诊断。
+  let diagnosticsTask = '';
+  if (page === 'review') {
+    anchor = anchor || id;
+    id = '';
+    page = 'verify';
+  } else if (page === 'knowledge') {
+    page = 'discovery';
+  } else if (page === 'events') {
+    diagnosticsTask = id;
+    page = id ? 'task' : 'tasks';
+  }
   if (page === route.page && id === route.id && !board && anchor === (route.anchor || '')) return;
-  history.replaceState({ ...route, y: scrollY }, '');
+  syncHistory({ ...route, y: scrollY }, false);
   route = { key: data.key, page, id, board, filter: route.filter, anchor };
-  history.pushState(route, '');
+  syncHistory(route, true);
   draw();
+  if (diagnosticsTask) document.getElementById('task-diagnostics-' + diagnosticsTask)?.setAttribute('open', '');
 }
 const brand = () => box('brand', el('span', 'logo', icon('layers')), el('span', 'brand-name', 'PM Studio'));
-function navigation(items, selected, title, cls) {
-  return el(
-    'nav',
-    { 'aria-label': title, className: cls },
-    Object.entries(items).map(([key, name]) => {
-      const tab = btn(name, () => go(key), 'nav-item', cls === 'primary-nav' ? key : null);
-      if (key === selected) tab.setAttribute('aria-current', 'page');
-      return tab;
-    }),
-  );
+// WP4.5：纯 Hash 路由持久化（零改动 server.mjs 与 offline.mjs，不暴露本机绝对路径）。
+function routeHash(state) {
+  if (!state || state.page === 'workbench' || (!state.key && !state.page)) return '#/workbench';
+  if (state.page === 'projects') return '#/projects';
+  if (!state.key || !/^[a-f0-9]{24}$/.test(state.key)) return '#/workbench';
+  const page = state.page || 'overview';
+  const params = new URLSearchParams();
+  if (state.id) params.set('id', String(state.id));
+  if (state.board) params.set('board', String(state.board));
+  if (state.anchor) params.set('anchor', String(state.anchor));
+  if (state.filter) params.set('filter', String(state.filter));
+  const query = params.toString();
+  return `#/p/${state.key}/${encodeURIComponent(page)}${query ? '?' + query : ''}`;
+}
+function parseRouteHash(hash) {
+  const raw = String(hash || '');
+  const legacyOpen = /^#open=([a-f0-9]{24})$/.exec(raw);
+  if (legacyOpen) return { key: legacyOpen[1], page: '', id: '', filter: '' };
+  if (raw === '#/' || raw === '#/workbench') return { key: null, page: 'workbench', id: '', filter: '' };
+  if (raw === '#/projects') return { key: null, page: 'projects', id: '', filter: '' };
+  const match = /^#\/p\/([a-f0-9]{24})(?:\/([^?#]+))?(?:\?([^#]*))?$/.exec(raw);
+  if (!match) return null;
+  let page = '';
+  try {
+    page = match[2] ? decodeURIComponent(match[2]) : '';
+  } catch {
+    return null;
+  }
+  if (page && !/^[a-zA-Z0-9_:-]{1,128}$/.test(page)) return null;
+  const params = new URLSearchParams(match[3] || '');
+  return {
+    key: match[1],
+    page,
+    id: params.get('id') || '',
+    board: params.get('board') || undefined,
+    anchor: params.get('anchor') || '',
+    filter: params.get('filter') || '',
+  };
+}
+function syncHistory(next, push = false) {
+  const hash = routeHash(next);
+  if (push) history.pushState(next, '', hash);
+  else history.replaceState(next, '', hash);
 }
 function slotOptions(view) {
   return {
@@ -122,7 +188,7 @@ function slotOptions(view) {
     theme: document.documentElement.dataset.theme || 'light',
     notify,
     dispatchRequest: async (payload) => {
-      await api('workbench_action', {
+      const result = await api('workbench_action', {
         tool: 'workbench_requests',
         input: {
           action: 'create',
@@ -134,6 +200,7 @@ function slotOptions(view) {
           target: payload.target || null,
         },
       });
+      showHandoffBar(result, { targetSummary: payload.prompt });
       notify('已向 Agent 派单');
       refresh();
       return { dispatched: true };
@@ -151,24 +218,122 @@ function slotFrame(view) {
   slotFrames.push(frame);
   return frame.element;
 }
+function gateControl() {
+  const gateStrict = data.gateMode === 'strict';
+  const gateButton = el(
+    'button',
+    {
+      type: 'button',
+      className: 'gate-mode-pill ' + (gateStrict ? 'strict' : 'fast'),
+      title: gateStrict
+        ? '当前为严格交付模式：Hook 强制校验 PRD 对齐与浏览器实测，点击切回快速迭代模式'
+        : '当前为快速迭代模式：日常画原型与微调不触发强门禁，点击切换为严格交付模式',
+      'aria-label': gateStrict ? '当前为严格交付模式，点击切回快速迭代模式' : '当前为快速迭代模式，点击切换为严格交付模式',
+      'aria-pressed': gateStrict ? 'true' : 'false',
+      'data-gate-mode': gateStrict ? 'strict' : 'fast',
+    },
+    el('span', 'gate-mode-full', gateStrict ? '严格交付' : '快速迭代'),
+    el('span', 'gate-mode-short', gateStrict ? '严格' : '快速'),
+  );
+  gateButton.onclick = async () => {
+    if (gateSwitching || gateButton.disabled || busy) return;
+    gateSwitching = true;
+    gateButton.disabled = true;
+    gateButton.setAttribute('aria-busy', 'true');
+    const next = gateStrict ? 'fast' : 'strict';
+    try {
+      data = await api('gate_mode', { key: data.key, gate_mode: next });
+      draw(scrollY);
+      notify(
+        next === 'strict'
+          ? '已切换为「严格交付」模式：正式验收门禁已开启'
+          : '已切换为「快速迭代」模式：日常画图零阻断',
+      );
+    } catch (e) {
+      gateButton.disabled = false;
+      gateButton.removeAttribute('aria-busy');
+      notify(e.message);
+    } finally {
+      gateSwitching = false;
+    }
+  };
+  return gateButton;
+}
+
+function appendPage(main, page, tab, heading) {
+  const options = { go, copy, onRefresh: refresh, notify, route };
+  const views = { discovery: discoveryView, verify: verifyView, features: featuresView, flows: flowsView };
+  if (page === 'overview') {
+    main.append(
+      overviewView(data, {
+        go,
+        notify,
+        onRefresh: refresh,
+        openReviewCart: () => reviewCart?.open(),
+      }).element,
+    );
+    return;
+  }
+  if (page === 'designs') {
+    canvas = prototypeView(data, route, go);
+    main.append(canvas.element);
+    return;
+  }
+  if (page === 'doc') {
+    const document = data.docs.find((item) => item.path === route.id);
+    if (document) {
+      prdViewInstance = prdView(data, document, options);
+      main.append(prdViewInstance.element);
+    } else {
+      main.append(box('empty', '此记录已不可用，请返回文档列表'));
+    }
+  } else if (Object.hasOwn(views, page)) {
+    main.append(views[page](data, options).element);
+  } else if (tab && !isBuiltinTab(tab)) {
+    main.append(el('section', 'slot-tab', heading, slotFrame(tab)));
+  } else {
+    main.append(
+      render(data, route, {
+        go,
+        copy,
+        onRefresh: refresh,
+        onFilter: (value) => (route.filter = value),
+      }),
+    );
+  }
+}
+
 function draw(y = 0) {
   const recheck = canvas?.changed() && route.page !== 'designs';
   disposeCanvas();
   disposeSlots();
   prdViewInstance?.dispose();
   prdViewInstance = null;
+  reviewCart?.dispose();
+  reviewCart = null;
   app.classList.add('project-open');
   const { page, id } = route;
   const tabs = projectTabs(workbench?.plugins);
+  const engine = engineViews(workbench?.plugins)[0];
+  const enginePage = engine?.page || 'tasks';
   const tab = tabs.find((item) => item.page === page);
-  const designs = page === 'designs';
   const section = parents[page] || page;
-  const primary =
-    tab?.page || (section === 'docs' ? 'docs' : section === 'designs' ? 'designs' : 'tasks');
-  const isDetail = Boolean(parents[page] || (page === 'review' && id));
+  const primary = tab?.page || tabs.find((item) => item.page === section)?.page || 'tasks';
+  const isDetail = Boolean(parents[page]);
   const title = isDetail ? detailTitles[page] : sections[section] || tab?.title || page;
   document.title = data.name + ' · ' + title + ' · PM Studio';
   const heading = el('h1', isDetail ? 'detail-heading' : 'visually-hidden', title);
+  const engineCount = (data.tasks || []).filter(activeTask).length;
+  reviewCart = createReviewCart(data, { notify, go });
+  const gateButton = gateControl();
+  const engineEntry = btn(
+    [el('span', '', '引擎 / 调试'), engineCount ? el('span', 'engine-badge', String(engineCount)) : null],
+    () => go(enginePage),
+    'engine-entry',
+    null,
+    '引擎 / 调试',
+  );
+  if (['tasks', 'task', 'events'].includes(page)) engineEntry.setAttribute('aria-current', 'page');
   const header = el(
     'div',
     'app-header',
@@ -193,6 +358,9 @@ function draw(y = 0) {
       projectNav(tabs, primary, (next) => go(next)),
       box(
         'tools',
+        reviewCart.button,
+        gateButton,
+        engineEntry,
         btn(
           [el('span', '', '搜索'), el('kbd', '', menu.mac ? '⌘ K' : 'Ctrl K')],
           searchMenu,
@@ -217,41 +385,14 @@ function draw(y = 0) {
         data.warnings.map((w) => box('', w)),
       )
     : null;
-  const main = el(
-    'main',
-    'content ' + section,
-    primary === 'tasks' && navigation(taskSections, section, '任务资料', 'task-nav'),
-    pageHeading,
-    stale,
-    warning,
-  );
-  if (designs) {
-    canvas = prototypeView(data, route, go);
-    main.append(canvas.element);
-  } else if (page === 'doc') {
-    const document = data.docs.find((item) => item.path === route.id);
-    if (document) {
-      prdViewInstance = prdView(data, document, { go, copy, onRefresh: refresh, notify, route });
-      main.append(prdViewInstance.element);
-    } else {
-      main.append(box('empty', '此记录已不可用，请返回文档列表'));
-    }
-  } else if (page === 'discovery') {
-    main.append(discoveryView(data, { go, copy, onRefresh: refresh, notify }).element);
-  } else if (page === 'verify') {
-    main.append(verifyView(data, { go, copy, onRefresh: refresh, notify }).element);
-  } else if (tab && !isBuiltinTab(tab)) {
-    main.append(el('section', 'slot-tab', heading, slotFrame(tab)));
-  } else {
-    main.append(
-      render(data, route, {
-        go,
-        copy,
-        onRefresh: refresh,
-        onFilter: (value) => (route.filter = value),
-      }),
+  const main = el('main', 'content ' + section, pageHeading, stale, warning);
+  if (page === 'tasks') {
+    main.insertBefore(
+      box('notice engine-debug-note', '本页展示 PM Studio 编排状态机与 Agent 运行诊断，主要面向 AI 宿主与排错'),
+      main.children[1] || null,
     );
   }
+  appendPage(main, page, tab, heading);
   const sideViews = sidebarPanelViews(workbench?.plugins);
   if (sideViews.length) {
     main.append(
@@ -308,11 +449,11 @@ function enter(next, state, push = false) {
   data = next;
   dialog.close();
   route =
-    state?.key === next.key && state.page !== 'home'
+    state?.key === next.key && state.page && state.page !== 'home'
       ? state
-      : { key: next.key, page: 'tasks', id: '', filter: '' };
-  if (push || !state) history.pushState(route, '');
-  else history.replaceState(route, '');
+      : { key: next.key, page: defaultProjectPage(next), id: '', filter: '' };
+  if (push || !state) syncHistory(route, true);
+  else syncHistory(route, false);
   draw(route.y);
 }
 function formFor(action, submit, ...fields) {
@@ -512,7 +653,7 @@ function drawWorkbench(y = 0) {
     workbenchView(workbench, {
       error: workbenchError,
       onOpenProjects: () => showProjects(true),
-      onOpenProject: (root) => openProjectRoute(root, 'tasks', ''),
+      onOpenProject: (root) => openProjectRoute(root, '', ''),
       onOpenRoute: openRouteFromWorkbench,
       onAction: workbenchAction,
       onRefresh: () => refreshWorkbench(),
@@ -524,7 +665,7 @@ function drawWorkbench(y = 0) {
           input: { plugin: pluginId, tool, input },
         }),
       onPluginDispatch: async (view, payload) => {
-        await api('workbench_action', {
+        const result = await api('workbench_action', {
           tool: 'workbench_requests',
           input: {
             action: 'create',
@@ -535,6 +676,7 @@ function drawWorkbench(y = 0) {
             target: payload.target || null,
           },
         });
+        showHandoffBar(result, { targetSummary: payload.prompt });
         await refreshWorkbench();
       },
       onNavigate: (target) => {
@@ -565,8 +707,7 @@ async function showWorkbench(push = true) {
   data = null;
   stale = null;
   route = { key: null, page: 'workbench', id: '', filter: '' };
-  if (push) history.pushState(route, '');
-  else history.replaceState(route, '');
+  syncHistory(route, push);
   workbench = null;
   workbenchError = null;
   drawWorkbench();
@@ -580,8 +721,7 @@ async function showProjects(push = true) {
   data = null;
   stale = null;
   route = { key: null, page: 'projects', id: '', filter: '' };
-  if (push) history.pushState(route, '');
-  else history.replaceState(route, '');
+  syncHistory(route, push);
   landing(small('正在检索本机会话…'));
   scrollTo(0, 0);
   try {
@@ -617,19 +757,20 @@ async function workbenchAction(tool, input, message = '已更新') {
   if (busy) return;
   busy = true;
   try {
-    await api('workbench_action', { tool, input });
+    const result = await api('workbench_action', { tool, input });
     const next = await api('workbench');
     workbench = next;
     workbenchError = null;
     if (!data && route?.page === 'workbench') drawWorkbench(scrollY);
     notify(message);
+    return result;
   } catch (e) {
     notify(e.message);
   } finally {
     busy = false;
   }
 }
-async function openProjectRoute(root, page = 'tasks', id = '') {
+async function openProjectRoute(root, page = '', id = '') {
   if (busy || !canLeave()) return;
   const seq = ++serial;
   busy = true;
@@ -651,7 +792,7 @@ function openRouteFromWorkbench(target) {
     notify('对应项目已不可用，请刷新工作台');
     return;
   }
-  openProjectRoute(project.root, target.page || 'tasks', target.id || '');
+  openProjectRoute(project.root, target.page || '', target.id || '');
 }
 async function initialize(state) {
   disposeCanvas();
@@ -685,10 +826,10 @@ async function initialize(state) {
 }
 window.onpopstate = (e) => {
   if (busy || dialog.open || !canLeave()) {
-    history.pushState(route, '');
+    syncHistory(route, true);
     return;
   }
-  const state = e.state;
+  const state = e.state || parseRouteHash(location.hash);
   if (!state || state.page === 'workbench') {
     showWorkbench(false);
     return;
@@ -703,12 +844,32 @@ window.onpopstate = (e) => {
     draw(route.y);
   }
 };
+window.addEventListener('hashchange', () => {
+  if (routeHash(route) === location.hash) return;
+  if (busy || dialog.open || !canLeave()) {
+    syncHistory(route, false);
+    return;
+  }
+  const parsed = parseRouteHash(location.hash);
+  if (!parsed || parsed.page === 'workbench') {
+    showWorkbench(false);
+    return;
+  }
+  if (parsed.page === 'projects') {
+    showProjects(false);
+    return;
+  }
+  if (!data || parsed.key !== data.key) return initialize(parsed);
+  route = parsed;
+  draw(route.y);
+});
 window.addEventListener('pagehide', disposeCanvas);
 window.addEventListener('pageshow', (e) => {
   if (e.persisted && route?.page === 'designs') draw(scrollY);
 });
 history.scrollRestoration = 'manual';
-initialize(history.state);
+const initialHashState = parseRouteHash(location.hash);
+initialize(initialHashState || history.state);
 if ('serviceWorker' in navigator && location.protocol === 'http:') {
   navigator.serviceWorker.register('./offline.mjs').catch(() => {});
 }

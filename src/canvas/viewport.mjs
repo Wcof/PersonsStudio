@@ -12,6 +12,7 @@ const svg = (tag, attrs = {}) => {
 };
 const px = (n) => n + 'px';
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const UPDATE_PULSE_MS = 2800;
 export function urlFor(row, origin) {
   const url = new URL('/' + encodeURIComponent(row.file), origin);
   if (row.state) url.searchParams.set('state', row.state);
@@ -19,6 +20,369 @@ export function urlFor(row, origin) {
 }
 
 // 屏幕坐标只影响镜头。画板坐标与标注都在原型自己的坐标系里。
+function bindViewportInput({ stage, box, events, zoom, select, position, pen, view }) {
+  let drag, space = false;
+  function point(e) {
+    const rect = stage.getBoundingClientRect();
+    return [e.clientX - rect.left, e.clientY - rect.top];
+  }
+  function wheel(e) {
+    events.userCamera?.();
+    if (e.shiftKey) {
+      view.panTo(view.x - (e.deltaY || e.deltaX), view.y);
+    } else zoom(view.z * Math.exp(-(e.deltaY || 0) * 0.002), ...point(e));
+  }
+  stage.onwheel = (e) => {
+    e.preventDefault();
+    wheel(e);
+  };
+  let tap;
+  stage.onpointerdown = (e) => {
+    if (drag || e.button > 1) return;
+    const [a, b] = point(e),
+      cell = view.cells.find((c) => c.el.contains(e.target)),
+      onLabel = Boolean(cell && cell.label.contains(e.target));
+    const kind =
+      space || view.currentMode === 'hand' || e.button === 1
+        ? 'pan'
+        : cell && view.currentMode === 'mark'
+          ? 'mark'
+          : cell?.movable
+            ? 'move'
+            : e.shiftKey
+              ? 'box'
+              : 'pan';
+    if (cell && !space) {
+      if (e.shiftKey) select(view.selected.has(cell.id) ? [...view.selected] : [...view.selected, cell.id]);
+      else if (!view.selected.has(cell.id) || onLabel) select([cell.id]);
+    }
+    if (!cell && !e.shiftKey) select([]);
+    const moving = view.cells.filter((c) => view.selected.has(c.id)).map((c) => [c, c.x, c.y]);
+    drag = { a, b, x: view.x, y: view.y, kind, cell, onLabel, moving, points: [], pointer: e.pointerId };
+    if (kind === 'mark') drag.draw = pen(cell, drag.points);
+    stage.setPointerCapture(e.pointerId);
+    stage.focus();
+    e.preventDefault();
+  };
+  stage.onpointermove = (e) => {
+    if (!drag || drag.pointer !== e.pointerId) return;
+    const [a, b] = point(e),
+      dx = a - drag.a,
+      dy = b - drag.b;
+    if (!drag.changed && Math.hypot(dx, dy) < 3) return;
+    drag.changed = true;
+    if (drag.kind === 'pan') {
+      events.userCamera?.();
+      view.panTo(drag.x + dx, drag.y + dy);
+    }
+    if (drag.kind === 'move') {
+      for (const [c, cx, cy] of drag.moving) {
+        c.x = Math.round(cx + dx / view.z);
+        c.y = Math.round(cy + dy / view.z);
+      }
+      position();
+    }
+    if (drag.kind === 'mark' && drag.points.length < 1000) {
+      const { cell } = drag;
+      drag.points.push([
+        clamp(((a - view.x) / view.z - cell.x) / cell.w, 0, 1),
+        clamp(((b - view.y) / view.z - cell.y) / cell.h, 0, 1),
+      ]);
+      drag.draw();
+    }
+    if (drag.kind === 'box') {
+      const l = Math.min(a, drag.a),
+        t = Math.min(b, drag.b),
+        w = Math.abs(dx),
+        h = Math.abs(dy);
+      Object.assign(box.style, { left: px(l), top: px(t), width: px(w), height: px(h) });
+      box.hidden = false;
+      select(
+        view.cells
+          .filter(
+            (c) =>
+              view.x + c.x * view.z < l + w &&
+              view.x + (c.x + c.w) * view.z > l &&
+              view.y + c.y * view.z < t + h &&
+              view.y + (c.y + c.h) * view.z > t,
+          )
+          .map((c) => c.id),
+      );
+    }
+  };
+  stage.onpointerup = stage.onpointercancel = (e) => {
+    if (!drag || drag.pointer !== e.pointerId) return;
+    const d = drag;
+    drag = null;
+    box.hidden = true;
+    if (e.type === 'pointercancel') {
+      for (const [c, cx, cy] of d.moving) {
+        c.x = cx;
+        c.y = cy;
+      }
+      position();
+      events.cancel();
+      return;
+    }
+    if (!d.changed && d.cell && (view.currentMode === 'select' || d.onLabel) && view.overview) {
+      if (tap?.id === d.cell.id && performance.now() - tap.time < 420) {
+        tap = null;
+        events.open(d.cell.id);
+        return;
+      }
+      tap = { id: d.cell.id, time: performance.now() };
+    } else tap = null;
+    if (d.kind === 'move' && d.changed) {
+      // 首次移动时固定整组坐标，避免下次打开后其余画板回到默认位置。
+      const changed = view.responsive ? view.cells : d.moving.map(([c]) => c);
+      view.freezeLayout();
+      events.move(Object.fromEntries(changed.map((c) => [c.id, { x: c.x, y: c.y }])));
+    }
+    if (d.kind === 'mark') events.mark(d.cell.id, d.points);
+  };
+  function pan(active) {
+    space = active;
+    stage.classList.toggle('space', space);
+  }
+  window.addEventListener('blur', () => pan(false));
+  return { pan, wheel, busy: () => !!drag };
+}
+
+function generationLayer({ camera, cursors, ghostCells, ghostPositions, retained, world, view }) {
+  let generationRuns = [];
+  const updatePulseTimers = new Map();
+  const elementRects = new Map();
+  function ghostSlotFree(pos, w, h, ignoreFile) {
+    const all = [...view.cells, ...ghostCells.values()].filter((c) => c.file !== ignoreFile);
+    return !all.some(
+      (c) =>
+        pos.x < c.x + c.w + 24 &&
+        pos.x + w + 24 > c.x &&
+        pos.y < c.y + c.h + 24 &&
+        pos.y + h + 24 > c.y,
+    );
+  }
+  function nextGhostPosition(w, h, ignoreFile) {
+    const existing = [...view.cells, ...ghostCells.values()].filter((c) => c.file !== ignoreFile);
+    if (!existing.length) return { x: 0, y: 0 };
+    const rightMost = existing.reduce((best, c) => (c.x + c.w > best.x + best.w ? c : best), existing[0]);
+    let pos = { x: rightMost.x + rightMost.w + 168, y: rightMost.y };
+    for (let i = 0; i < 40 && !ghostSlotFree(pos, w, h, ignoreFile); i++) pos = { x: pos.x + w + 48, y: pos.y };
+    return pos;
+  }
+  function syncGhostBoards(runs) {
+    if (!view.overview || !runs.length) {
+      for (const [file, ghost] of ghostCells) {
+        if (!runs.length) {
+          ghost.el.remove();
+          ghostCells.delete(file);
+        } else {
+          ghost.el.hidden = true;
+          ghost.el.classList.remove('generating');
+        }
+      }
+      return;
+    }
+    const wanted = new Map();
+    for (const run of runs) {
+      for (const file of run.files) {
+        if (!/\.html?$/i.test(file) || view.cells.some((c) => c.file === file)) continue;
+        if (!wanted.has(file)) wanted.set(file, run);
+      }
+    }
+    for (const [file, ghost] of ghostCells) {
+      if (!wanted.has(file)) {
+        ghost.el.remove();
+        ghostCells.delete(file);
+      }
+    }
+    for (const [file, run] of wanted) {
+      const [w, h] = run.board?.size || [1920, 1080];
+      const title = run.board?.title || file.replace(/\.html?$/i, '');
+      let ghost = ghostCells.get(file);
+      if (!ghost) {
+        let pos = ghostPositions.get(file);
+        if (!pos || !ghostSlotFree(pos, w, h, file)) pos = nextGhostPosition(w, h, file);
+        ghostPositions.set(file, pos);
+        const el = node('div', 'board ghost generating' + (w < 600 ? ' phone' : ''));
+        el.dataset.id = file;
+        el.dataset.ghost = '1';
+        el.style.setProperty('--agent-color', run.actor.color);
+        const label = node('div', 'label');
+        label.append(
+          node('em', '', '新'),
+          node('strong', '', title),
+          node('small', 'generation-badge', run.label || '正在创建画板'),
+          node('span', '', w + ' × ' + h),
+        );
+        const screen = node('div', 'screen ghost-screen');
+        screen.innerHTML =
+          '<div class="ghost-skeleton">' +
+          '<div class="ghost-bar ghost-nav"></div>' +
+          '<div class="ghost-bar ghost-hero"></div>' +
+          '<div class="ghost-grid"><div class="ghost-card"></div><div class="ghost-card"></div><div class="ghost-card"></div></div>' +
+          '</div>';
+        Object.assign(el.style, { width: px(w), height: px(h), left: px(pos.x), top: px(pos.y) });
+        el.append(label, screen);
+        world.append(el);
+        ghost = { id: file, file, title, x: pos.x, y: pos.y, w, h, el, label, ghost: true };
+        ghostCells.set(file, ghost);
+      } else {
+        if (!ghostSlotFree({ x: ghost.x, y: ghost.y }, w, h, file)) {
+          const pos = nextGhostPosition(w, h, file);
+          ghost.x = pos.x; ghost.y = pos.y;
+          ghost.el.style.left = pos.x + 'px'; ghost.el.style.top = pos.y + 'px';
+          ghostPositions.set(file, pos);
+        }
+        ghost.el.hidden = false;
+        ghost.el.classList.add('generating');
+        ghost.el.style.setProperty('--agent-color', run.actor.color);
+        ghost.label.querySelector('strong').textContent = title;
+        ghost.label.querySelector('.generation-badge').textContent = run.label || '正在创建画板';
+      }
+    }
+  }
+  function findBoardForFile(file) {
+    return (
+      view.cells.find((c) => c.file === file) ||
+      ghostCells.get(file) ||
+      view.cells.find((c) => !c.el.hidden) ||
+      null
+    );
+  }
+  function generations(runs) {
+    generationRuns = runs.slice(0, 8);
+    syncGhostBoards(generationRuns);
+    for (const cell of view.cells) {
+      // 共享资源没有单一元素定位，提示所有受影响的画板。
+      const matching = generationRuns.filter((run) =>
+        run.files.some((file) => file === cell.file || !/\.html?$/i.test(file)),
+      );
+      // 多 Agent 绘制优先；开始新的 Agent 轮次时清掉同一画板的外部更新脉冲。
+      if (matching.length) clearUpdatePulse(cell);
+      cell.el.classList.toggle('generating', matching.length > 0);
+      const lead = matching[0];
+      if (lead) cell.el.style.setProperty('--agent-color', lead.actor.color);
+      else cell.el.style.removeProperty('--agent-color');
+      const badge = cell.el.querySelector('.generation-badge');
+      badge.hidden = !matching.length;
+      if (lead) {
+        badge.textContent =
+          matching.length > 1
+            ? `${lead.actor.name} 等 ${matching.length} 个 Agent`
+            : lead.label || lead.actor.name;
+      }
+      if (!cell.frame.dataset.ready) continue;
+      const ids = new Set(matching.map((run) => run.id));
+      for (const id of cell.generationIds || [])
+        if (!ids.has(id)) {
+          cell.frame.contentWindow?.postMessage({ type: 'generation-clear', runId: id }, cell.origin);
+          elementRects.delete(cell.id + ':' + id);
+        }
+      cell.generationIds = ids;
+      for (const run of matching) {
+        const targets = run.targets.filter((target) => target.file === cell.file);
+        cell.frame.contentWindow?.postMessage(
+          {
+            type: 'generation',
+            runId: run.id,
+            at: run.at,
+            color: run.actor.color,
+            agentName: run.actor.name,
+            action: run.action,
+            committed: run.committed,
+            ttlMs: run.ttl_ms,
+            targets,
+            board: !targets.length,
+          },
+          cell.origin,
+        );
+      }
+    }
+    const activeSet = new Set(view.cells);
+    for (const cell of retained.values()) {
+      if (activeSet.has(cell)) continue;
+      cell.el.classList.remove('generating');
+      cell.el.style.removeProperty('--agent-color');
+      const badge = cell.el.querySelector('.generation-badge');
+      if (badge) badge.hidden = true;
+      if (cell.generationIds?.size) {
+        cell.frame.contentWindow?.postMessage({ type: 'generation-clear' }, cell.origin);
+        for (const id of cell.generationIds) elementRects.delete(cell.id + ':' + id);
+        cell.generationIds = new Set();
+      }
+    }
+    cursors.sync(
+      generationRuns,
+      findBoardForFile,
+      (boardId, runId) => elementRects.get(boardId + ':' + runId) || null,
+    );
+    camera();
+  }
+  function clearUpdatePulse(cell) {
+    if (!cell) return;
+    const pending = updatePulseTimers.get(cell.id);
+    if (pending) clearTimeout(pending);
+    updatePulseTimers.delete(cell.id);
+    cell.el.classList.remove('updated-pulse');
+    const badge = cell.el.querySelector('.update-badge');
+    if (badge) badge.hidden = true;
+  }
+  // 外部直接改盘的轻量反馈：只做画板级视觉，不创建 cursor 层节点，也不冒充任何 Agent。
+  function pulseUpdated(files) {
+    const names = Array.isArray(files)
+      ? [...new Set(files.filter((file) => typeof file === 'string'))]
+      : [];
+    if (!names.length) return [];
+    const shared = names.some((file) => /\.(?:css|js|mjs)$/i.test(file));
+    const targets = view.cells.filter(
+      (cell) =>
+        !cell.el.classList.contains('generating') && (shared || names.includes(cell.file)),
+    );
+    for (const cell of targets) {
+      clearUpdatePulse(cell);
+      const badge = cell.el.querySelector('.update-badge');
+      if (badge) {
+        badge.hidden = true;
+        void badge.offsetWidth;
+        badge.hidden = false;
+      }
+      void cell.el.offsetWidth;
+      cell.el.classList.add('updated-pulse');
+      updatePulseTimers.set(
+        cell.id,
+        setTimeout(() => {
+          updatePulseTimers.delete(cell.id);
+          clearUpdatePulse(view.cells.find((item) => item.id === cell.id));
+        }, UPDATE_PULSE_MS),
+      );
+    }
+    return targets.map((cell) => ({ id: cell.id, file: cell.file, title: cell.title }));
+  }
+  function setGenerationRects(boardId, runId, rects) {
+    const key = boardId + ':' + runId;
+    if (Array.isArray(rects) && rects.length) elementRects.set(key, rects[0]);
+    else elementRects.delete(key);
+    cursors.refreshTargets();
+  }
+  function clearGeneration() {
+    generations([]);
+    for (const ghost of ghostCells.values()) ghost.el.remove();
+    ghostCells.clear();
+    elementRects.clear();
+    cursors.clear();
+    // 隐藏的画板也可能持有高亮；切换回来时不能恢复旧批次。
+    for (const cell of retained.values()) {
+      cell.frame.contentWindow?.postMessage({ type: 'generation-clear' }, cell.origin);
+      cell.el.classList.remove('generating');
+      cell.el.style.removeProperty('--agent-color');
+      cell.el.querySelector('.generation-badge').hidden = true;
+      cell.generationIds = new Set();
+    }
+  }
+  return { generations, pulseUpdated, setGenerationRects, clearGeneration, redraw: () => generations(generationRuns) };
+}
+
 export function viewport(stage, events) {
   const world = stage.querySelector('#world'),
     box = stage.querySelector('#box');
@@ -30,21 +394,17 @@ export function viewport(stage, events) {
     elementLinks = [],
     elementLinkRects = new Map(),
     selected = new Set(),
-    drag,
-    space = false,
     currentMode = 'select';
   let overview = true,
     automatic = true,
     responsive = false,
     rowGap = 260,
-    lastOverview,
-    generationRuns = [];
+    lastOverview;
   const embedded = document.body.classList.contains('embedded');
   const connectors = svg('svg', { width: 1, height: 1 });
   const retained = new Map();
   const ghostCells = new Map();
   const ghostPositions = new Map();
-  const elementRects = new Map();
   const selectorRects = new Map();
   const cursors = createCursorLayer(stage);
   let fingerprint;
@@ -109,12 +469,13 @@ export function viewport(stage, events) {
       document.body.classList.contains('presenting') ||
       document.body.classList.contains('trying');
     const compact = overview && embedded && stage.clientWidth > 720;
-    const top = demo ? 8 : compact ? 50 : overview ? 102 : 90,
-      bottom = demo ? 58 : stage.clientWidth <= 805 ? 148 : 105;
+    // 演示/试用默认让页面铺满视口，只留悬浮控制胶囊自身覆盖在右下角。
+    const top = demo ? 0 : compact ? 50 : overview ? 102 : 90,
+      bottom = demo ? 0 : stage.clientWidth <= 805 ? 148 : 105;
     const leftInset = demo ? 0 : parseFloat(getComputedStyle(document.body).getPropertyValue('--layers')) || 0;
     const availWidth = Math.max(64, stage.clientWidth - leftInset);
     const height = Math.max(90, stage.clientHeight - top - bottom);
-    const width = Math.max(64, availWidth - (demo ? 16 : 64));
+    const width = Math.max(64, demo ? availWidth : availWidth - 64);
     if (responsive && !only) arrange(width, height);
     const l = Math.min(...target.map((b) => b.x)),
       t = Math.min(...target.map((b) => b.y));
@@ -269,10 +630,7 @@ export function viewport(stage, events) {
       if (c.frame.dataset.ready)
         c.frame.contentWindow?.postMessage({ type: 'mode', mode: value, scale: z }, c.origin);
   }
-  function render(data, active, view, device, reload = false, changedFiles = null) {
-    observe.disconnect();
-    const positionsBefore = new Map(cells.map((cell) => [cell.id, { x: cell.x, y: cell.y }]));
-    const cameraBefore = changedFiles ? { x, y, z, automatic, ids: [...selected] } : null;
+  function reconcileFrames(data, reload, changedFiles) {
     // 保留未变化的 iframe，包括当前隐藏的单页，避免清空表单与业务状态。
     if (reload || (fingerprint !== data.fingerprint && !changedFiles)) {
       retained.clear();
@@ -298,6 +656,12 @@ export function viewport(stage, events) {
       }
     }
     fingerprint = data.fingerprint;
+  }
+  function render(data, active, view, device, reload = false, changedFiles = null) {
+    observe.disconnect();
+    const positionsBefore = new Map(cells.map((cell) => [cell.id, { x: cell.x, y: cell.y }]));
+    const cameraBefore = changedFiles ? { x, y, z, automatic, ids: [...selected] } : null;
+    reconcileFrames(data, reload, changedFiles);
     const compare = device === 'compare';
     overview = view === 'overview' && !compare;
     rowGap = 260;
@@ -355,9 +719,11 @@ export function viewport(stage, events) {
         node('em', '', String(number).padStart(2, '0')),
         node('strong', '', row.title),
         node('small', 'generation-badge', 'AI 正在绘制'),
+        node('small', 'update-badge', '刚刚更新'),
         node('span', '', w + ' × ' + h),
       );
       label.querySelector('.generation-badge').hidden = true;
+      label.querySelector('.update-badge').hidden = true;
       const screen = node('div', 'screen'),
         frame = node('iframe', '');
       frame.title = row.title;
@@ -368,7 +734,7 @@ export function viewport(stage, events) {
         if (frame.hasAttribute('src')) {
           frame.dataset.ready = '1';
           frame.contentWindow?.postMessage({ type: 'mode', mode: currentMode, scale: z }, data.preview);
-          generations(generationRuns);
+          activity.redraw();
         }
       };
       const marks = svg('svg', { class: 'marks', viewBox: `0 0 ${w} ${h}` });
@@ -407,306 +773,35 @@ export function viewport(stage, events) {
     if (overview) lastOverview = undefined;
     notes(data.notes);
     select(cameraBefore ? cameraBefore.ids : prior ? [active] : [], true);
-    generations(generationRuns);
+    activity.redraw();
   }
-  function point(e) {
-    const rect = stage.getBoundingClientRect();
-    return [e.clientX - rect.left, e.clientY - rect.top];
-  }
-  function wheel(e) {
-    events.userCamera?.();
-    if (e.shiftKey) {
-      x -= e.deltaY || e.deltaX;
-      automatic = false;
-      camera();
-    } else zoom(z * Math.exp(-(e.deltaY || 0) * 0.002), ...point(e));
-  }
-  stage.onwheel = (e) => {
-    e.preventDefault();
-    wheel(e);
-  };
-  let tap;
-  stage.onpointerdown = (e) => {
-    if (drag || e.button > 1) return;
-    const [a, b] = point(e),
-      cell = cells.find((c) => c.el.contains(e.target)),
-      onLabel = Boolean(cell && cell.label.contains(e.target));
-    const kind =
-      space || currentMode === 'hand' || e.button === 1
-        ? 'pan'
-        : cell && currentMode === 'mark'
-          ? 'mark'
-          : cell?.movable
-            ? 'move'
-            : e.shiftKey
-              ? 'box'
-              : 'pan';
-    if (cell && !space) {
-      if (e.shiftKey) select(selected.has(cell.id) ? [...selected] : [...selected, cell.id]);
-      else if (!selected.has(cell.id) || onLabel) select([cell.id]);
-    }
-    if (!cell && !e.shiftKey) select([]);
-    const moving = cells.filter((c) => selected.has(c.id)).map((c) => [c, c.x, c.y]);
-    drag = { a, b, x, y, kind, cell, onLabel, moving, points: [], pointer: e.pointerId };
-    if (kind === 'mark') drag.draw = pen(cell, drag.points);
-    stage.setPointerCapture(e.pointerId);
-    stage.focus();
-    e.preventDefault();
-  };
-  stage.onpointermove = (e) => {
-    if (!drag || drag.pointer !== e.pointerId) return;
-    const [a, b] = point(e),
-      dx = a - drag.a,
-      dy = b - drag.b;
-    if (!drag.changed && Math.hypot(dx, dy) < 3) return;
-    drag.changed = true;
-    if (drag.kind === 'pan') {
-      events.userCamera?.();
-      x = drag.x + dx;
-      y = drag.y + dy;
-      automatic = false;
-      camera();
-    }
-    if (drag.kind === 'move') {
-      for (const [c, cx, cy] of drag.moving) {
-        c.x = Math.round(cx + dx / z);
-        c.y = Math.round(cy + dy / z);
-      }
-      position();
-    }
-    if (drag.kind === 'mark' && drag.points.length < 1000) {
-      const { cell } = drag;
-      drag.points.push([
-        clamp(((a - x) / z - cell.x) / cell.w, 0, 1),
-        clamp(((b - y) / z - cell.y) / cell.h, 0, 1),
-      ]);
-      drag.draw();
-    }
-    if (drag.kind === 'box') {
-      const l = Math.min(a, drag.a),
-        t = Math.min(b, drag.b),
-        w = Math.abs(dx),
-        h = Math.abs(dy);
-      Object.assign(box.style, { left: px(l), top: px(t), width: px(w), height: px(h) });
-      box.hidden = false;
-      select(
-        cells
-          .filter(
-            (c) =>
-              x + c.x * z < l + w &&
-              x + (c.x + c.w) * z > l &&
-              y + c.y * z < t + h &&
-              y + (c.y + c.h) * z > t,
-          )
-          .map((c) => c.id),
-      );
-    }
-  };
-  stage.onpointerup = stage.onpointercancel = (e) => {
-    if (!drag || drag.pointer !== e.pointerId) return;
-    const d = drag;
-    drag = null;
-    box.hidden = true;
-    if (e.type === 'pointercancel') {
-      for (const [c, cx, cy] of d.moving) {
-        c.x = cx;
-        c.y = cy;
-      }
-      position();
-      events.cancel();
-      return;
-    }
-    if (!d.changed && d.cell && (currentMode === 'select' || d.onLabel) && overview) {
-      if (tap?.id === d.cell.id && performance.now() - tap.time < 420) {
-        tap = null;
-        events.open(d.cell.id);
-        return;
-      }
-      tap = { id: d.cell.id, time: performance.now() };
-    } else tap = null;
-    if (d.kind === 'move' && d.changed) {
-      // 首次移动时固定整组坐标，避免下次打开后其余画板回到默认位置。
-      const changed = responsive ? cells : d.moving.map(([c]) => c);
-      responsive = false;
-      events.move(Object.fromEntries(changed.map((c) => [c.id, { x: c.x, y: c.y }])));
-    }
-    if (d.kind === 'mark') events.mark(d.cell.id, d.points);
-  };
-  function pan(active) {
-    space = active;
-    stage.classList.toggle('space', space);
-  }
-  function ghostSlotFree(pos, w, h, ignoreFile) {
-    const all = [...cells, ...ghostCells.values()].filter((c) => c.file !== ignoreFile);
-    return !all.some(
-      (c) =>
-        pos.x < c.x + c.w + 24 &&
-        pos.x + w + 24 > c.x &&
-        pos.y < c.y + c.h + 24 &&
-        pos.y + h + 24 > c.y,
-    );
-  }
-  function nextGhostPosition(w, h, ignoreFile) {
-    const existing = [...cells, ...ghostCells.values()].filter((c) => c.file !== ignoreFile);
-    if (!existing.length) return { x: 0, y: 0 };
-    const rightMost = existing.reduce((best, c) => (c.x + c.w > best.x + best.w ? c : best), existing[0]);
-    let pos = { x: rightMost.x + rightMost.w + 168, y: rightMost.y };
-    for (let i = 0; i < 40 && !ghostSlotFree(pos, w, h, ignoreFile); i++) pos = { x: pos.x + w + 48, y: pos.y };
-    return pos;
-  }
-  function syncGhostBoards(runs) {
-    if (!overview || !runs.length) {
-      for (const [file, ghost] of ghostCells) {
-        if (!runs.length) {
-          ghost.el.remove();
-          ghostCells.delete(file);
-        } else {
-          ghost.el.hidden = true;
-          ghost.el.classList.remove('generating');
-        }
-      }
-      return;
-    }
-    const wanted = new Map();
-    for (const run of runs) {
-      for (const file of run.files) {
-        if (!/\.html?$/i.test(file) || cells.some((c) => c.file === file)) continue;
-        if (!wanted.has(file)) wanted.set(file, run);
-      }
-    }
-    for (const [file, ghost] of ghostCells) {
-      if (!wanted.has(file)) {
-        ghost.el.remove();
-        ghostCells.delete(file);
-      }
-    }
-    for (const [file, run] of wanted) {
-      const [w, h] = run.board?.size || [1920, 1080];
-      const title = run.board?.title || file.replace(/\.html?$/i, '');
-      let ghost = ghostCells.get(file);
-      if (!ghost) {
-        let pos = ghostPositions.get(file);
-        if (!pos || !ghostSlotFree(pos, w, h, file)) pos = nextGhostPosition(w, h, file);
-        ghostPositions.set(file, pos);
-        const el = node('div', 'board ghost generating' + (w < 600 ? ' phone' : ''));
-        el.dataset.id = file;
-        el.dataset.ghost = '1';
-        el.style.setProperty('--agent-color', run.actor.color);
-        const label = node('div', 'label');
-        label.append(
-          node('em', '', '新'),
-          node('strong', '', title),
-          node('small', 'generation-badge', run.label || '正在创建画板'),
-          node('span', '', w + ' × ' + h),
-        );
-        const screen = node('div', 'screen ghost-screen');
-        screen.innerHTML =
-          '<div class="ghost-skeleton">' +
-          '<div class="ghost-bar ghost-nav"></div>' +
-          '<div class="ghost-bar ghost-hero"></div>' +
-          '<div class="ghost-grid"><div class="ghost-card"></div><div class="ghost-card"></div><div class="ghost-card"></div></div>' +
-          '</div>';
-        Object.assign(el.style, { width: px(w), height: px(h), left: px(pos.x), top: px(pos.y) });
-        el.append(label, screen);
-        world.append(el);
-        ghost = { id: file, file, title, x: pos.x, y: pos.y, w, h, el, label, ghost: true };
-        ghostCells.set(file, ghost);
-      } else {
-        if (!ghostSlotFree({ x: ghost.x, y: ghost.y }, w, h, file)) {
-          const pos = nextGhostPosition(w, h, file);
-          ghost.x = pos.x; ghost.y = pos.y;
-          ghost.el.style.left = pos.x + 'px'; ghost.el.style.top = pos.y + 'px';
-          ghostPositions.set(file, pos);
-        }
-        ghost.el.hidden = false;
-        ghost.el.classList.add('generating');
-        ghost.el.style.setProperty('--agent-color', run.actor.color);
-        ghost.label.querySelector('strong').textContent = title;
-        ghost.label.querySelector('.generation-badge').textContent = run.label || '正在创建画板';
-      }
-    }
-  }
-  function findBoardForFile(file) {
-    return (
-      cells.find((c) => c.file === file) ||
-      ghostCells.get(file) ||
-      cells.find((c) => !c.el.hidden) ||
-      null
-    );
-  }
-  function generations(runs) {
-    generationRuns = runs.slice(0, 8);
-    syncGhostBoards(generationRuns);
-    for (const cell of cells) {
-      // 共享资源没有单一元素定位，提示所有受影响的画板。
-      const matching = generationRuns.filter((run) =>
-        run.files.some((file) => file === cell.file || !/\.html?$/i.test(file)),
-      );
-      cell.el.classList.toggle('generating', matching.length > 0);
-      const lead = matching[0];
-      if (lead) cell.el.style.setProperty('--agent-color', lead.actor.color);
-      else cell.el.style.removeProperty('--agent-color');
-      const badge = cell.el.querySelector('.generation-badge');
-      badge.hidden = !matching.length;
-      if (lead) {
-        badge.textContent =
-          matching.length > 1
-            ? `${lead.actor.name} 等 ${matching.length} 个 Agent`
-            : lead.label || lead.actor.name;
-      }
-      if (!cell.frame.dataset.ready) continue;
-      const ids = new Set(matching.map((run) => run.id));
-      for (const id of cell.generationIds || [])
-        if (!ids.has(id)) {
-          cell.frame.contentWindow?.postMessage({ type: 'generation-clear', runId: id }, cell.origin);
-          elementRects.delete(cell.id + ':' + id);
-        }
-      cell.generationIds = ids;
-      for (const run of matching) {
-        const targets = run.targets.filter((target) => target.file === cell.file);
-        cell.frame.contentWindow?.postMessage(
-          {
-            type: 'generation',
-            runId: run.id,
-            at: run.at,
-            color: run.actor.color,
-            agentName: run.actor.name,
-            action: run.action,
-            committed: run.committed,
-            ttlMs: run.ttl_ms,
-            targets,
-            board: !targets.length,
-          },
-          cell.origin,
-        );
-      }
-    }
-    const activeSet = new Set(cells);
-    for (const cell of retained.values()) {
-      if (activeSet.has(cell)) continue;
-      cell.el.classList.remove('generating');
-      cell.el.style.removeProperty('--agent-color');
-      const badge = cell.el.querySelector('.generation-badge');
-      if (badge) badge.hidden = true;
-      if (cell.generationIds?.size) {
-        cell.frame.contentWindow?.postMessage({ type: 'generation-clear' }, cell.origin);
-        for (const id of cell.generationIds) elementRects.delete(cell.id + ':' + id);
-        cell.generationIds = new Set();
-      }
-    }
-    cursors.sync(
-      generationRuns,
-      findBoardForFile,
-      (boardId, runId) => elementRects.get(boardId + ':' + runId) || null,
-    );
-    camera();
-  }
-  function setGenerationRects(boardId, runId, rects) {
-    const key = boardId + ':' + runId;
-    if (Array.isArray(rects) && rects.length) elementRects.set(key, rects[0]);
-    else elementRects.delete(key);
-    cursors.refreshTargets();
-  }
+  const input = bindViewportInput({
+    stage, box, events, zoom, select, position, pen,
+    view: {
+      get x() { return x; },
+      get y() { return y; },
+      get z() { return z; },
+      get cells() { return cells; },
+      get selected() { return selected; },
+      get overview() { return overview; },
+      panTo(nextX, nextY) {
+        x = nextX;
+        y = nextY;
+        automatic = false;
+        camera();
+      },
+      get currentMode() { return currentMode; },
+      freezeLayout() { responsive = false; },
+      get responsive() { return responsive; },
+    },
+  });
+  const activity = generationLayer({
+    camera, cursors, ghostCells, ghostPositions, retained, world,
+    view: {
+      get cells() { return cells; },
+      get overview() { return overview; },
+    },
+  });
   function focusBoard(fileOrId) {
     const target =
       cells.find((c) => c.id === fileOrId || c.file === fileOrId) || ghostCells.get(fileOrId);
@@ -724,46 +819,26 @@ export function viewport(stage, events) {
     camera();
     return true;
   }
-  function clearGeneration() {
-    generations([]);
-    for (const ghost of ghostCells.values()) ghost.el.remove();
-    ghostCells.clear();
-    elementRects.clear();
-    cursors.clear();
-    // 隐藏的画板也可能持有高亮；切换回来时不能恢复旧批次。
-    for (const cell of retained.values()) {
-      cell.frame.contentWindow?.postMessage({ type: 'generation-clear' }, cell.origin);
-      cell.el.classList.remove('generating');
-      cell.el.style.removeProperty('--agent-color');
-      cell.el.querySelector('.generation-badge').hidden = true;
-      cell.generationIds = new Set();
-    }
-  }
-  window.addEventListener('blur', () => pan(false));
   new ResizeObserver(() => {
     if (automatic) fit();
   }).observe(stage);
   return {
     render,
     mode,
-    generations,
-    setGenerationRects,
+    ...activity,
+    ...input,
     setElementLinkRects,
     setSelectorRects,
     setCursorsHidden: (hidden) => cursors.setHidden(hidden),
     setDimmedBoard: (boardId) => cursors.setDimmedBoard(boardId),
     focusBoard,
-    clearGeneration,
-    pan,
     notes,
     fit,
     remember,
     select,
     selectedIds: () => [...selected],
-    wheel,
     zoom,
     scale: () => z,
     cells: () => cells,
-    busy: () => !!drag,
   };
 }

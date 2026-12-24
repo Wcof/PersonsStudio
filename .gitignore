@@ -1,7 +1,19 @@
 .DS_Store
 .pytest_cache/
 .tmp/
+.test-fixtures/
+node_modules/
+.pm-studio/runtime/
 .pm-studio/canvas/
+.pm-studio/setup.json
+.pm-studio/docs/
+.pm-studio/review-cart.json*
+.pm-studio/workspace.lock
+.pm-studio/transactions/
+.pm-studio/prepared/
+.pm-studio/workbench/
+.pm-studio/handoffs/
+.pm-studio/tmp/
 target/
 .venv/
 .rqg/
@@ -20,6 +32,10 @@ __pycache__/
 .claude/
 .autohand/
 .codebuddy/
+.workbuddy/
+.codex/
+.zcode/
+.mcp.json
 .codegraph/
 skills-lock.json
 
@@ -37,7 +53,9 @@ Desktop.ini
 # Local logs & env
 *.log
 .env
-.env.local
+.env.*
+!.env.example
+!.env.*.example
 
 # Non-shipped local files (kept locally, not tracked)
 docs/remediation-plan.md
@@ -51,7 +69,6 @@ docs/pm测试集.json
 .claude-plugin/
 CHANGELOG.md
 CLAUDE.md
-CONTEXT.md
 CONTRIBUTING.md
 SECURITY.md
 SUPPORT.md
@@ -64,12 +81,13 @@ OPTIMIZATION-LOG.md
 *.pdf
 *.zip
 *.tar.gz
+!.agents/skills/repository-quality-guard/tests/cases/qg-evidence-lookup-git-snapshot.tar.gz
 
 # Darwin 优化器过程产物（非产品内容，移至 docs/adr 归档）
 DARWIN-EVOLVE-REPORT.md
 DARWIN-OPTIMIZATION-REPORT.md
 
-# evals 运行产物（run-evals.sh 每次重新生成）
+# 兼容旧评测结果，新结果写入 .tmp/evals/
 evals/results.json
 evals/results.tsv
 

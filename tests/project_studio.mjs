@@ -8,11 +8,466 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { FALLBACK_PROJECT_TABS, projectTabs, engineViews } from '../src/studio/slots.mjs';
+import { handoffRequestId, handoffPrompt } from '../src/studio/handoff_bar.mjs';
+import { resolveBoardForSection, screenshotForBoard } from '../src/studio/prd_view.mjs';
+import { layoutMermaid } from '../src/studio/mermaid_lite.mjs';
+import { confidenceOf, domainOf, parseDecisionOptions, parseResearchRecord } from '../src/studio/discovery_view.mjs';
+import { evidenceAsset } from '../src/studio/evidence_asset.mjs';
+import { createPluginEnabledCache } from '../src/studio/plugin_cache.mjs';
+import { bin, repo, write, call, install, start, fixtures } from './project_studio_fixture.mjs';
 
-const repo = path.resolve(import.meta.dirname, '..');
-const bin = process.env.PM_STUDIO_BIN || path.join(repo, 'target/debug/pm-studio');
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+test('v4.6 WP0: pluginEnabled cache dedupes concurrent reads, expires in 5s and invalidates', async () => {
+  let clock = 1000;
+  let calls = 0;
+  let resolveLoad;
+  const cache = createPluginEnabledCache(
+    () => { calls++; return new Promise((resolve) => { resolveLoad = resolve; }); },
+    { ttlMs: 5000, now: () => clock },
+  );
+  const first = cache.get('pm-prototypes');
+  const second = cache.get('pm-prototypes');
+  assert.equal(calls, 1);
+  resolveLoad({ plugins: [{ id: 'pm-prototypes', enabled: true }] });
+  assert.equal(await first, true);
+  assert.equal(await second, true);
+  clock += 1000;
+  assert.equal(await cache.get('pm-prototypes'), true);
+  assert.equal(calls, 1);
+  cache.invalidate();
+  const afterInvalidate = cache.get('pm-prototypes');
+  assert.equal(calls, 2);
+  resolveLoad({ plugins: [{ id: 'pm-prototypes', enabled: false }] });
+  assert.equal(await afterInvalidate, false);
+  cache.update({ plugins: [{ id: 'pm-prototypes', enabled: true }] });
+  assert.equal(await cache.get('pm-prototypes'), true);
+  assert.equal(calls, 2);
+  clock += 5001;
+  const expired = cache.get('pm-prototypes');
+  assert.equal(calls, 3);
+  resolveLoad({ plugins: [{ id: 'pm-prototypes', enabled: true }] });
+  assert.equal(await expired, true);
+});
+
+test('v4.6 WP0: PRD open uses one doc_bundle request instead of serial doc_read calls', async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, '聚合读取测试');
+  fs.mkdirSync(path.join(root, 'pm/artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'pm/artifacts/prd.md'), '# 聚合读取\n\n## 背景\n\n这是一次读取。\n');
+  const loaded = await post('open', { path: root });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(10000);
+  const requests = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/')) requests.push(url.pathname);
+  });
+  await page.goto(studio + '#open=' + loaded.key);
+  await page.locator('.project-name').filter({ hasText: '聚合读取测试' }).waitFor();
+  requests.length = 0;
+  await page.getByRole('button', { name: '文档', exact: true }).click();
+  await page.locator('.prd-view[data-loaded="true"]').waitFor();
+  assert.equal(requests.filter((name) => name === '/api/doc_bundle').length, 1);
+  assert.equal(requests.filter((name) => name === '/api/doc_read').length, 0);
+});
+
+test('v4.6 WP3: research markdown, business/UI filters and M1 reference upload gallery', { timeout: 120000 }, async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, '调研图片项目');
+  const record = (id, title, sourceKind, status, body, extra = {}) => ({
+    schema_version: 1,
+    id,
+    title,
+    kind: 'source',
+    status,
+    source_refs: [],
+    relations: [],
+    rationale: '',
+    revisit_when: null,
+    source: { kind: sourceKind, locator: 'https://example.test/' + id, captured_at: '2026-06-01', published_at: null, access_status: 'obtained' },
+    body,
+    ...extra,
+  });
+  const rev = call(root, 'project_open', {}).revision;
+  call(root, 'changes_prepare', {
+    operation_id: 'wp3-discovery', expected_revision: rev, reason: 'WP3 调研图片测试', artifacts: [],
+    records: [
+      record('rec-business', '用户原话：工作日可预约', 'user_statement', 'accepted', '用户确认工作日可预约。'),
+      record('rec-ui', '组件规范：按钮与配色', 'project_document', 'accepted',
+        '## 调研对象\n**Design System** 的 `Token` 体系\n\n## 核心结论\n- **复用** 现有按钮组件\n- 用 `var(--accent)` 表达主色\n\n## 本次做法\n**复用**：复用现有设计系统并只改配色\n', { domain: 'ui' }),
+      record('rec-ui-legacy', 'Carbon Design System 组件规范', 'project_document', 'accepted', '样式参考：保持密度与排版一致。'),
+      record('rec-infer', '模型推断：高峰时段加价', 'model_inference', 'proposed', '基于历史流量的推断。'),
+    ],
+  });
+  call(root, 'changes_apply', { operation_id: 'wp3-discovery-apply', expected_revision: rev, input: { id: 'wp3-discovery' } });
+  assert.equal(domainOf({ title: 'Carbon Design System 组件规范', body: '样式' }), 'ui');
+  assert.equal(domainOf({ title: '用户原话：工作日可预约', body: '业务规则' }), 'business');
+  const loaded = await post('open', { path: root });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(studio + '#open=' + loaded.key);
+  await page.locator('.project-name').filter({ hasText: '调研图片项目' }).waitFor();
+  await page.getByRole('button', { name: '调研', exact: true }).click();
+  await page.locator('.discovery-cards').waitFor();
+  assert.deepEqual(await page.locator('.discovery-filter').allInnerTexts(), ['全部', '业务调研 (2)', 'UI 与样式 (2)', '待拍板 (1)']);
+  assert.equal(await page.locator('.discovery-card[data-record-id="rec-ui"] .discovery-domain').innerText(), 'UI 样式');
+  assert.equal(await page.locator('.discovery-card[data-record-id="rec-business"] .discovery-domain').innerText(), '业务');
+  const uiCard = page.locator('.discovery-card[data-record-id="rec-ui"]');
+  assert.equal((await uiCard.innerText()).includes('**'), false, '调研 Markdown 不得裸露星号');
+  assert.ok((await uiCard.locator('.discovery-conclusions strong').count()) >= 1);
+  await page.locator('.discovery-filter').filter({ hasText: 'UI 与样式 (2)' }).click();
+  assert.equal(await page.locator('.discovery-card').count(), 2);
+  await page.locator('.discovery-filter').filter({ hasText: '业务调研 (2)' }).click();
+  assert.equal(await page.locator('.discovery-card').count(), 2);
+  await page.locator('.discovery-filter').filter({ hasText: '全部' }).click();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  await uiCard.locator('.discovery-upload-input').setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: png });
+  await uiCard.locator('.discovery-asset-open img').waitFor();
+  await page.waitForFunction(() => document.querySelector('.discovery-card[data-record-id="rec-ui"] .discovery-asset-open img')?.naturalWidth > 0);
+  const uploaded = call(root, 'context_read', { id: 'rec-ui' }).record.assets;
+  assert.equal(uploaded.length, 1);
+  assert.match(uploaded[0], /^pm\/sources\/assets\/rec-ui\/.+\.png$/);
+  assert.ok(fs.existsSync(path.join(root, uploaded[0])));
+  await uiCard.locator('.discovery-asset-open').click();
+  await page.locator('.pm-lightbox[open]').waitFor();
+  assert.match(await page.locator('.pm-lightbox').innerText(), /调研参考图/);
+  await page.locator('.pm-lightbox-close').click();
+  await uiCard.locator('.discovery-asset-remove').click();
+  await page.waitForFunction(() => !document.querySelector('.discovery-card[data-record-id="rec-ui"] .discovery-asset-open'));
+  assert.equal(call(root, 'context_read', { id: 'rec-ui' }).record.assets, undefined);
+  assert.equal(fs.existsSync(path.join(root, uploaded[0])), false);
+  await assert.rejects(() => post('source_asset_upload', { key: loaded.key, record_id: 'rec-ui', filename: 'evil.svg', data: png.toString('base64') }), /SVG|参考图|INVALID_ASSET/);
+  assert.deepEqual(errors, []);
+});
+
+test('v4.6 WP6: cold-start overview shows dual-path guidance and generates host instructions', { timeout: 60000 }, async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, '冷启动空项目');
+  const loaded = await post('open', { path: root });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(studio + '#open=' + loaded.key);
+  await page.locator('.project-name').filter({ hasText: '冷启动空项目' }).waitFor();
+  const card = page.locator('.overview-coldstart');
+  await card.waitFor();
+  assert.match(await card.innerText(), /路径 A/);
+  assert.match(await card.innerText(), /路径 B/);
+  assert.match(await card.innerText(), /project_adopt_scan/);
+  await card.locator('.overview-coldstart-new .overview-cold-input').fill('做一个团队请假应用');
+  assert.match(await card.locator('.overview-coldstart-new .overview-coldstart-instruction').inputValue(), /团队请假应用/);
+  assert.match(await card.locator('.overview-coldstart-new .overview-coldstart-instruction').inputValue(), /从 0 到 1/);
+  await card.locator('.overview-coldstart-copy-a').click();
+  await page.locator('.overview-notice').waitFor();
+  await card.locator('.overview-coldstart-adopt .overview-cold-input').fill('legacy-web');
+  assert.match(await card.locator('.overview-coldstart-adopt .overview-coldstart-instruction').inputValue(), /project_adopt_scan/);
+  assert.match(await card.locator('.overview-coldstart-adopt .overview-coldstart-instruction').inputValue(), /legacy-web/);
+  await card.locator('.overview-coldstart-copy-b').click();
+  assert.deepEqual(errors, []);
+});
+
+test('v4.2 WP1: four human tabs stay in project-tab and engine views are separated', () => {
+  assert.deepEqual(
+    FALLBACK_PROJECT_TABS.map((tab) => tab.title),
+    ['概览', '调研', '清单', '流程', '文档', '原型', '验收'],
+  );
+  const plugins = [
+    {
+      id: 'builtin',
+      enabled: true,
+      contributes: {
+        views: [
+          { id: 'tasks', title: '引擎任务', slot: 'project-engine', entry: 'builtin:pm-tasks', order: 90 },
+          { id: 'docs', title: '文档', slot: 'project-tab', entry: 'builtin:pm-documents', order: 20 },
+          { id: 'discovery', title: '调研', slot: 'project-tab', entry: 'builtin:pm-discovery', order: 10 },
+        ],
+      },
+    },
+  ];
+  assert.deepEqual(projectTabs(plugins).map((tab) => tab.title), ['调研', '文档']);
+  assert.deepEqual(engineViews(plugins).map((tab) => tab.page), ['tasks']);
+  assert.equal(handoffRequestId({ request: { id: 'req-a' } }), 'req-a');
+  assert.equal(handoffRequestId({ id: 'req-b' }), 'req-b');
+  assert.match(handoffPrompt('req-a', '文档 · 预约'), /workbench_requests.*req-a.*文档 · 预约/);
+});
+
+test('v4.2 WP2: section resolves to board by explicit binding, title match, rule page, or public chapter', () => {
+  const board = (id, file, title, group = '现场端') => ({ id, file, title, group, state: null });
+  const data = {
+    designs: [
+      {
+        dir: 'pm/artifacts/proto',
+        title: '作业看护',
+        boards: [
+          board('map-view.html', 'map-view.html', '作业看护地图'),
+          board('confirm-view.html', 'confirm-view.html', '现场确认画板'),
+          board('dashboard.html', 'dashboard.html', '驾驶舱总览'),
+        ],
+      },
+    ],
+    artifacts: [
+      {
+        cases: [
+          {
+            covers: ['rule:R01', 'page:confirm-view.html'],
+            steps: [{ action: 'open', page: 'confirm-view.html' }],
+          },
+        ],
+        pages: {},
+      },
+    ],
+  };
+  const explicit = resolveBoardForSection(
+    { title: '地图页', content: '<!-- pm:board=map-view.html -->' },
+    data,
+  );
+  assert.equal(explicit.reason, 'explicit');
+  assert.equal(explicit.board.file, 'map-view.html');
+  assert.equal(resolveBoardForSection({ title: '驾驶舱总览', content: '' }, data).reason, 'title');
+  const byRule = resolveBoardForSection(
+    { title: '家长确认规则', anchor: 'R01', is_rule: true, explicit: true, content: '' },
+    data,
+  );
+  assert.equal(byRule.reason, 'rule');
+  assert.equal(byRule.board.file, 'confirm-view.html');
+  assert.equal(resolveBoardForSection({ title: '背景与目标', content: '' }, data), null);
+});
+
+test('v4.2 WP3: confidence groups classify by source type before status', () => {
+  assert.equal(confidenceOf({ source: { kind: 'model_inference' }, status: 'accepted' }), 'inference');
+  assert.equal(confidenceOf({ source: { kind: 'external_observation' }, status: 'accepted' }), 'external');
+  assert.equal(confidenceOf({ source: { kind: 'user_statement' }, status: 'proposed' }), 'confirmed');
+  assert.equal(confidenceOf({ kind: 'decision', status: 'accepted' }), 'confirmed');
+  assert.equal(confidenceOf({ source: { kind: 'something_else' }, status: 'proposed' }), 'other');
+});
+
+test('v4.2 WP2 fix: cyclic Mermaid layouts terminate with back edges (demo 7.1 and two-way loop)', () => {
+  const demo71 = `stateDiagram-v2
+    [*] --> 待处理
+    待处理 --> 前往等待点: 调度成功/抢占成功
+    待处理 --> 已终止: 无资源超时/人工取消
+    前往等待点 --> 等待接应: 抵达等待点并停稳
+    前往等待点 --> 失败: 导航不可达
+    等待接应 --> 引导跟随建图中: 接应人唤醒引导模式
+    等待接应 --> 已暂停: 接应超时/人工暂停
+    引导跟随建图中 --> 待确认看护点位: 抵达 B 区/引导结束
+    引导跟随建图中 --> 已暂停: 暂停引导
+    引导跟随建图中 --> 失败: 建图失败且不可继续
+    待确认看护点位 --> 看护中: 点位与路线确认
+    看护中 --> 看护中: 循环导航/暂停继续
+    看护中 --> 返航中: 作业票结束/人工结束/低电(P1)
+    看护中 --> 已暂停: 人工接管
+    看护中 --> 失败: 导航失败不可恢复
+    返航中 --> 已完成: 抵达充电点并开始充电
+    返航中 --> 失败: 路径不可达且人工接管失败
+    已暂停 --> 前往等待点: 恢复（保护期规则）
+    已暂停 --> 已终止: 人工终止
+    失败 --> 已终止: 人工确认终止
+    已完成 --> [*]
+    已终止 --> [*]`;
+  const twoWay = `stateDiagram-v2
+    [*] --> 甲
+    甲 --> 乙: 去
+    乙 --> 甲: 回
+    乙 --> 乙: 自环
+    乙 --> [*]`;
+  for (const source of [demo71, twoWay]) {
+    const started = performance.now();
+    const layout = layoutMermaid(source);
+    const elapsed = performance.now() - started;
+    assert.ok(layout, '含环的 stateDiagram 必须仍被支持');
+    assert.ok(layout.nodeCount > 3);
+    assert.ok(layout.backEdgeCount > 0, '应识别至少一条回边');
+    assert.ok(elapsed < 1000, `cyclic layout took ${elapsed}ms`);
+    assert.ok(layout.width < 10000 && layout.height < 10000);
+    assert.ok(layout.levels >= 2, '分层布局仍要跨多层，不能全部压到一层');
+  }
+});
+
+test('v4.2 WP2 fix: screenshotForBoard follows artifact.pages to migrated .evidence / visual-evidence thumbnails', () => {
+  const design = { dir: 'pm/artifacts/proto' };
+  const board = { id: 'map-view.html', file: 'map-view.html', title: '作业看护地图' };
+  const hash = (c) => c.repeat(64);
+  const external = {
+    id: 'proto-a',
+    pages: { 'map-view': 'pm/artifacts/proto/map-view.html' },
+    screenshots: [['pm/artifacts/visual-evidence-4-1/map-view-desktop.png', hash('a')]],
+  };
+  assert.deepEqual(screenshotForBoard(design, board, { artifacts: [external] }), {
+    path: 'pm/artifacts/visual-evidence-4-1/map-view-desktop.png',
+    hash: hash('a'),
+  });
+  const evidence = {
+    id: 'proto-a',
+    pages: { 'map-view': 'pm/artifacts/proto/map-view.html' },
+    screenshots: [['pm/artifacts/.evidence/proto/map-view-desktop.png', hash('b')]],
+  };
+  assert.deepEqual(screenshotForBoard(design, board, { artifacts: [evidence] }), {
+    path: 'pm/artifacts/.evidence/proto/map-view-desktop.png',
+    hash: hash('b'),
+  });
+  const fallback = screenshotForBoard(design, board, {
+    artifacts: [{ id: 'other', pages: { x: 'pm/artifacts/other/x.html' }, screenshots: [['pm/artifacts/other/map-view-desktop.png', hash('c')]] }],
+  });
+  assert.equal(fallback?.hash, hash('c'), '未命中归属 artifact 时可回退其他 artifact');
+});
+
+test('v4.5 WP0: .evidence screenshot route accepts PNG and rejects traversal and other hidden dirs', async (t) => {
+  const { studio, post, root } = await start(t);
+  install(root);
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const shot = 'pm/artifacts/.evidence/proto-evidence/shot.png';
+  fs.mkdirSync(path.dirname(path.join(root, shot)), { recursive: true });
+  fs.writeFileSync(path.join(root, shot), png);
+  fs.writeFileSync(path.join(root, 'pm/artifacts/proto-evidence.html'), '<!doctype html><title>证据页</title>');
+  const invalid = [
+    ['pm/artifacts/.git/escape.png', 'git'],
+    ['pm/artifacts/.cache/cache.png', 'cache'],
+    ['pm/artifacts/../outside.png', 'parent'],
+  ];
+  const digests = { [shot]: createHash('sha256').update(png).digest('hex') };
+  write(
+    path.join(root, 'pm/manifests/proto-evidence.json'),
+    {
+      schema_version: 1,
+      id: 'proto-evidence',
+      kind: 'prototype',
+      path: 'pm/artifacts/proto-evidence.html',
+      input_digests: {},
+      artifact_digest: 'old',
+      required_checks: [],
+      prototype_pages: { home: 'pm/artifacts/proto-evidence.html' },
+      reports: [
+        {
+          target_digest: 'old',
+          executor: 'browser',
+          check: 'visual',
+          status: 'passed',
+          evidence: [],
+          limitations: [],
+          evidence_digests: digests,
+        },
+      ],
+    },
+  );
+  const { key, artifacts, warnings } = await post('open', { path: root });
+  assert.ok(
+    artifacts.some((artifact) => artifact.screenshots?.some(([name]) => name === shot)),
+    JSON.stringify({ warnings, shots: artifacts.map((a) => [a.id, a.screenshots]) }),
+  );
+  const good = await fetch(studio + 'shot/' + key + '/' + digests[shot], {
+    headers: { 'Sec-Fetch-Site': 'same-origin' },
+  });
+  assert.equal(good.status, 200, await good.clone().text());
+  assert.equal(good.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await good.arrayBuffer()), png);
+  for (const [name] of invalid) {
+    assert.throws(() => evidenceAsset(root, name, 'pm'), name);
+  }
+});
+
+test('v4.5 WP0: recent list drops .tmp residue while keeping real project paths', async (t) => {
+  const { post, root, home } = await start(t);
+  install(root);
+  const tempRoot = path.join(repo, '.tmp', 'v45-wp0-recent-' + randomUUID());
+  fs.mkdirSync(tempRoot, { recursive: true });
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  install(tempRoot, '临时夹具');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'recent.json'), JSON.stringify({ version: 1, paths: [tempRoot, root] }));
+  const listing = await post('list');
+  assert.deepEqual(listing.paths.map((p) => p.path), [root]);
+  await post('open', { path: tempRoot });
+  assert.deepEqual(read(path.join(home, 'recent.json')).paths, [root]);
+});
+
+test('v4.5 WP3: old research records are cleaned and structured decision options are parsed', () => {
+  const old = {
+    title: '外部实证：Ant Design Table 组件规范（结构化数据展示）',
+    body: '经 web_fetch 实际打开 https://example.test/table（HTTP 200）。原文要点：表格用于结构化数据；支持排序与筛选；提供固定列。适配本产品：调度台采用固定操作列与状态徽标，避免装饰卡片。',
+    rationale: '用于核对调度台列表模式。',
+  };
+  const parsed = parseResearchRecord(old);
+  assert.match(parsed.subject, /Ant Design Table 组件规范/);
+  assert.ok(parsed.conclusions.length >= 2);
+  assert.equal(JSON.stringify([parsed.conclusions, parsed.approach]).includes('web_fetch'), false);
+  assert.match(parsed.approach, /固定操作列/);
+  const structured = parseResearchRecord({
+    title: '调研',
+    body: '## 调研对象\nAnt Design Table\n## 核心结论\n- 表头应支持排序\n- 行操作固定\n## 本次做法（复用/创新及理由）\n复用选择能力\n## 原始依据\n完整原文',
+    rationale: '',
+  });
+  assert.equal(structured.subject, 'Ant Design Table');
+  assert.equal(structured.conclusions.length, 2);
+  assert.match(structured.approach, /复用选择能力/);
+  const options = parseDecisionOptions({ body: '可选方案（方案 A / 方案 B）\n- 方案 A：保持单列布局，学习成本低\n- 方案 B：分成两栏，信息压缩\n推荐方案：方案 B。推荐理由：信息密度更高。' });
+  assert.equal(options.length, 2);
+  assert.equal(options.find((item) => item.recommended)?.value, 'B');
+});
+
+test('v4.5 WP1: review cart projections add, read, pack handoff and reset doc baseline', async (t) => {
+  const { post, root } = await start(t);
+  install(root, '变更篮测试');
+  const docPath = 'pm/artifacts/v45-cart.md';
+  write(
+    path.join(root, docPath),
+    '# 变更篮 PRD\n\n## [R01] 审批顺序\n- **status**: decided\n- **source_refs**: rec-1\n- **actor**: 审批人\n- **precondition**: 有待审批单\n- **decision**: 先主管审批\n- **effect**: 流转到下一节点\n- **failure**: 驳回则退回\n',
+  );
+  const loaded = await post('open', { path: root });
+  const firstDiff = await post('studio-doc-diff', { key: loaded.key, path: docPath });
+  assert.equal(firstDiff.baseline_created, true);
+  await post('doc_edit', { key: loaded.key, path: docPath, action: 'replace_section', anchor: 'R01', content: '- **status**: decided\n- **source_refs**: rec-1\n- **actor**: 审批人\n- **precondition**: 有待审批单\n- **decision**: 先主管审批，再财务复核\n- **effect**: 流转到下一节点\n- **failure**: 驳回则退回', owner: 'human' });
+  await post('review_cart_add', { key: loaded.key, kind: 'prd_comment', title: '批注：审批顺序', summary: '需要补充代理审批场景', doc_path: docPath, anchor: 'R01' });
+  await post('review_cart_add', { key: loaded.key, kind: 'decision_choice', title: '已拍板：审批顺序', summary: '采用两级审批', rationale: '控制风险' });
+  await post('review_cart_add', { key: loaded.key, kind: 'prototype_note', title: '标注：审批状态', summary: '状态徽标需加粗', board: 'approval.html' });
+  await post('review_cart_add', { key: loaded.key, kind: 'verify_reject', title: '验收修改意见：审批顺序', summary: '缺少驳回态', tags: ['缺少交互状态'], rule_id: 'R01' });
+  await post('review_cart_add', { key: loaded.key, kind: 'decision_choice', action: 'research', title: '待补研：代理审批', summary: '缺代审批场景' });
+  const cart = await post('review_cart_read', { key: loaded.key });
+  assert.equal(cart.count, 6);
+  assert.ok(cart.groups.some((group) => group.label === 'PRD 改动与批注' && group.items.some((item) => item.kind === 'prd_diff')));
+  assert.ok(cart.groups.some((group) => group.label === '待补研问题'));
+  const ids = cart.items.map((item) => item.id);
+  const beforeRequests = call(root, 'workbench_requests', { action: 'list', scope: 'project' }).requests.length;
+  const packed = await post('review_cart_pack', { key: loaded.key, ids });
+  assert.ok(packed.request?.id);
+  assert.match(packed.handoff_file, /^\.pm-studio\/handoffs\/handoff-.+\.md$/);
+  assert.match(packed.prompt, /workbench_requests/);
+  const handoff = fs.readFileSync(path.join(root, packed.handoff_file), 'utf8');
+  assert.match(handoff, /已拍板决策/);
+  assert.match(handoff, /PRD 改动与批注/);
+  assert.match(handoff, /原型标注/);
+  assert.match(handoff, /验收修改意见/);
+  assert.match(handoff, /待补研问题/);
+  assert.match(handoff, /diff/);
+  const requests = call(root, 'workbench_requests', { action: 'list', scope: 'project' }).requests;
+  assert.equal(requests.length, beforeRequests + 1);
+  const request = requests.find((item) => item.id === packed.request.id);
+  assert.equal(request.kind, 'workbench');
+  assert.equal(request.source_plugin, 'pm-workbench');
+  assert.equal(request.target.file, packed.handoff_file);
+  assert.match(request.target.snippet, /评审变更篮/);
+  assert.equal((await post('studio-doc-diff', { key: loaded.key, path: docPath })).has_diff, false);
+  assert.equal((await post('review_cart_read', { key: loaded.key })).count, 0);
+});
+
 function digest(root) {
   const h = createHash('sha256');
   for (const name of fs.readdirSync(root, { recursive: true }).sort()) {
@@ -22,46 +477,7 @@ function digest(root) {
   }
   return h.digest('hex');
 }
-function write(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
-}
-function call(root, tool, input) {
-  return JSON.parse(
-    execFileSync(bin, ['--root', root, 'call', tool, '--input', '-'], {
-      input: JSON.stringify(input),
-      env: { PATH: process.env.PATH, PM_STUDIO_HOST: 'cli' },
-    }),
-  );
-}
-function install(root, name = '产品', mode = 'project') {
-  call(root, 'project_open', {
-    initialize: {
-      schema_version: 1,
-      id: 'project-' + randomUUID(),
-      name,
-      mode,
-      data_root: 'pm',
-      personal_roots: [],
-    },
-  });
-  // 仿照安装器的目录及回执。测试目录中的程序不可执行，界面必须使用正在运行的核心。
-  const binary = path.join(
-    root,
-    '.pm-studio/runtime/bin',
-    process.platform === 'win32' ? 'pm-studio.exe' : 'pm-studio',
-  );
-  write(binary, 'project-local-binary');
-  write(path.join(root, '.agents/skills/pm-studio/SKILL.md'), '---\nname: pm-studio\n---\n');
-  write(path.join(root, '.pm-studio/setup.json'), {
-    schema_version: 1,
-    root,
-    binary,
-    version: 'pm-studio 2.3.2',
-    provenance: { binary_sha256: createHash('sha256').update('project-local-binary').digest('hex') },
-    verification: { cli: 'passed', mcp: 'passed' },
-  });
-}
+
 function discussion(root, revision, goal = '讨论预约范围') {
   const id = 'req-' + randomUUID();
   call(root, 'task_start', {
@@ -82,55 +498,6 @@ function discussion(root, revision, goal = '讨论预约范围') {
     },
   });
   return id;
-}
-async function start(t, isolate = false) {
-  const tmp = path.join(repo, '.tmp/studio-projects/project-hub');
-  fs.mkdirSync(tmp, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(tmp, 'case-'));
-  const home = path.join(dir, 'recent'),
-    root = path.join(dir, 'A 项目'),
-    other = path.join(dir, 'B');
-  for (const item of [root, other]) fs.mkdirSync(item);
-  const launcher = isolate ? path.join(dir, path.basename(bin)) : bin;
-  if (isolate) fs.copyFileSync(bin, launcher);
-  const child = spawn(launcher, ['studio', '--no-open'], {
-    cwd: dir,
-    env: {
-      ...process.env,
-      ...(isolate ? { TMPDIR: dir, TMP: dir, TEMP: dir } : {}),
-      HOME: dir,
-      USERPROFILE: dir,
-      CODEX_HOME: path.join(dir, '.codex'),
-      CLAUDE_CONFIG_DIR: path.join(dir, '.claude'),
-      PM_STUDIO_HOME: home,
-      PM_STUDIO_HOST: 'workbuddy',
-      PM_STUDIO_PURPOSE: 'setup_probe',
-      PM_STUDIO_TASK_ID: 'foreign',
-      PM_STUDIO_RUN_ID: 'foreign',
-    },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exit = once(child, 'exit');
-      child.kill();
-      await exit;
-    }
-    fs.rmSync(dir, { force: true, recursive: true });
-  });
-  const { studio } = JSON.parse((await once(createInterface({ input: child.stdout }), 'line'))[0]);
-  assert.match(studio, /^http:\/\/127\.0\.0\.1:\d+\/$/);
-  const post = async (method, input = {}, status = 200, origin = studio.slice(0, -1)) => {
-    const response = await fetch(studio + 'api/' + method, {
-      method: 'POST',
-      headers: { origin, 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    });
-    const value = await response.json();
-    assert.equal(response.status, status, JSON.stringify(value).slice(0, 240));
-    return value;
-  };
-  return { studio, root, other, home, post, launcher, dir, child };
 }
 
 test('running workspace survives removal and replacement of the launch binary', async (t) => {
@@ -170,7 +537,7 @@ test(
     const { studio, root, other, post } = await start(t);
     install(root, '第一个项目');
     install(other, '另一个项目');
-    await post('open', { path: root });
+    const loaded = await post('open', { path: root });
     await post('open', { path: other });
     const before = digest(root);
     const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
@@ -223,7 +590,8 @@ test(
     await current.waitFor();
     await button('原型').click();
     await page.getByText('此项目还没有原型').waitFor();
-    await button('任务').click();
+    await page.locator('.engine-entry').click();
+    await page.locator('.engine-debug-note').waitFor();
     await page.route('**/api/refresh', (route) => route.fulfill({ status: 200, body: 'invalid' }));
     await button('刷新').click();
     await issue.getByText(/上次/).waitFor();
@@ -238,6 +606,198 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+function launchStudio(t, home, args, { binary = bin, env = {} } = {}) {
+  const parent = path.dirname(home);
+  const child = spawn(binary, ['studio', ...args, '--no-open'], {
+    cwd: parent,
+    env: {
+      ...process.env,
+      HOME: parent,
+      USERPROFILE: parent,
+      CODEX_HOME: path.join(parent, '.codex'),
+      CLAUDE_CONFIG_DIR: path.join(parent, '.claude'),
+      PM_STUDIO_HOME: home,
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (data) => (stderr += data));
+  const lines = createInterface({ input: child.stdout });
+  const first = new Promise((resolve, reject) => {
+    lines.once('line', (line) => {
+      try {
+        resolve(JSON.parse(line));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    child.once('exit', (code) => reject(new Error(`studio exited ${code}: ${stderr}`)));
+  });
+  const exit = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await exit;
+    }
+  });
+  return { child, first, exit, stderr: () => stderr };
+}
+test('v4.1 WP1: studio singleton reuses one instance and takes over by version in place', { timeout: 120000 }, async (t) => {
+  fs.mkdirSync(fixtures, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(fixtures, 'singleton-case-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  const a = path.join(dir, 'A项目');
+  const b = path.join(dir, 'B项目');
+  fs.mkdirSync(a, { recursive: true });
+  fs.mkdirSync(b, { recursive: true });
+  install(a, '单例甲');
+  install(b, '单例乙');
+  const postJson = async (origin, method, body = {}) => {
+    const response = await fetch(origin + '/api/' + method, {
+      method: 'POST',
+      headers: { origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, value: await response.json() };
+  };
+
+  const first = launchStudio(t, home, [a]);
+  const firstLine = await first.first;
+  assert.match(firstLine.studio, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  assert.notEqual(firstLine.reused, true);
+  const origin = firstLine.studio.slice(0, -1);
+  const instanceFile = path.join(home, 'workbench/studio-instance.json');
+  const record = JSON.parse(fs.readFileSync(instanceFile, 'utf8'));
+  assert.equal(record.pid, first.child.pid);
+  assert.equal(record.origin, origin);
+  assert.equal(record.schema_version, 1);
+  assert.match(record.binary_sha256, /^[a-f0-9]{64}$/);
+  assert.match(record.instance_token, /^[a-f0-9]{32}$/);
+  assert.equal(fs.statSync(instanceFile).mode & 0o777, 0o600);
+
+  const healthResponse = await fetch(origin + '/api/health');
+  const health = await healthResponse.json();
+  assert.deepEqual(Object.keys(health).sort(), ['binary_sha256', 'ok', 'origin', 'pid', 'version']);
+  assert.equal(health.ok, true);
+  assert.equal(health.pid, first.child.pid);
+  assert.equal(health.origin, origin);
+  assert.ok(!JSON.stringify(health).includes(record.instance_token));
+
+  // 没有实例令牌的跨站式调用不能登记项目。
+  const denied = await postJson(origin, 'register_roots', { roots: [b] });
+  assert.equal(denied.status, 403);
+  const noToken = await fetch(origin + '/api/register_roots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roots: [b] }),
+  });
+  assert.equal(noToken.status, 403);
+
+  const second = launchStudio(t, home, [b]);
+  const secondLine = await second.first;
+  assert.equal(secondLine.reused, true);
+  assert.equal(secondLine.pid, first.child.pid);
+  assert.equal(secondLine.studio, firstLine.studio);
+  assert.equal((await second.exit).code, 0);
+  const listing = await postJson(origin, 'list');
+  assert.ok(listing.value.paths.some((p) => p.path === b && p.name === '单例乙'));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(home, 'recent.json'), 'utf8')).paths.includes(b));
+  // 复用后没有留下第二个常驻进程：记录仍指向首个 pid。
+  assert.equal(JSON.parse(fs.readFileSync(instanceFile, 'utf8')).pid, first.child.pid);
+
+  // 不同 binary_sha256 的“升级构建”启动：原地接管同一端口并终止旧进程。
+  const upgraded = path.join(dir, 'pm-studio-upgraded');
+  fs.copyFileSync(bin, upgraded);
+  fs.appendFileSync(upgraded, '\0');
+  fs.chmodSync(upgraded, 0o755);
+  const next = launchStudio(t, home, [b], { binary: upgraded });
+  const nextLine = await next.first;
+  assert.equal(nextLine.studio, firstLine.studio);
+  assert.notEqual(nextLine.reused, true);
+  const oldExit = await Promise.race([
+    first.exit,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('旧实例未被终止')), 5000)),
+  ]);
+  assert.ok(oldExit.code !== null || oldExit.signal === 'SIGTERM' || oldExit.signal === 'SIGKILL');
+  const nextRecord = JSON.parse(fs.readFileSync(instanceFile, 'utf8'));
+  assert.equal(nextRecord.pid, next.child.pid);
+  assert.equal(nextRecord.port, Number(new URL(origin).port));
+  const nextHealth = await (await fetch(origin + '/api/health')).json();
+  assert.equal(nextHealth.pid, next.child.pid);
+  assert.equal(nextHealth.binary_sha256, createHash('sha256').update(fs.readFileSync(upgraded)).digest('hex'));
+
+  // 残留死 PID 的登记与锁：启动时自动回收并正常登记新实例。
+  const deadHome = path.join(dir, 'dead-home');
+  fs.mkdirSync(path.join(deadHome, 'workbench'), { recursive: true });
+  fs.writeFileSync(
+    path.join(deadHome, 'workbench/studio-instance.json'),
+    JSON.stringify({
+      schema_version: 1,
+      pid: 999999,
+      port: 59999,
+      origin: 'http://127.0.0.1:59999',
+      version: '4.0.0',
+      binary_sha256: 'a'.repeat(64),
+      instance_token: 'b'.repeat(32),
+      started_at: Date.now(),
+    }),
+  );
+  fs.writeFileSync(path.join(deadHome, 'workbench/studio-instance.lock'), '999999');
+  const c = path.join(dir, 'C项目');
+  fs.mkdirSync(c, { recursive: true });
+  install(c, '单例丙');
+  const reclaimed = launchStudio(t, deadHome, [c]);
+  const reclaimedLine = await reclaimed.first;
+  assert.notEqual(reclaimedLine.reused, true);
+  assert.notEqual(reclaimedLine.studio, firstLine.studio);
+  const reclaimedRecord = JSON.parse(
+    fs.readFileSync(path.join(deadHome, 'workbench/studio-instance.json'), 'utf8'),
+  );
+  assert.equal(reclaimedRecord.pid, reclaimed.child.pid);
+  assert.equal(reclaimedRecord.port, Number(new URL(reclaimedLine.studio).port));
+});
+
+test('v4.1 WP1: #open=<project_key> opens that project directly', { timeout: 60000 }, async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, '直达项目');
+  const { key } = await post('open', { path: root });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(studio + '#open=' + key);
+  await page.locator('.project-name').filter({ hasText: '直达项目' }).waitFor();
+});
+
+test('v4.7 WP4.5: URL Hash routing persists active project tab across reload', { timeout: 60000 }, async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, '路由项目');
+  const { key } = await post('open', { path: root });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(studio);
+  await page.waitForFunction(() => location.hash === '#/workbench');
+  await page.goto(studio + '#open=' + key);
+  await page.locator('.project-name').filter({ hasText: '路由项目' }).waitFor();
+  await page.waitForFunction((k) => location.hash.startsWith(`#/p/${k}/`), key);
+  await page.locator('.primary-nav').getByRole('button', { name: '调研', exact: true }).click();
+  await page.waitForFunction((k) => location.hash === `#/p/${k}/discovery`, key);
+  await page.reload();
+  await page.locator('.project-name').filter({ hasText: '路由项目' }).waitFor();
+  await page.locator('.discovery-view').waitFor();
+  assert.equal(new URL(page.url()).hash, `#/p/${key}/discovery`);
+  await page.locator('.primary-nav').getByRole('button', { name: '验收', exact: true }).click();
+  await page.waitForFunction((k) => location.hash === `#/p/${k}/verify`, key);
+  await page.reload();
+  await page.locator('.verify-view').waitFor();
+  assert.equal(new URL(page.url()).hash, `#/p/${key}/verify`);
+  assert.ok(!page.url().includes(root));
+});
 
 test('local projects keep separate revisions, recent paths and pending transactions', async (t) => {
   const { post, root, other, home } = await start(t);
@@ -280,7 +840,7 @@ test('project list reads only registered, unchanged covers without opening a pro
   const { studio, root, other, home, post } = await start(t);
   install(root);
   install(other, '会议室');
-  fs.mkdirSync(home);
+  fs.mkdirSync(home, { recursive: true });
   const recent = path.join(home, 'recent.json');
   fs.writeFileSync(recent, JSON.stringify({ version: 1, paths: [root, other] }));
   const dir = path.join(other, 'pm');
@@ -380,19 +940,25 @@ test(
     assert.equal(await entry.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('.project-bar').count(), 0);
     await entry.dblclick();
+    await page.locator('.project-name').filter({ hasText: '预约' }).waitFor();
+    assert.deepEqual(await page.locator('.primary-nav button').allInnerTexts(), ['概览', '调研', '清单', '流程', '文档', '原型', '验收']);
+    assert.equal(await page.locator('.primary-nav [aria-current=page]:visible').innerText(), '概览');
+    await page.locator('.overview-view').waitFor();
+    // v4.2 WP1：任务状态机退居顶栏右侧「引擎 / 调试」入口，并保留任务详情兼容路由。
+    assert.equal(await page.locator('.primary-nav').getByRole('button', { name: '任务', exact: true }).count(), 0);
+    await page.locator('.engine-entry').click();
+    await page.locator('.engine-debug-note').waitFor();
+    assert.match(await page.locator('.engine-debug-note').innerText(), /主要面向 AI 宿主与排错/);
+    assert.equal(await page.locator('.engine-entry').getAttribute('aria-current'), 'page');
     await page.locator('.task-card').first().click();
     assert.equal(await page.locator('.acceptance-list li').count(), 2);
     assert.ok(await page.locator('.task-timeline [aria-current=step]').isVisible());
     await page.getByText('AI 执行流程').waitFor();
     await page.locator('.task-log').waitFor();
-    assert.deepEqual(await page.locator('.primary-nav button').allInnerTexts(), ['任务', '调研', '文档', '原型', '验收']);
-    assert.deepEqual(await page.locator('.task-nav button').allInnerTexts(), [
-      '任务列表',
-      '交付验收',
-      '研究与决策',
-      '执行记录',
-    ]);
-    assert.equal(await page.getByRole('button', { name: /切换项目|概览/ }).count(), 0);
+    assert.deepEqual(await page.locator('.primary-nav button').allInnerTexts(), ['概览', '调研', '清单', '流程', '文档', '原型', '验收']);
+    assert.equal(await page.locator('.task-nav').count(), 0);
+    assert.match(await page.locator('.task-brief').innerText(), /调研结论/);
+    assert.equal(await page.getByRole('button', { name: /切换项目/ }).count(), 0);
     assert.equal(await page.getByText(/新建需求|新建项目|新建迭代|复制 AI 指令/).count(), 0);
     const before = digest(root);
     await click('搜索项目');
@@ -400,8 +966,7 @@ test(
     await page.keyboard.press('Escape');
     await page.locator('dialog').waitFor({ state: 'hidden' });
     await click('文档');
-    await field('搜索文档').pressSequentially('用户可以');
-    await page.locator('.doc-card').click();
+    await page.locator('.prd-view[data-loaded="true"]').waitFor();
     assert.equal(await page.locator('.primary-nav [aria-current=page]:visible').innerText(), '文档');
     assert.equal(await page.locator('.task-nav').count(), 0);
     assert.equal(await page.locator('article script').count(), 0);
@@ -411,13 +976,14 @@ test(
     assert.equal(await page.locator('#doc-section-1').isVisible(), true);
     assert.equal(await page.locator('.doc-toc-link').nth(1).getAttribute('aria-current'), 'true');
     await page.goBack();
-    assert.equal(await field('搜索文档').inputValue(), '用户可以');
-    await click('任务');
-    for (const tab of ['交付验收', '研究与决策', '执行记录']) {
-      await click(tab);
-      assert.equal(await page.locator('.task-nav [aria-current]').innerText(), tab);
-      assert.equal(await page.locator('.primary-nav [aria-current]').innerText(), '任务');
-    }
+    await page.locator('.task-brief').waitFor();
+    await page.locator('.engine-entry').click();
+    await page.locator('.engine-debug-note').waitFor();
+    assert.equal(await page.locator('.task-nav').count(), 0);
+    await page.locator('.task-card').first().click();
+    await page.locator('.task-brief').waitFor();
+    await page.locator('.task-diagnostics > summary').click();
+    assert.equal(await page.locator('.task-diagnostics').evaluate((el) => el.open), true);
     await page.route('**/api/canvas', (r) => r.abort(), { times: 1 });
     await click('原型');
     await page.locator('.canvas-host .notice').waitFor();
@@ -460,7 +1026,7 @@ test(
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       });
-      assert.deepEqual([left, right, overflow], [0, 0, false]);
+      assert.deepEqual([left, right, overflow], [0, 0, false], `width=${width} host=${host}`);
       assert.equal(await boards.count(), 4);
       assert.ok(
         await boards.evaluateAll((items) =>
@@ -491,7 +1057,7 @@ test(
     await frame.locator('#pick[aria-pressed=true]').waitFor();
     await frame.frameLocator('.board:visible iframe').locator('.app-name').first().click();
     await frame.getByLabel('文字内容').fill('未保存的文字');
-    await click('任务');
+    await page.locator('.engine-entry').click();
     await page.locator('#toast').filter({ hasText: '请先保存' }).waitFor();
     assert.equal(await frame.getByLabel('文字内容').inputValue(), '未保存的文字');
     await frame.locator('#close').click();
@@ -760,302 +1326,4 @@ test('project state requires current tasks and evidence independently of session
   assert.equal(state([{ ...done, issues: ['invalid'] }]), 'review');
 });
 
-test(
-  'v4 WP3: pm-prototypes three-state slot host, third-party project tab and standalone canvas',
-  { timeout: 120000 },
-  async (t) => {
-    const { studio, root, home, post, dir } = await start(t);
-    install(root, '三态项目');
-    const proto = path.join(root, 'pm/artifacts/proto');
-    fs.mkdirSync(proto, { recursive: true });
-    fs.writeFileSync(path.join(proto, 'index.html'), '<!doctype html><h1 id="hero">三态画布</h1>');
-    const source = path.join(dir, 'slot-tab-plugin');
-    fs.mkdirSync(path.join(source, 'ui'), { recursive: true });
-    fs.writeFileSync(
-      path.join(source, 'plugin.json'),
-      JSON.stringify({
-        protocol: 2,
-        id: 'ext-slot',
-        name: '外部插槽',
-        version: '1.0.0',
-        scope: 'project',
-        pack: 'community',
-        runtime: { kind: 'slot' },
-        contributes: {
-          views: [
-            { id: 'panel', title: '外部面板', slot: 'project-tab', entry: 'ui/tab.html', order: 50, standalone: false },
-          ],
-        },
-      }),
-    );
-    fs.writeFileSync(path.join(source, 'ui/tab.html'), '<!doctype html><p>外部项目面板 就绪</p>');
-    await post('workbench_action', { tool: 'workbench_plugin_install', input: { source } });
-    const opened = await post('open', { path: root });
-    const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
-    const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(10000);
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.goto(studio);
-    await page.getByRole('heading', { name: '工作台' }).waitFor();
-    await page.locator('.wb-project-row').first().click();
-    await page.locator('.project-name').filter({ hasText: '三态项目' }).waitFor();
-    let names = await page.locator('.primary-nav button').allInnerTexts();
-    assert.deepEqual(names, ['任务', '调研', '文档', '原型', '验收', '外部面板']);
-    await page.getByRole('button', { name: '原型', exact: true }).click();
-    await page.locator('.canvas-host iframe.canvas-frame').first().waitFor({ timeout: 20000 });
-    await page.getByRole('button', { name: '外部面板', exact: true }).click();
-    const externalFrame = page.locator('.slot-tab iframe').first();
-    await externalFrame.waitFor();
-    assert.equal(await externalFrame.getAttribute('sandbox'), 'allow-scripts allow-forms');
-    await page.frameLocator('.slot-tab iframe').getByText('外部项目面板 就绪').waitFor();
-    await page.getByRole('button', { name: '任务', exact: true }).click();
-
-    await post('workbench_action', {
-      tool: 'workbench_plugin_set_enabled',
-      input: { id: 'pm-prototypes', enabled: false },
-    });
-    await page.reload();
-    await page.locator('.project-name').filter({ hasText: '三态项目' }).waitFor();
-    await page.waitForFunction(() => ![...document.querySelectorAll('.primary-nav button')].some((b) => b.textContent === '原型'));
-    names = await page.locator('.primary-nav button').allInnerTexts();
-    assert.equal(names.includes('原型'), false);
-    assert.deepEqual(names, ['任务', '调研', '文档', '验收', '外部面板']);
-    const denied = await post('canvas', { key: opened.key, dir: 'pm/artifacts/proto', embedded: true }, 400);
-    assert.match(denied.error, /PLUGIN_DISABLED|已禁用/);
-    await page.getByRole('button', { name: '文档', exact: true }).click();
-    await page.locator('.primary-nav [aria-current=page]').waitFor();
-
-    await post('workbench_action', {
-      tool: 'workbench_plugin_set_enabled',
-      input: { id: 'pm-prototypes', enabled: true },
-    });
-    await page.reload();
-    await page.locator('.project-name').filter({ hasText: '三态项目' }).waitFor();
-    await page.waitForFunction(() => [...document.querySelectorAll('.primary-nav button')].some((b) => b.textContent === '原型'));
-
-    // 独立态：即使工作台禁用了 pm-prototypes，独立 `pm-studio canvas` 仍正常启动。
-    await post('workbench_action', {
-      tool: 'workbench_plugin_set_enabled',
-      input: { id: 'pm-prototypes', enabled: false },
-    });
-    const child = spawn(bin, ['--root', root, 'canvas', 'pm/artifacts/proto', '--no-open'], {
-      env: { ...process.env, PM_STUDIO_HOME: home, PM_STUDIO_HOST: 'cli' },
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    t.after(() => child.kill());
-    const [line] = await once(createInterface({ input: child.stdout }), 'line');
-    const started = JSON.parse(line);
-    assert.match(started.canvas, /^http:\/\/127\.0\.0\.1:\d+\/$/);
-    assert.ok(started.boards >= 1);
-    child.kill();
-    assert.deepEqual(errors, []);
-  },
-);
-
-test(
-  'v4 WP5: PRD 0-token edit, lock, comment pin, command dispatch and AI review bar; discovery confidence board',
-  { timeout: 120000 },
-  async (t) => {
-    const { studio, root, post } = await start(t);
-    install(root, '调研项目');
-    const docPath = 'pm/artifacts/prd.md';
-    fs.mkdirSync(path.join(root, 'pm/artifacts'), { recursive: true });
-    fs.writeFileSync(
-      path.join(root, docPath),
-      '# 预约规则\n\n## [R01] 预约时段\n- **status**: decided\n- **source_refs**: rec-confirmed\n- **actor**: 用户\n- **precondition**: 已登录\n- **decision**: 可预约 9:00-18:00\n- **effect**: 选定时间段\n- **failure**: 未选时间不能提交\n\n## [R02] 取消规则\n取消需提前 1 小时，原说明保持可读。\n',
-    );
-    const record = (id, title, sourceKind, status, body) => ({
-      schema_version: 1,
-      id,
-      title,
-      kind: 'source',
-      status,
-      source_refs: [],
-      relations: [],
-      rationale: '',
-      revisit_when: null,
-      source: { kind: sourceKind, locator: 'https://example.test/' + id, captured_at: '2026-06-01', published_at: null, access_status: 'obtained' },
-      body,
-    });
-    const rev = call(root, 'project_open', {}).revision;
-    call(root, 'changes_prepare', {
-      operation_id: 'seed-discovery', expected_revision: rev, reason: '调研看板测试数据', artifacts: [],
-      records: [
-        record('rec-confirmed', '用户原话：工作日可预约', 'user_statement', 'accepted', '用户确认工作日可预约。'),
-        record('rec-external', '外部观察：竞品预约限制', 'external_observation', 'proposed', '竞品要求在 24 小时前取消。'),
-        record('rec-infer', '模型推断：高峰时段加价', 'model_inference', 'proposed', '基于历史流量的推断。'),
-        record('rec-infer2', '模型推断：短信提醒', 'model_inference', 'proposed', '可能需要短信提醒。'),
-      ],
-    });
-    call(root, 'changes_apply', { operation_id: 'seed-discovery-apply', expected_revision: rev, input: { id: 'seed-discovery' } });
-    const revAfterSeed = call(root, 'project_open', {}).revision;
-    await post('open', { path: root });
-
-    const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
-    const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(10000);
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.goto(studio);
-    await page.getByRole('heading', { name: '工作台' }).waitFor();
-    await page.locator('.wb-project-row').first().click();
-    await page.locator('.project-name').filter({ hasText: '调研项目' }).waitFor();
-
-    // 调研视图：三级置信度分栏、确认采纳、派单补研。
-    await page.getByRole('button', { name: '调研', exact: true }).click();
-    await page.locator('.discovery-board').waitFor();
-    assert.match(await page.locator('.discovery-column.discovery-confirmed').innerText(), /已确认事实/);
-    assert.match(await page.locator('.discovery-column.discovery-confirmed').innerText(), /用户原话：工作日可预约/);
-    assert.match(await page.locator('.discovery-column.discovery-external').innerText(), /外部实证观察/);
-    assert.match(await page.locator('.discovery-column.discovery-external').innerText(), /https:\/\/example\.test\/rec-external/);
-    assert.match(await page.locator('.discovery-column.discovery-inference').innerText(), /模型先验推断（待确认）/);
-    const inferCard = page.locator('.discovery-card[data-record-id="rec-infer"]');
-    await inferCard.getByRole('button', { name: '确认采纳为事实', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.discovery-card[data-record-id="rec-infer"] .chip')?.textContent.includes('已确认事实'));
-    const accepted = call(root, 'context_read', { id: 'rec-infer' });
-    assert.equal(accepted.record.status, 'accepted');
-    assert.notEqual(call(root, 'project_open', {}).revision, revAfterSeed);
-    const infer2 = page.locator('.discovery-card[data-record-id="rec-infer2"]');
-    await infer2.getByRole('button', { name: '派单向外补研', exact: true }).click();
-    await page.waitForTimeout(600);
-    const reqs = call(root, 'workbench_requests', { action: 'list', scope: 'project' });
-    assert.ok(reqs.requests.some((item) => (item.prompt || '').includes('rec-infer2')), JSON.stringify(reqs).slice(0, 500));
-    await page.getByRole('button', { name: '标记驳回 / 替代', exact: true }).first().click();
-    await page.waitForTimeout(300);
-
-    // PRD 视图：规则徽章、双击编辑自动保存、锁定、批注、⌘I 派单、AI 审阅浮条。
-    await page.getByRole('button', { name: '文档', exact: true }).click();
-    await page.locator('.doc-card').click();
-    await page.locator('.prd-view .prd-section').first().waitFor();
-    assert.ok(await page.locator('.prd-section[data-anchor="R01"] .prd-rule-badge').innerText() === '[R01]');
-    const body = page.locator('.prd-section[data-anchor="R01"] .prd-section-body');
-    await body.dblclick();
-    await page.locator('textarea.prd-editor').fill('新的预约时段说明：09:00-18:00 可预约');
-    await page.locator('textarea.prd-editor').press('Control+Enter');
-    await page.waitForFunction(() => document.querySelector('.prd-section[data-anchor="R01"]')?.textContent.includes('新的预约时段说明'));
-    await page.reload();
-    await page.locator('.prd-view .prd-section').first().waitFor();
-    await page.waitForFunction(() => document.querySelector('.prd-section[data-anchor="R01"]')?.textContent.includes('新的预约时段说明'));
-    // 编辑含子章节的父章节导语：必须只替换导语，绝不清空 R01/R02 子章节。
-    await page.locator('.prd-section').first().getByRole('button', { name: '编辑本节', exact: true }).click();
-    await page.locator('textarea.prd-editor').fill('这是父章节导语说明。');
-    await page.locator('textarea.prd-editor').press('Control+Enter');
-    await page.waitForFunction(() => document.querySelector('.prd-section')?.textContent.includes('这是父章节导语说明'));
-    const diskAfterParentEdit = fs.readFileSync(path.join(root, docPath), 'utf8');
-    assert.ok(diskAfterParentEdit.includes('这是父章节导语说明'));
-    assert.ok(diskAfterParentEdit.includes('## [R01] 预约时段') && diskAfterParentEdit.includes('## [R02] 取消规则'));
-    await page.locator('.prd-section[data-anchor="R01"]').getByRole('button', { name: '锁定条款', exact: true }).click();
-    await page.locator('.prd-section[data-anchor="R01"] .prd-lock').waitFor();
-    let blocked;
-    try {
-      call(root, 'doc_edit', { path: docPath, action: 'replace_section', anchor: 'R01', content: 'AI 不应写入' });
-    } catch (e) {
-      blocked = JSON.parse(e.stderr.toString());
-    }
-    assert.equal(blocked?.code, 'CLAUSE_LOCKED');
-    await page.locator('.prd-section[data-anchor="R01"]').getByRole('button', { name: '添加批注', exact: true }).click();
-    await page.getByLabel('批注内容').fill('这里需要确认时段边界');
-    await page.getByRole('button', { name: '保存批注', exact: true }).click();
-    await page.locator('.prd-section[data-anchor="R01"] .prd-comment-count').waitFor();
-    assert.match(await page.locator('.prd-section[data-anchor="R01"] .prd-comments').innerText(), /这里需要确认时段边界/);
-    await page.locator('.prd-section[data-anchor="R01"] .prd-section-body').click();
-    await page.keyboard.press('Meta+i');
-    await page.locator('.prd-request-dialog[open]').waitFor();
-    await page.getByLabel('派单指令').fill('把预约时段边界写清楚');
-    await page.getByRole('button', { name: '发送派单', exact: true }).click();
-    await page.waitForTimeout(500);
-    const afterDispatch = call(root, 'workbench_requests', { action: 'list', scope: 'project' });
-    assert.ok(afterDispatch.requests.some((item) => item.kind === 'doc' && item.target?.anchor === 'R01' && (item.prompt || '').includes('把预约时段边界写清楚')));
-    await page.getByRole('button', { name: '一键生成/更新规则契约', exact: true }).first().click();
-    await page.waitForTimeout(500);
-    assert.ok(fs.existsSync(path.join(root, 'pm/artifacts/prd.rules.json')));
-
-    // 外部模拟 AI 用 group_id 改未锁定 R02 -> 审阅浮条出现 -> 整轮撤回恢复原稿且保留人类已编辑 R01。
-    const beforeGroup = fs.readFileSync(path.join(root, docPath), 'utf8');
-    call(root, 'doc_edit', {
-      path: docPath, action: 'replace_section', anchor: 'R02',
-      content: 'AI 整轮改的取消规则', owner: 'ai', actor_id: 'agent-review', group_id: 'g-review',
-    });
-    await page.reload();
-    await page.locator('.prd-review-bar').waitFor();
-    assert.match(await page.locator('.prd-review-bar').innerText(), /g-review/);
-    await page.getByRole('button', { name: '整轮撤回', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.prd-section[data-anchor="R02"]')?.textContent.includes('取消需提前 1 小时'));
-    assert.match(await page.locator('.prd-section[data-anchor="R01"]').innerText(), /新的预约时段说明/);
-    assert.equal(await page.locator('.prd-review-bar').count(), 0);
-    assert.ok(beforeGroup.includes('取消需提前 1 小时'));
-
-    // 第二轮：采纳只清审阅态，不撤回内容。
-    call(root, 'doc_edit', {
-      path: docPath, action: 'replace_section', anchor: 'R02',
-      content: '采纳后保留的 AI 修改', owner: 'ai', actor_id: 'agent-review-2', group_id: 'g-review-2',
-    });
-    await page.reload();
-    await page.locator('.prd-review-bar').waitFor();
-    await page.getByRole('button', { name: '采纳（清除审阅态）', exact: true }).click();
-    await page.waitForFunction(() => !document.querySelector('.prd-review-bar'));
-    assert.match(await page.locator('.prd-section[data-anchor="R02"]').innerText(), /采纳后保留的 AI 修改/);
-    assert.deepEqual(errors, []);
-  },
-);
-
-test(
-  'v4 WP6: verify matrix, rule jump, prototype jump and retro record into context_search',
-  { timeout: 120000 },
-  async (t) => {
-    const { studio, root, post } = await start(t);
-    install(root, '验收项目');
-    fs.mkdirSync(path.join(root, 'pm/artifacts'), { recursive: true });
-    fs.writeFileSync(
-      path.join(root, 'pm/artifacts/verify-prd.md'),
-      '# 验收规则\n\n## [R01] 锁定期限\n- **status**: decided\n- **source_refs**: user\n- **actor**: 用户\n- **precondition**: 连续失败\n- **decision**: 锁定 30 分钟\n- **effect**: 拒绝登录\n- **failure**: 未达阈值不锁\n',
-    );
-    const proto = path.join(root, 'pm/artifacts/proto');
-    fs.mkdirSync(proto, { recursive: true });
-    fs.writeFileSync(path.join(proto, 'index.html'), '<!doctype html><h1 data-trace-ref="R01">验收原型</h1>');
-    await post('open', { path: root });
-
-    const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
-    const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(10000);
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.goto(studio);
-    await page.getByRole('heading', { name: '工作台' }).waitFor();
-    await page.locator('.wb-project-row').first().click();
-    await page.locator('.project-name').filter({ hasText: '验收项目' }).waitFor();
-    await page.getByRole('button', { name: '验收', exact: true }).click();
-    await page.locator('.verify-view .verify-matrix').waitFor();
-    const row = page.locator('.verify-rule-row[data-rule="R01"]');
-    await row.waitFor();
-    assert.match(await row.innerText(), /\[R01\]/);
-    assert.match(await row.innerText(), /锁定 30 分钟/);
-    await row.getByRole('button', { name: '[R01]', exact: true }).click();
-    await page.locator('.prd-section[data-anchor="R01"].prd-jump-target').waitFor();
-    assert.equal(await page.locator('.primary-nav [aria-current]').innerText(), '文档');
-    await page.getByRole('button', { name: '验收', exact: true }).click();
-    await page.locator('.verify-rule-row[data-rule="R01"]').waitFor();
-    await page.locator('.verify-rule-row[data-rule="R01"]').getByRole('button', { name: '查看原型', exact: true }).click();
-    await page.locator('.prototype-view').waitFor();
-    await page.getByRole('button', { name: '验收', exact: true }).click();
-    await page.locator('.verify-rule-row[data-rule="R01"]').waitFor();
-    await page.getByLabel('复盘标题').fill('登录锁定复盘');
-    await page.getByLabel('复盘内容').fill('登录锁定复盘：先明确定义失败阈值，再写异常恢复流程。');
-    await page.getByRole('button', { name: '沉淀为可复用经验', exact: true }).click();
-    await page.locator('.verify-notice').waitFor();
-    const found = call(root, 'context_search', { query: '登录锁定复盘', limit: 10, budget: 4000 });
-    assert.ok(JSON.stringify(found).includes('登录锁定复盘'), JSON.stringify(found).slice(0, 500));
-    await page.locator('.verify-rule-row[data-rule="R01"]').getByRole('button', { name: '一键发起修复派单', exact: true }).click();
-    await page.waitForTimeout(400);
-    const requests = call(root, 'workbench_requests', { action: 'list', scope: 'project' });
-    assert.ok(requests.requests.some((item) => item.source_plugin === 'pm-verify' && item.prompt.includes('[R01]')));
-    assert.deepEqual(errors, []);
-  },
-);
+await import('./project_studio_views.mjs');

@@ -7,7 +7,7 @@ use crate::{
     memory::{
         self, AccessStatus, KnowledgeRecord, RecordKind, RecordStatus, SourceKind, SourceMetadata,
     },
-    workspace::{ProjectConfig, ProjectMode, Workspace},
+    workspace::{GateMode, ProjectConfig, ProjectMode, Workspace},
 };
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,9 @@ pub fn prepare(
                 access_status: AccessStatus::Obtained,
             }),
             body: memory::serialize_record(&hit.record)?,
+            domain: None,
+            assets: Vec::new(),
+            template: None,
         });
     }
     records.push(KnowledgeRecord {
@@ -133,6 +136,9 @@ pub fn prepare(
         revisit_when: None,
         source: None,
         body: input.body,
+        domain: None,
+        assets: Vec::new(),
+        template: None,
     });
     let path = workspace.data_path(&format!("exports/{}.json", input.id));
     if workspace.exists(&path)? {
@@ -207,6 +213,7 @@ pub fn apply(root: &Path, id: &str) -> StudioResult<serde_json::Value> {
                     mode: ProjectMode::Project,
                     data_root: "pm-studio".into(),
                     personal_roots: vec![],
+                    gate_mode: GateMode::Fast,
                 },
             )?;
         }
@@ -278,6 +285,8 @@ fn save_plan(workspace: &Workspace, plan: &ExportPlan, operation: &str) -> Studi
         changes: vec![FileChange {
             path: workspace.data_path(&format!("exports/{}.json", plan.id)),
             content: serde_json::to_string_pretty(plan)?,
+            encoding: None,
+            deleted: false,
         }],
     })?;
     Ok(())

@@ -1,0 +1,350 @@
+// v4.5 WP2：项目首屏——本轮简报、待我拍板、待你验收与页面快捷地图。
+import { api } from './client.mjs';
+import { el, box, btn, small, chip } from './elements.mjs';
+import { confidenceOf, parseDecisionOptions, parseResearchRecord } from './discovery_view.mjs';
+import { screenshotForBoard } from './prd_view.mjs';
+import { openLightbox, closeLightbox } from './lightbox.mjs';
+import { announceReviewCartChange } from './review_cart.mjs';
+
+function cleanTitle(text) {
+  return String(text || '')
+    .replace(/^#+\s*/, '')
+    .replace(/^\[[^\]]+\]\s*/, '')
+    .trim();
+}
+
+function artifactTitle(data, artifact) {
+  const doc = (data.docs || []).find((item) => item.path === artifact.path);
+  if (doc?.title) return doc.title;
+  const design = (data.designs || []).find((item) => String(artifact.path || '').startsWith(String(item.dir || '') + '/'));
+  if (design?.title) return design.title;
+  if (artifact.kind === 'document') return (data.docs || [])[0]?.title || '产品需求文档';
+  return '交互原型';
+}
+
+function allBoardEntries(data) {
+  return (data.designs || []).flatMap((design) =>
+    (design.boards || []).filter((board) => !board.state).map((board) => ({ design, board })),
+  );
+}
+
+export function isColdStartOverview(data) {
+  const hasDocs = (data?.docs || []).length > 0;
+  const hasBoards = allBoardEntries(data).length > 0;
+  const hasArtifacts = (data?.artifacts || []).some((artifact) => artifact.kind);
+  return !hasDocs && !hasBoards && !hasArtifacts;
+}
+
+function boardShots(data) {
+  const seen = new Set();
+  const result = [];
+  for (const { design, board } of allBoardEntries(data)) {
+    const shot = screenshotForBoard(design, board, data);
+    if (!shot || seen.has(shot.hash)) continue;
+    seen.add(shot.hash);
+    result.push({
+      src: '/shot/' + data.key + '/' + shot.hash,
+      caption: board.title || board.file,
+      alt: board.title || board.file,
+      board,
+      design,
+    });
+  }
+  return result;
+}
+
+function anchorForBoard(data, file) {
+  const docs = data.docs || [];
+  for (const doc of docs) {
+    const lines = String(doc.body || '').split('\n');
+    let found = -1;
+    for (let index = 0; index < lines.length; index++) {
+      if (lines[index].includes('pm:board=') && lines[index].includes(file)) { found = index; break; }
+    }
+    if (found < 0) continue;
+    for (let index = found; index >= 0; index--) {
+      const heading = /^(#{1,6})\s+(.+)$/.exec(lines[index].trimStart());
+      if (!heading) continue;
+      const anchor = /\[([A-Za-z0-9_-]+)\]/.exec(heading[2])?.[1] || '';
+      return { path: doc.path, anchor };
+    }
+    return { path: doc.path, anchor: '' };
+  }
+  return docs[0] ? { path: docs[0].path, anchor: '' } : null;
+}
+
+export function overviewView(data, options = {}) {
+  const element = box('overview-view');
+  let notice = '';
+  let error = '';
+  let diffs = [];
+  let altFor = null;
+  let altText = '';
+  let busy = false;
+  let coldPrompt = '';
+  let coldSubdir = '';
+
+  const records = data.records || [];
+  const pendingDecisions = records.filter(({ record }) => record.status === 'proposed');
+  const allRules = new Set();
+  const coveredRules = new Set();
+  for (const artifact of data.artifacts || []) {
+    for (const rule of artifact.rules || []) if (rule?.id) allRules.add(rule.id);
+    for (const item of artifact.cases || []) {
+      for (const cover of item.covers || []) if (String(cover).startsWith('rule:')) coveredRules.add(String(cover).slice(5));
+    }
+  }
+  const covered = [...allRules].filter((id) => coveredRules.has(id)).length;
+  const boards = allBoardEntries(data);
+  const signed = (data.artifacts || []).filter((a) => a.human_signoff?.overall?.decision === 'approved' && !a.human_signoff.overall?.stale).length;
+  const pendingSign = Math.max(0, (data.artifacts || []).filter((a) => a.kind).length - signed);
+  const machinePassed = (data.artifacts || []).flatMap((a) => a.reports || []).filter((r) => r.status === 'passed').length;
+
+  function redrawNotice() {
+    if (notice) element.prepend(box('notice overview-notice', notice));
+    if (error) element.prepend(el('div', { className: 'notice recovery', role: 'alert' }, error));
+  }
+
+  async function decide(record, decision, rationale) {
+    if (busy) return;
+    busy = true;
+    try {
+      await api('record_decide', { key: data.key, id: record.id, decision, rationale });
+      notice = decision === 'accept' ? '已记下你的拍板：采纳当前方案' : '已记下你的拍板：改用新方案';
+      await options.onRefresh?.();
+    } catch (e) { error = e.message; render(); }
+    busy = false;
+  }
+
+  async function addResearch(record) {
+    if (busy) return;
+    busy = true;
+    try {
+      await api('review_cart_add', {
+        key: data.key, kind: 'decision_choice', action: 'research',
+        title: '待补研：' + String(record.title || '').replace(/^模型推断[^：:]*[：:]\s*/, ''),
+        summary: record.revisit_when || record.rationale || record.title,
+        record_id: record.id, source_ref: record.id,
+      });
+      announceReviewCartChange();
+      notice = '已加入「待补研问题」：下次同步给 AI 时联网补研';
+      render();
+    } catch (e) { error = e.message; render(); }
+    busy = false;
+  }
+
+  async function saveAlternative(record) {
+    if (!altText.trim() || busy) return;
+    busy = true;
+    try {
+      const rationale = altText.trim();
+      await api('record_decide', { key: data.key, id: record.id, decision: 'supersede', rationale });
+      await api('review_cart_add', { key: data.key, kind: 'decision_choice', title: '已拍板：' + record.title, summary: rationale, rationale, decision: 'supersede', record_id: record.id, source_ref: record.id });
+      announceReviewCartChange();
+      notice = '已记下你的新方案，并自动加入变更篮';
+      await options.onRefresh?.();
+    } catch (e) { error = e.message; render(); }
+    busy = false;
+  }
+
+  function decisionCard(entry) {
+    const record = entry.record;
+    const parsed = parseResearchRecord(record);
+    const card = el('article', 'overview-decision-card');
+    card.dataset.recordId = record.id;
+    card.append(
+      el('div', 'overview-decision-head', el('h3', '', parsed.subject), chip('AI 推断 · 待拍板', 'amber')),
+      el('p', 'overview-decision-summary', parsed.conclusions.slice(0, 2).join('；') || String(record.body || '').slice(0, 160)),
+    );
+    const preset = parseDecisionOptions(record);
+    const choices = box('overview-choices');
+    if (preset.length) {
+      for (const option of preset) {
+        const button = btn('', () => decide(record, option.recommended ? 'accept' : 'supersede', `选择${option.title}：${option.description}`), 'overview-choice' + (option.recommended ? ' recommended' : ''));
+        button.append(el('strong', '', option.title), el('span', '', option.description), option.recommended ? chip('AI 推荐', 'amber') : null);
+        choices.append(button);
+      }
+    } else {
+      choices.append(
+        btn('采纳当前推荐方案', () => decide(record, 'accept', '用户在概览页确认采纳当前推荐方案'), 'overview-choice overview-choice-accept'),
+        btn('改用其他方案', () => { altFor = record.id; altText = ''; render(); }, 'overview-choice overview-choice-alt'),
+        btn('暂不拍板，加入下轮补研清单', () => addResearch(record), 'overview-choice overview-choice-research'),
+      );
+    }
+    if (altFor === record.id) {
+      const area = el('textarea', { className: 'overview-alt-text', rows: 2, placeholder: '写下你希望采用的方案与理由', 'aria-label': '其他方案' });
+      area.value = altText;
+      area.oninput = () => (altText = area.value);
+      choices.append(box('overview-alt-form', area, btn('确认我的方案', () => saveAlternative(record), 'button primary'), btn('取消', () => { altFor = null; render(); }, 'link')));
+    }
+    card.append(choices);
+    return card;
+  }
+
+  function signoffQueue() {
+    const section = el('section', 'overview-section overview-signoff');
+    section.append(el('div', 'overview-section-head', el('h2', '', '待你验收'), small('点缩略图放大审阅，可原地通过或提意见')));
+    const artifacts = (data.artifacts || []).filter((a) => a.kind);
+    if (!artifacts.length) { section.append(box('empty', '当前没有待验收的交付物')); return section; }
+    const shots = boardShots(data);
+    const grid = box('overview-signoff-grid');
+    for (const artifact of artifacts) {
+      const title = artifactTitle(data, artifact);
+      const ok = artifact.human_signoff?.overall?.decision === 'approved' && !artifact.human_signoff.overall?.stale;
+      const card = el('article', 'overview-signoff-card');
+      card.dataset.artifactId = artifact.id;
+      const thumb = shots[artifact.kind === 'prototype' ? 0 : Math.min(1, shots.length - 1)];
+      const imageBox = box('overview-signoff-thumb');
+      if (thumb) {
+        const img = el('img', { src: thumb.src, alt: title, loading: 'lazy' });
+        const button = el('button', { type: 'button', className: 'overview-thumb-button', 'aria-label': '放大审阅：' + title });
+        button.append(img);
+        button.onclick = () => openLightbox({ images: shots, index: shots.indexOf(thumb), title: '原型截图审阅', onApprove: () => openArtifactSignoff(artifact, true), onReject: () => openArtifactSignoff(artifact, false), onEdit: () => closeLightbox() });
+        imageBox.append(button);
+      } else imageBox.append(small('暂无实拍截图'));
+      const action = el('button', { type: 'button', className: 'button secondary overview-signoff-action' }, ok ? '已签收' : '签收并通过');
+      action.disabled = ok;
+      action.onclick = () => openArtifactSignoff(artifact, true);
+      card.append(imageBox, el('div', 'overview-signoff-copy', el('h3', '', title), small(artifact.kind === 'prototype' ? boardCountForArtifact(artifact, data) + ' 个页面 · 已实拍' : '文档交付物'), chip(ok ? '已签收' : '待签收', ok ? 'green' : 'amber'), action));
+      grid.append(card);
+    }
+    section.append(grid);
+    return section;
+  }
+
+  function boardCountForArtifact(artifact, data) {
+    return Object.keys(artifact.pages || {}).length || (data.designs || []).reduce((sum, d) => sum + (d.boards || []).length, 0);
+  }
+
+  async function openArtifactSignoff(artifact, approve) {
+    try {
+      await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: approve ? 'approved' : 'rejected', comment: approve ? '概览页一键通过' : '需要修改' });
+      notice = approve ? '已签收：' + artifactTitle(data, artifact) : '已记下修改意见';
+      await options.onRefresh?.();
+    } catch (e) { error = e.message; render(); }
+  }
+
+  function pageStrip() {
+    const section = el('section', 'overview-section overview-pages');
+    section.append(el('div', 'overview-section-head', el('h2', '', '页面快捷地图'), small('从页面直接去对应的 PRD 章节，或打开画布继续微调')));
+    const strip = box('overview-page-strip');
+    for (const { design, board } of boards) {
+      const shot = screenshotForBoard(design, board, data);
+      const card = el('article', 'overview-page-card');
+      const shotBox = box('overview-page-shot');
+      if (shot) shotBox.append(el('img', { src: '/shot/' + data.key + '/' + shot.hash, alt: board.title || board.file, loading: 'lazy' }));
+      else shotBox.append(small('待补截图'));
+      const target = anchorForBoard(data, board.file);
+      const openPrd = btn('看这页 PRD', () => { if (target) options.go?.('doc', target.path, '', target.anchor); }, 'link overview-page-prd');
+      const openBoard = btn('打开画布', () => options.go?.('designs', design.dir, board.id || board.file), 'link overview-page-canvas');
+      card.append(shotBox, el('h3', '', board.title || board.file), el('div', 'overview-page-actions', openPrd, openBoard));
+      strip.append(card);
+    }
+    if (!boards.length) strip.append(box('empty', '还没有页面画板'));
+    section.append(strip);
+    return section;
+  }
+
+  function briefing() {
+    const rate = allRules.size ? Math.round((covered / allRules.size) * 100) : 0;
+    const section = el('section', 'overview-brief panel');
+    section.append(
+      el('div', 'overview-brief-kicker', '本轮简报'),
+      el('h2', '', '3 秒看懂这一轮交付'),
+      el('p', 'overview-brief-line', `调研结论 ${records.length} 条，待拍板 ${pendingDecisions.length} 项 · 规则覆盖 ${covered}/${allRules.size}（${rate}%）· 原型页面 ${boards.length} 个 · 待签收 ${pendingSign} 项 · 机器实测通过 ${machinePassed} 项`),
+    );
+    const metrics = box('overview-metrics');
+    for (const [labelText, value, note] of [
+      ['调研结论', String(records.length), `待拍板 ${pendingDecisions.length} 项`],
+      ['PRD 规则覆盖', `${covered}/${allRules.size}`, `${rate}% 有依据`],
+      ['原型页面', String(boards.length), '真实页面缩略图'],
+      ['验收签收', `${signed}/${signed + pendingSign}`, '人工签收独立于机器结果'],
+    ]) metrics.append(box('overview-metric', el('span', 'overview-metric-label', labelText), el('strong', '', value), small(note)));
+    section.append(metrics);
+    if (diffs.length) {
+      section.append(el('div', 'overview-change-callout', el('strong', '', `本轮变更提示：${diffs.length} 份文档有未同步改动`), btn('查看本轮变更', () => options.openReviewCart?.(), 'button secondary overview-change-button')));
+    } else {
+      section.append(el('div', 'overview-change-callout quiet', el('span', '', '相对上次同步：暂无未同步变更')));
+    }
+    return section;
+  }
+
+  function coldStartInstruction(kind) {
+    if (kind === 'new') {
+      const idea = coldPrompt.trim() || '一句话描述你想做的产品';
+      return `请作为 PM Studio 的产品经理，从 0 到 1 启动新产品：${idea}。先按 PM Studio 工作流完成调研、PRD、原型与验收。`;
+    }
+    const subdir = coldSubdir.trim();
+    return `请先用 pm-studio 的 project_adopt_scan 只读扫描存量项目${subdir ? '（相对子目录：' + subdir + '）' : ''}，再按「存量项目接入（轻量建档 + 按需懒接入）」只产出产品现状地图、存量设计 Token 基线与文档现状冲突拍板卡（0–3 张），不要全量重写老 PRD 或重画不改的老页面。`;
+  }
+
+  async function copyCold(text, message) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notice = message || '已复制给外部宿主的开局指令';
+    } catch {
+      notice = '请选中下方指令文字后手动复制';
+    }
+    render();
+  }
+
+  function coldStartCard() {
+    const card = el('section', 'overview-coldstart panel');
+    card.append(
+      el('div', 'overview-brief-kicker', '新项目从这里开始'),
+      el('h2', '', '先定方向，或先读懂已有的项目'),
+      small('还没有 PRD 和原型。选择一条路径，一键复制给外部宿主 Agent 开局。'),
+    );
+    const pathA = box('overview-coldstart-path overview-coldstart-new');
+    const inputA = el('input', { className: 'overview-cold-input', placeholder: '一句话说说你想做的产品…', 'aria-label': '一句话描述你的新产品' });
+    inputA.value = coldPrompt;
+    const previewA = el('textarea', { className: 'overview-coldstart-instruction', readOnly: true, rows: 2, 'aria-label': '新产品开局指令' });
+    previewA.value = coldStartInstruction('new');
+    previewA.textContent = previewA.value;
+    inputA.oninput = () => { coldPrompt = inputA.value; previewA.value = coldStartInstruction('new'); previewA.textContent = previewA.value; };
+    pathA.append(
+      el('h3', '', '路径 A · 从 0 到 1 启动新产品'),
+      small('一句话输入需求，一键复制给外部宿主的开局指令。'),
+      inputA,
+      box('overview-cold-actions', btn('复制开局指令', () => void copyCold(previewA.value, '已复制新产品开局指令'), 'button primary overview-coldstart-copy-a')),
+      previewA,
+    );
+    const pathB = box('overview-coldstart-path overview-coldstart-adopt');
+    const inputB = el('input', { className: 'overview-cold-input', placeholder: '存量项目相对子目录（可留空）', 'aria-label': '存量项目相对子目录（可留空）' });
+    inputB.value = coldSubdir;
+    const previewB = el('textarea', { className: 'overview-coldstart-instruction', readOnly: true, rows: 2, 'aria-label': '存量项目接入指令' });
+    previewB.value = coldStartInstruction('adopt');
+    previewB.textContent = previewB.value;
+    inputB.oninput = () => { coldSubdir = inputB.value; previewB.value = coldStartInstruction('adopt'); previewB.textContent = previewB.value; };
+    pathB.append(
+      el('h3', '', '路径 B · 接入已有存量项目（源码 / Axure HTML / 历史文档）'),
+      small('一键复制调用 project_adopt_scan 的 5 分钟轻量建档指令；可填相对子目录。'),
+      inputB,
+      box('overview-cold-actions', btn('复制存量接入指令', () => void copyCold(previewB.value, '已复制存量项目接入指令'), 'button secondary overview-coldstart-copy-b')),
+      previewB,
+    );
+    card.append(box('overview-coldstart-grid', pathA, pathB));
+    return card;
+  }
+
+  function render() {
+    if (!element.isConnected && element.childNodes.length) return;
+    element.replaceChildren();
+    if (isColdStartOverview(data)) element.append(coldStartCard());
+    element.append(briefing());
+    redrawNotice();
+    const decision = el('section', 'overview-section overview-decisions');
+    decision.append(el('div', 'overview-section-head', el('h2', '', '待你拍板'), small('选择题决策卡：点一项就能拍板，或加入下轮补研清单')));
+    if (pendingDecisions.length) decision.append(box('overview-decision-grid', pendingDecisions.map(decisionCard)));
+    else decision.append(box('empty', '没有待你拍板的开放分歧'));
+    element.append(decision);
+    element.append(signoffQueue());
+    element.append(pageStrip());
+  }
+
+  render();
+  Promise.all((data.docs || []).map((doc) => api('studio-doc-diff', { key: data.key, path: doc.path }).catch(() => null)))
+    .then((items) => { diffs = items.filter((item) => item?.has_diff); if (diffs.length) render(); })
+    .catch(() => {});
+  return { element, dispose() { closeLightbox(); } };
+}

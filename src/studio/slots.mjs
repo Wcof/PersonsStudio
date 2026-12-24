@@ -5,9 +5,13 @@ import { enabledPluginViews, createPluginFrame } from './plugin_host.mjs';
 
 // 仅插件目录尚未读回时的首帧降级（与内置默认权限一致）；数据到达后立即由真实 contributes 替换。
 export const FALLBACK_PROJECT_TABS = [
-  { id: 'tasks', title: '任务', slot: 'project-tab', entry: 'builtin:pm-tasks', order: 10, page: 'tasks' },
+  { id: 'overview', title: '概览', slot: 'project-tab', entry: 'builtin:pm-overview', order: 5, page: 'overview' },
+  { id: 'discovery', title: '调研', slot: 'project-tab', entry: 'builtin:pm-discovery', order: 10, page: 'discovery' },
+  { id: 'features', title: '清单', slot: 'project-tab', entry: 'builtin:pm-features', order: 14, page: 'features' },
+  { id: 'flows', title: '流程', slot: 'project-tab', entry: 'builtin:pm-flows', order: 17, page: 'flows' },
   { id: 'docs', title: '文档', slot: 'project-tab', entry: 'builtin:pm-documents', order: 20, page: 'docs' },
   { id: 'designs', title: '原型', slot: 'project-tab', entry: 'builtin:pm-prototypes', order: 30, page: 'designs' },
+  { id: 'verify', title: '验收', slot: 'project-tab', entry: 'builtin:pm-verify', order: 40, page: 'verify' },
 ];
 
 export function tabPage(view) {
@@ -21,6 +25,15 @@ export function projectTabs(plugins) {
     page: tabPage(view),
   }));
   return tabs.length ? tabs : FALLBACK_PROJECT_TABS;
+}
+
+// 引擎态视图（任务状态机、运行诊断）不进入人类主导航，只由顶栏次级「引擎 / 调试」入口进入。
+export function engineViews(plugins) {
+  if (!Array.isArray(plugins) || !plugins.length) return [];
+  return enabledPluginViews(plugins, 'project-engine').map((view) => ({
+    ...view,
+    page: tabPage(view),
+  }));
 }
 
 export function projectNav(tabs, selected, onGo) {

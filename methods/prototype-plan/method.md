@@ -22,6 +22,10 @@
 6. 生成前定义 business_rules、带 assertions 的 verification_cases 和可执行 steps，产物落盘后通过 artifact_register 登记；再使用随 Skill 分发的 verify-browser.mjs 或等价宿主执行器运行真实浏览器：整条旅程与非法输入、返回／刷新、角色边界；逐页键盘／焦点和可访问性；仅按已登记目标视口做布局测量和截图审阅。比较明确预期与实际结果，禁止 every(Boolean) 或固定 passed；视觉不能仅靠背景色／导航 CSS 通过。
 7. artifact_register 登记 plan、用例、输入摘要、supporting_files 和 prototype_pages。Scaffold 运行后导出路由 DOM，Pencil 使用可检查 HTML 导出并绑定设计文件。artifact_check 提交协议规定的逐项 JSON 执行证据及截图／日志。缺少真实执行时记录 unavailable，不声称高保真或已完成；修改产物后重新登记和检查。
 
+## 真实产品级原型硬反模式
+
+产品正文严禁写入 `FR-xx`、`数据来源：mock`、`本原型不引用任何外部图片`、`待确认：` 等工程批注；禁止在顶部强插巨型 12 步流程调试条。B 端后台必须具备真实侧栏 + 顶栏 + 筛选 / KPI / 内容区的合理屏效；SVG / 图表必须有明确高度容器防截断；多页切换必须同步导航激活态；演示状态切换收进低调悬浮小切换器或独立画板。`design_measure.design_warnings[]`（EMPTY_VIEWPORT_RATIO / BOTTOM_CLIPPED_ELEMENT / DEBUG_ANNOTATION_LEAK / STALE_NAV_ACTIVE）必须清零后再交付。
+
 ## 参考材料
 
 需要具体公式、字段或示例时，使用 method_read 的 reference 参数读取下列材料。参考原文中的 V1 调度、固定交付集合和路径约定属于历史版本。当前任务采用 TaskContract、NextAction 和本方法的步骤。

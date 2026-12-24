@@ -1,7 +1,10 @@
 import { showExport } from './export-panel.mjs';
 import { inspectElement } from './inspector.mjs';
 import { viewport, urlFor } from './viewport.mjs';
+import { selectionReview } from './selection-review.mjs';
+import { selectionActions } from './selection-actions.mjs';
 const $ = (id) => document.getElementById(id);
+const UPDATE_PULSE_MS = 2800;
 const aside = document.querySelector('aside'),
   section = aside.querySelector('section');
 const params = new URLSearchParams(location.hash.slice(1));
@@ -86,6 +89,7 @@ let sidebarCollapsed = false,
 const pending = () => Boolean(saving || notePending || inspector?.changed());
 let reported, initialFingerprint, pendingSelect = null;
 let generationRuns = [], dismissedGeneration = new Map(), userActivityAt = 0;
+let updatedLayerTimers = new Map();
 let followingAgentId = null, followedTargetKey = null, cursorsHidden = false;
 let eventSource = null, sseConnected = false;
 let refreshing = false, polling = false, pollTimer, lastSnapshotAt = 0;
@@ -99,6 +103,18 @@ let lastPickedSnippet = '';
 const collapsedLayers = new Set();
 let elementDockOpen = true;
 let leaveAction = null;
+let toolsIdleTimer = 0;
+let selectionBubbleExpanded = false;
+let selectionBubbleDragging = false;
+// 演示/试用悬浮胶囊：无鼠标移动 2.5 秒后淡出，任何移动立即唤醒。
+function scheduleToolsIdle() {
+  clearTimeout(toolsIdleTimer);
+  document.body.classList.remove('tools-idle');
+  if (view === 'demo' || view === 'trial')
+    toolsIdleTimer = setTimeout(() => document.body.classList.add('tools-idle'), 2500);
+}
+window.addEventListener('mousemove', scheduleToolsIdle, { passive: true });
+window.addEventListener('pointerdown', scheduleToolsIdle, { passive: true });
 // 父页只需知道能否离开当前原型。源文件、标注和预览消息均留在画布内。
 function syncStudio(error) {
   $('save-state').textContent = error ? '同步失败' : saving ? '保存中…' : inspector?.changed() ? '尚未保存' : '已同步';
@@ -168,12 +184,18 @@ const stage = viewport($('stage'), {
   userCamera: () => stopFollowing(),
   notePin: (id, n) => { active = id; $('page').value = id; feedback(); },
 });
-function status(message, error = false) {
+function status(message, error = false, duration = 2500, kind = '') {
   clearTimeout(timer);
   $('status').hidden = false;
   $('status').textContent = message;
   $('status').classList.toggle('error', error);
-  if (!error) timer = setTimeout(() => ($('status').hidden = true), 2500);
+  if (kind) $('status').dataset.kind = kind;
+  else delete $('status').dataset.kind;
+  if (!error)
+    timer = setTimeout(() => {
+      $('status').hidden = true;
+      delete $('status').dataset.kind;
+    }, duration);
 }
 function panel(title, resizeCamera = true) {
   const prevWidth = $('stage').clientWidth;
@@ -197,6 +219,7 @@ function panel(title, resizeCamera = true) {
   )
     stage.fit();
   syncStudio();
+  updateSelectionBubble();
 }
 function setMode(next) {
   mode = next;
@@ -214,6 +237,8 @@ function close(resizeCamera = true) {
   syncLayerSelection(null);
   stage.notes(data.notes);
   setMode(view === 'demo' || view === 'trial' ? 'select' : 'pick');
+  selectionBubbleExpanded = false;
+  updateSelectionBubble();
 }
 function askLeave(action) {
   if (saving) return status('正在保存，请稍后重试');
@@ -226,134 +251,22 @@ function discardPending() {
   status('已撤回未保存的修改');
   syncStudio();
 }
-let requestDialogTargets = null;
-function requestTargets() {
-  const targets = [];
-  const seen = new Set();
-  const add = (entry) => {
-    if (!entry || !entry.selector) return;
-    const key = (entry.file || active) + '|' + entry.selector;
-    if (seen.has(key)) return;
-    seen.add(key);
-    targets.push({
-      selector: entry.selector,
-      ...(Array.isArray(entry.path) ? { path: entry.path } : {}),
-      ...(entry.bounds ? { bounds: entry.bounds } : {}),
-      ...(entry.snippet ? { snippet: entry.snippet } : {}),
-    });
-  };
-  if (inspector) {
-    add({
-      file: inspector.cell?.file || active.split('?')[0],
-      selector: inspector.selector,
-      path: inspector.path,
-      bounds: inspector.geometry ? inspector.geometry() : null,
-      snippet: lastPickedSnippet || '',
-    });
-  }
-  for (const item of multiSelection) add({ ...item, snippet: item.outer || item.snippet || '' });
-  return targets;
-}
-function openRequestDialog(initial = '', preset = null) {
-  if (!data) return;
-  const targets = preset?.targets || requestTargets();
-  if (!targets.length) return status('请先选中 1 个以上元素，再按 ⌘I 向 AI 派单', true);
-  requestDialogTargets = { targets, file: preset?.file || active.split('?')[0], board_id: preset?.board_id || active };
-  $('request-target').textContent =
-    '将向 AI 派单：' + targets.length + ' 个元素 · ' + ($('page').selectedOptions[0]?.textContent || active);
-  $('request-prompt').value = initial || '';
-  $('request-error').textContent = '';
-  if (!$('request-dialog').open) $('request-dialog').showModal();
-  $('request-prompt').focus();
-  $('request-prompt').select();
-}
-$('request-cancel').onclick = () => $('request-dialog').close();
-$('request-form').onsubmit = async (e) => {
-  e.preventDefault();
-  const prompt = $('request-prompt').value.trim();
-  if (!prompt) {
-    $('request-error').textContent = '请填写指令内容';
-    $('request-prompt').focus();
-    return;
-  }
-  if (!requestDialogTargets) return;
-  try {
-    let snippet = requestDialogTargets.targets.map((t) => t.snippet || '').filter(Boolean).join('\n');
-    const enc = new TextEncoder();
-    while (enc.encode(snippet).length > 4096) snippet = snippet.slice(0, -1);
-    const created = await request('request', {
-      file: requestDialogTargets.file,
-      board_id: requestDialogTargets.board_id,
-      targets: requestDialogTargets.targets.map(({ snippet: _snippet, ...rest }) => rest),
-      prompt,
-      snippet,
-    });
-    $('request-dialog').close();
-    status('已向 AI 派单（' + created.id + '）');
-    await refresh(true);
-  } catch (error) {
-    $('request-error').textContent = error.message;
-  }
-};
-function openRequestFromNote(n) {
-  const board = data.boards.find((b) => b.id === n.id);
-  if (!board || !n.selector) return status('这条反馈没有锚定到可派单的元素');
-  openRequestDialog(n.message, {
-    targets: [{ selector: n.selector }],
-    file: board.file,
-    board_id: board.id,
-  });
-}
-async function requestAction(name, id) {
-  try {
-    await request(name, { id });
-    await refresh(true);
-  } catch (error) {
-    status(error.message, true);
-  }
-}
-function renderRequestUi() {
-  if (!data) return;
-  const dock = $('request-dock');
-  const activeRequests = (data.requests || []).filter((r) => r.status === 'pending' || r.status === 'claimed');
-  dock.hidden = !activeRequests.length;
-  if (activeRequests.length) {
-    const head = el('header'),
-      title = el('span', '画布指令 · ' + activeRequests.length);
-    head.append(title);
-    dock.replaceChildren(head);
-    for (const item of activeRequests.slice(0, 8)) {
-      const box = el('div');
-      box.className = 'request-item';
-      box.append(el('strong', (item.status === 'claimed' ? '已认领 · ' : '待认领 · ') + (item.actor || 'human')));
-      box.append(el('p', item.prompt));
-      const row = el('div');
-      row.className = 'request-actions';
-      row.append(button('取消指令', () => requestAction('request-cancel', item.id)));
-      if (item.status === 'claimed') row.append(button('释放重试', () => requestAction('request-release', item.id)));
-      row.append(button('复制指令', async () => {
-        try { await navigator.clipboard.writeText(item.prompt || ''); status('已复制指令'); }
-        catch { status('复制指令失败，请手动选择文本', true); }
-      }));
-      box.append(row);
-      dock.append(box);
-    }
-  }
-  const bar = $('review-bar');
-  const checkpoint = (data.checkpoints || []).find((c) => !c.undone && !c.dismissed);
-  bar.hidden = !checkpoint;
-  if (!checkpoint) return;
-  bar.replaceChildren();
-  const label = el('span', '● ' + (checkpoint.actor_name || 'AI') + ' · ' + (checkpoint.summary || 'AI 更新'));
-  const accept = button('采纳', () => save({ action: 'dismissCheckpoint', group_id: checkpoint.group_id }));
-  const rollback = button('整轮撤回', () => save({ action: 'undoGroup', group_id: checkpoint.group_id }));
-  if (checkpoint.rollback_available === false) {
-    rollback.disabled = true;
-    rollback.title = checkpoint.rollback_reason || '该轮次不可整轮撤回';
-  }
-  bar.append(label, accept, rollback);
-  if (checkpoint.rollback_available === false) bar.append(el('span', checkpoint.rollback_reason || '不可整轮撤回'));
-}
+const { expandSelectionBubble, hideSelectionBubbleBriefly, openRequestDialog, openRequestFromNote, renderRequestUi, updateSelectionBubble } = selectionReview({
+  $, button, current, el, embedded, refresh, request, save, stage, status, studio,
+  state: {
+    get data() { return data; },
+    get active() { return active; },
+    get view() { return view; },
+    get inspector() { return inspector; },
+    get lastPickedSnippet() { return lastPickedSnippet; },
+    get multiSelection() { return multiSelection; },
+    get selectionBubbleExpanded() { return selectionBubbleExpanded; },
+    expandBubble(value) { selectionBubbleExpanded = value; },
+    get selectionBubbleDragging() { return selectionBubbleDragging; },
+  },
+});
+window.addEventListener('scroll', hideSelectionBubbleBriefly, true);
+
 function update() {
   const humanHistory = data.history.filter((row) => (row.owner || 'human') === 'human');
   $('undo').disabled = !humanHistory.some((row) => !row.undone);
@@ -442,10 +355,14 @@ function renderLayers() {
       item.dataset.id = board.id;
       item.title = board.title + ' · ' + board.size.join(' × ');
       if (board.id === active) item.setAttribute('aria-current', 'true');
+      const updateDot = layerNode('span', 'board-update-dot', '');
+      updateDot.hidden = true;
+      updateDot.setAttribute('aria-hidden', 'true');
       item.append(
         layerNode('em', '', String(board.index).padStart(2, '0')),
         layerNode('span', 'layer-board-title', board.title),
         layerNode('span', 'board-agent-dots', ''),
+        updateDot,
       );
       item.onclick = () => {
         clearTimeout(boardClickTimer);
@@ -488,6 +405,7 @@ function renderLayers() {
   }
   $('layer-groups').replaceChildren(fragment);
   markActive();
+  syncUpdatedLayerMarks();
 }
 function syncLayers() {
   document.body.classList.toggle('layers-collapsed', !mobile.matches && sidebarCollapsed);
@@ -505,6 +423,7 @@ function paint(reload = false, changedFiles = null) {
   update();
   document.body.classList.toggle('presenting', view === 'demo');
   document.body.classList.toggle('trying', view === 'trial');
+  document.body.classList.toggle('single-board', data.boards.length === 1);
   $('trial-title').textContent = '试用 · ' + current().title;
   $('slide').textContent = $('page').selectedIndex + 1 + ' / ' + data.boards.length + '　' + current().title;
   for (const v of ['overview', 'single', 'demo', 'trial']) $(v).setAttribute('aria-pressed', v === view);
@@ -515,6 +434,7 @@ function paint(reload = false, changedFiles = null) {
   setMode(mode);
   syncElementDock();
   syncStudio();
+  scheduleToolsIdle();
 }
 function changeView(next, id = active) {
   if (pending()) return askLeave(() => changeView(next, id));
@@ -707,11 +627,29 @@ function syncLayerDots(activeRuns) {
     );
   }
 }
-function syncGeneration(runs = generationRuns) {
-  generationRuns = runs;
-  const ids = new Set(runs.map((run) => run.id));
-  for (const id of dismissedGeneration.keys()) if (!ids.has(id)) dismissedGeneration.delete(id);
-  const activeRuns = runs.filter((run) => {
+function syncUpdatedLayerMarks() {
+  for (const item of document.querySelectorAll('.layer-board')) {
+    const active = updatedLayerTimers.has(item.dataset.id);
+    item.classList.toggle('updated-pulse', active);
+    const dot = item.querySelector('.board-update-dot');
+    if (dot) dot.hidden = !active;
+  }
+}
+function markUpdatedLayers(ids) {
+  for (const id of ids) {
+    clearTimeout(updatedLayerTimers.get(id));
+    updatedLayerTimers.set(
+      id,
+      setTimeout(() => {
+        updatedLayerTimers.delete(id);
+        syncUpdatedLayerMarks();
+      }, UPDATE_PULSE_MS),
+    );
+  }
+  syncUpdatedLayerMarks();
+}
+function activeGenerationRuns(runs = generationRuns) {
+  return runs.filter((run) => {
     const ttl = Number.isSafeInteger(run.ttl_ms) ? run.ttl_ms : 60_000;
     return (
       ['begin', 'update'].includes(run.phase) &&
@@ -719,6 +657,19 @@ function syncGeneration(runs = generationRuns) {
       run.at > (dismissedGeneration.get(run.id) || 0)
     );
   });
+}
+function externalUpdateNotice(files, boards) {
+  const names = [...new Set(files.map((file) => file.split('/').pop()).filter(Boolean))];
+  const first = names.find((file) => /\.html?$/i.test(file)) || names[0] || '画板';
+  return boards.length > 1
+    ? `已同步外部更新：${first} 等 ${boards.length} 块画板`
+    : `已同步外部更新：${first}（1 块画板）`;
+}
+function syncGeneration(runs = generationRuns) {
+  generationRuns = runs;
+  const ids = new Set(runs.map((run) => run.id));
+  for (const id of dismissedGeneration.keys()) if (!ids.has(id)) dismissedGeneration.delete(id);
+  const activeRuns = activeGenerationRuns(runs);
   if (followingAgentId && !activeRuns.some((run) => run.id === followingAgentId)) {
     followingAgentId = null;
     followedTargetKey = null;
@@ -734,6 +685,45 @@ function syncGeneration(runs = generationRuns) {
     const file = followed && targetFileOf(followed);
     const key = followed && file ? followed.id + ':' + file : null;
     if (key && key !== followedTargetKey && stage.focusBoard(file)) followedTargetKey = key;
+  }
+}
+function showExternalChanges(changedFiles) {
+  // paint() 已把当前可见的 begin/update generation 落到 .generating；
+  // 有活跃多 Agent 动效的画板优先，不叠加外部更新脉冲。
+  const activeRuns = activeGenerationRuns();
+  const externalFiles = changedFiles.filter(
+    (file) =>
+      !activeRuns.some((run) =>
+        run.files.some((name) => name === file || !/\.html?$/i.test(name)),
+      ),
+  );
+  if (externalFiles.length) {
+    const boards = stage.pulseUpdated(externalFiles);
+    if (boards.length) {
+      markUpdatedLayers(boards.map((board) => board.id));
+      status(
+        externalUpdateNotice(externalFiles, boards),
+        false,
+        UPDATE_PULSE_MS,
+        'external-update',
+      );
+    }
+  }
+}
+function rememberSelection(changedFiles) {
+  if (
+    changedFiles?.length &&
+    inspector &&
+    !inspector.changed() &&
+    changedFiles.includes(inspector.cell.file)
+  ) {
+    pendingSelect = {
+      file: inspector.cell.file,
+      selector: inspector.selector ?? null,
+      path: inspector.path ?? null,
+      offset: inspector.offset ?? null,
+      id: active,
+    };
   }
 }
 async function refresh(force = false) {
@@ -752,33 +742,58 @@ async function refresh(force = false) {
       return status('原稿已更新。请保留草稿并刷新后再编辑', true);
     const changedFiles = data ? [...new Set([...Object.keys(data.hashes), ...Object.keys(fresh.hashes)])]
       .filter((file) => data.hashes[file] !== fresh.hashes[file]) : null;
-    if (
-      !force &&
-      changedFiles?.length &&
-      inspector &&
-      !inspector.changed() &&
-      changedFiles.includes(inspector.cell.file)
-    ) {
-      pendingSelect = {
-        file: inspector.cell.file,
-        selector: inspector.selector ?? null,
-        path: inspector.path ?? null,
-        offset: inspector.offset ?? null,
-        id: active,
-      };
-    }
+    if (!force) rememberSelection(changedFiles);
     initialFingerprint ??= fresh.fingerprint;
     data = fresh;
     generationRuns = fresh.generation;
     close(force);
     paint(force, changedFiles);
     $('status').hidden = true;
+    if (!force && changedFiles?.length && !['demo', 'trial'].includes(view)) {
+      showExternalChanges(changedFiles);
+    }
   } catch (e) {
     status('无法更新画布，' + e.message, true);
     if (!data) syncStudio('画布加载失败，请重试');
   } finally {
     refreshing = false;
   }
+}
+function reloadFileFrames(file) {
+  for (const cell of stage.cells()) {
+    if (cell.file !== file) continue;
+    cell.frame.dataset.ready = '';
+    cell.frame.src = cell.frame.dataset.href;
+  }
+}
+function restoreEditSelection(input, response) {
+  update();
+  pendingSelect = {
+    file: input.file,
+    selector: input.selectAfterPath ? null : (response.result?.selector ?? input.selector ?? null),
+    path: input.selectAfterPath ?? input.path ?? null,
+    offset: response.result?.offset ?? input.offset,
+    id: active,
+  };
+  reloadFileFrames(input.file);
+}
+function repaintAfterSave(input, prevHashes, prevBoardCount) {
+  const preserveOverviewCamera =
+    view === 'overview' &&
+    prevHashes &&
+    prevBoardCount === data.boards.length &&
+    !['reset', 'addBoard', 'deleteBoard'].includes(input.action);
+  const changedFiles = preserveOverviewCamera
+    ? [...new Set([...Object.keys(prevHashes), ...Object.keys(data.hashes)])].filter(
+        (file) => prevHashes[file] !== data.hashes[file],
+      )
+    : null;
+  close(!preserveOverviewCamera);
+  if (['note', 'resolve'].includes(input.action)) {
+    update();
+    feedback();
+  } else paint(false, changedFiles?.length ? changedFiles : null);
+  status('已保存到当前项目');
 }
 async function save(input) {
   if (saving) {
@@ -808,6 +823,16 @@ async function save(input) {
           }),
     });
     data = response;
+    if (input.inPlace === true) {
+      const offsets = response.offsets || {};
+      for (const cell of stage.cells()) {
+        if (cell.file !== input.file || !cell.frame.dataset.ready) continue;
+        cell.frame.contentWindow?.postMessage({ type: 'syncOffsets', offsets }, data.preview);
+      }
+      update();
+      status('已保存到当前项目');
+      return response;
+    }
     if ((input.action === 'insert' || input.action === 'duplicate') && data.inserted)
       pendingSelect = {
         ...data.inserted,
@@ -820,39 +845,13 @@ async function save(input) {
       return response;
     }
     if ((input.action === 'edit' || input.action === 'override') && input.autosave) {
-      update();
-      pendingSelect = {
-        file: input.file,
-        selector: input.selectAfterPath ? null : (response.result?.selector ?? input.selector ?? null),
-        path: input.selectAfterPath ?? input.path ?? null,
-        offset: response.result?.offset ?? input.offset,
-        id: active,
-      };
-      for (const cell of stage.cells())
-        if (cell.file === input.file) {
-          cell.frame.dataset.ready = '';
-          cell.frame.src = cell.frame.dataset.href;
-        }
+      restoreEditSelection(input, response);
       return response;
     }
-    const preserveOverviewCamera =
-      view === 'overview' &&
-      prevHashes &&
-      prevBoardCount === data.boards.length &&
-      !['reset', 'addBoard', 'deleteBoard'].includes(input.action);
-    const changedFiles = preserveOverviewCamera
-      ? [...new Set([...Object.keys(prevHashes), ...Object.keys(data.hashes)])].filter(
-          (file) => prevHashes[file] !== data.hashes[file],
-        )
-      : null;
-    close(!preserveOverviewCamera);
-    if (['note', 'resolve'].includes(input.action)) {
-      update();
-      feedback();
-    } else paint(false, changedFiles?.length ? changedFiles : null);
-    status('已保存到当前项目');
+    repaintAfterSave(input, prevHashes, prevBoardCount);
     return response;
   } catch (e) {
+    if (input.inPlace === true) reloadFileFrames(input.file);
     if (input.action === 'layout') paint();
     status(e.message + '。可按 Ctrl/Command+Z 撤回，或切换页面后确认不保存离开。', true);
     return null;
@@ -955,6 +954,12 @@ function syncElementDock() {
   if (changed) $('element-layers').replaceChildren(el('p', '正在读取当前画板的元素层级…'));
   if (cell?.frame.dataset.ready) cell.frame.contentWindow?.postMessage({ type: 'layers' }, data.preview);
 }
+function layerGlyph(tag) {
+  if (/^h[1-6]$/.test(tag)) return 'H';
+  if (['img', 'svg', 'canvas', 'video'].includes(tag)) return '▧';
+  if (tag === 'table') return '▦';
+  return ['p', 'span', 'label', 'strong', 'em', 'small', 'a'].includes(tag) ? 'T' : '◇';
+}
 function renderElementLayers(payload) {
   if (!layerPanel) return;
   layerPayload = payload;
@@ -986,8 +991,8 @@ function renderElementLayers(payload) {
     row.className = 'layer-row';
     row.dataset.path = key;
     if (item.selected || (inspector?.path && inspector.path.join('.') === key)) row.setAttribute('aria-current', 'true');
-    row.title = item.tag;
-    const tag = el('span', /^h[1-6]$|^(p|span|label)$/.test(item.tag) ? 'T' : item.tag === 'img' ? '▧' : '#');
+    row.title = item.technical || item.tag;
+    const tag = el('span', layerGlyph(item.tag));
     tag.className = 'layer-tag';
     const name = el('span', item.name);
     name.className = 'layer-name';
@@ -1032,8 +1037,11 @@ function renderElementLayers(payload) {
     };
     const toggle = (style) => {
       if (pending()) return status('请等待自动保存完成');
-      save({ action: Number.isInteger(item.offset) ? 'edit' : 'override', file: layerPanel.cell.file, hash: data.hashes[layerPanel.cell.file],
-        ...(Number.isInteger(item.offset) ? { offset: item.offset, tag: item.tag, template: item.template } : { selector: item.selector }), style });
+      const cell = layerPanel.cell;
+      // 先原地改 DOM 与图层状态，再后台写盘；不重载 iframe。
+      cell.frame.contentWindow?.postMessage({ type: 'patchStyle', path: item.path, style }, data.preview);
+      save({ action: Number.isInteger(item.offset) ? 'edit' : 'override', file: cell.file, hash: data.hashes[cell.file],
+        ...(Number.isInteger(item.offset) ? { offset: item.offset, tag: item.tag, template: item.template } : { selector: item.selector }), style, inPlace: true });
     };
     const visible = button(item.hidden ? '显示' : '隐藏', () => toggle({ visibility: item.hidden ? 'visible' : 'hidden' }));
     visible.className = 'layer-state';
@@ -1073,327 +1081,24 @@ function feedback() {
   }
   if (pending < data.notes.length) section.append(done);
 }
-function parseTranslate(value) {
-  if (!value || value === 'none') return { x: 0, y: 0 };
-  const [x = 0, y = 0] = String(value).split(' ').map((n) => parseFloat(n) || 0);
-  return { x, y };
-}
-function multiPanel() {
-  panel('多选对齐');
-  const items = multiSelection.filter((it) => it.selector || Number.isInteger(it.offset));
-  section.append(el('p', '已选择 ' + items.length + ' 个元素 · 一次 ⌘Z 可整组撤回'));
-  const row = el('div');
-  row.className = 'multi-actions';
-  const doAlign = (kind) => {
-    if (items.length < 2) return;
-    const xs = items.map((it) => it.geometry.x);
-    const ys = items.map((it) => it.geometry.y);
-    const rights = items.map((it) => it.geometry.x + it.geometry.width);
-    const bottoms = items.map((it) => it.geometry.y + it.geometry.height);
-    const ops = [];
-    for (const it of items) {
-      const t = parseTranslate(it.translate);
-      let dx = 0,
-        dy = 0;
-      if (kind === 'left') dx = Math.min(...xs) - it.geometry.x;
-      if (kind === 'center') dx = (Math.min(...xs) + Math.max(...rights)) / 2 - (it.geometry.x + it.geometry.width / 2);
-      if (kind === 'right') dx = Math.max(...rights) - (it.geometry.x + it.geometry.width);
-      if (kind === 'top') dy = Math.min(...ys) - it.geometry.y;
-      if (kind === 'middle') dy = (Math.min(...ys) + Math.max(...bottoms)) / 2 - (it.geometry.y + it.geometry.height / 2);
-      if (kind === 'bottom') dy = Math.max(...bottoms) - (it.geometry.y + it.geometry.height);
-      ops.push({
-        action: 'edit',
-        ...(it.selector ? { selector: it.selector } : { offset: it.offset, tag: it.tag }),
-        style: { translate: Math.round(t.x + dx) + 'px ' + Math.round(t.y + dy) + 'px' },
-      });
-    }
-    save({
-      action: 'batch',
-      file: current().file,
-      hash: data.hashes[current().file],
-      ops,
-      summary: '多选对齐',
-      group_id: 'human-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-    });
-  };
-  for (const [kind, label] of [['left', '左对齐'], ['center', '水平居中'], ['right', '右对齐'], ['top', '顶对齐'], ['middle', '垂直居中'], ['bottom', '底对齐']]) {
-    const b = el('button', label);
-    b.onclick = () => doAlign(kind);
-    row.append(b);
-  }
-  section.append(row);
-  const distRow = el('div');
-  distRow.className = 'multi-actions';
-  const doDistribute = (axis) => {
-    if (items.length < 3) return status('等距分布至少需要 3 个元素');
-    const sorted = [...items].sort((a, b) => (axis === 'h' ? a.geometry.x - b.geometry.x : a.geometry.y - b.geometry.y));
-    const size = (it) => (axis === 'h' ? it.geometry.width : it.geometry.height);
-    const start = axis === 'h' ? sorted[0].geometry.x : sorted[0].geometry.y;
-    const end = axis === 'h'
-      ? Math.max(...sorted.map((it) => it.geometry.x + it.geometry.width))
-      : Math.max(...sorted.map((it) => it.geometry.y + it.geometry.height));
-    const total = sorted.reduce((sum, it) => sum + size(it), 0);
-    const gap = (end - start - total) / (sorted.length - 1);
-    let cursor = start;
-    const ops = sorted.map((it) => {
-      const t = parseTranslate(it.translate);
-      const delta = cursor - (axis === 'h' ? it.geometry.x : it.geometry.y);
-      cursor += size(it) + gap;
-      return {
-        action: 'edit',
-        ...(it.selector ? { selector: it.selector } : { offset: it.offset, tag: it.tag }),
-        style: { translate: Math.round(t.x + (axis === 'h' ? delta : 0)) + 'px ' + Math.round(t.y + (axis === 'h' ? 0 : delta)) + 'px' },
-      };
-    });
-    save({
-      action: 'batch', file: current().file, hash: data.hashes[current().file], ops,
-      summary: '等距分布', group_id: 'human-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-    });
-  };
-  for (const [axis, label] of [['h', '水平分布'], ['v', '垂直分布']]) {
-    const b = el('button', label);
-    b.onclick = () => doDistribute(axis);
-    distRow.append(b);
-  }
-  section.append(distRow);
-  const group = el('button', '成组');
-  group.onclick = () => {
-    save({
-      action: 'group',
-      file: current().file,
-      hash: data.hashes[current().file],
-      targets: items.map((it) => (it.selector ? { selector: it.selector } : { offset: it.offset, tag: it.tag })),
-      group_id: 'human-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-    });
-  };
-  section.append(group);
-  const copy = el('button', '复制所选');
-  copy.onclick = () => {
-    copiedElements = items.map((it) => ({ html: it.outer, file: current().file }));
-    status('已复制 ' + items.length + ' 个元素');
-  };
-  section.append(copy);
-  const swatches = el('div');
-  swatches.className = 'properties token-swatches';
-  for (const token of (data.tokens || []).filter((t) => t.category === 'color').slice(0, 12)) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'token-swatch';
-    b.title = token.value;
-    const dot = document.createElement('span');
-    dot.className = 'token-dot';
-    dot.style.background = token.value;
-    const nm = document.createElement('span');
-    nm.className = 'token-name';
-    nm.textContent = token.name;
-    b.append(dot, nm);
-    b.onclick = () =>
-      save({
-        action: 'batch',
-        file: current().file,
-        hash: data.hashes[current().file],
-        ops: items.map((it) => ({
-          action: 'edit',
-          ...(it.selector ? { selector: it.selector } : { offset: it.offset, tag: it.tag }),
-          style: { color: 'var(' + token.name + ')' },
-        })),
-        summary: '批量样式 · ' + token.name,
-        group_id: 'human-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-      });
-    swatches.append(b);
-  }
-  section.append(swatches);
-}
-let copiedElements = null;
-async function deleteCurrentElement() {
-  const target = pendingLayerTarget || inspector;
-  if (!target || saving) return;
-  const { cell, offset, tag, selector } = target;
-  const file = cell.file;
-  const hash = data.hashes[file];
-  pendingLayerTarget = null;
-  inspector?.cancelDraft?.();
-  if (Number.isInteger(offset)) {
-    await save({ action: 'delete', file, hash, offset, tag });
-  } else if (selector) {
-    await save({ action: 'deleteOverride', file, hash, selector });
-  } else {
-    status('找不到这个元素的稳定选择器，暂时无法删除', true);
-  }
-}
-async function deleteMultiElements(file, items) {
-  if (!items?.length || saving) return;
-  const valid = items.filter((it) => Number.isInteger(it.offset) || typeof it.selector === 'string');
-  if (!valid.length) return;
-  const ordered = [...valid].sort((a, b) => (b.offset ?? -1) - (a.offset ?? -1));
-  const ops = ordered.map((it) =>
-    Number.isInteger(it.offset)
-      ? { action: 'delete', offset: it.offset, tag: it.tag }
-      : { action: 'deleteOverride', selector: it.selector },
-  );
-  multiSelection = [];
-  await save({
-    action: 'batch',
-    file,
-    hash: data.hashes[file],
-    ops,
-    summary: '删除 ' + ops.length + ' 个元素',
-    group_id: 'human-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-  });
-}
-async function deleteSelectedBoards() {
-  if (!data || saving) return;
-  if (pending()) return status('请先保存或取消当前修改');
-  const ids =
-    view === 'overview' && stage.selectedIds().length
-      ? stage.selectedIds()
-      : view === 'single' || boardFocused
-        ? [active]
-        : [];
-  if (!ids.length) return;
-  if (data.boards.length <= ids.length) {
-    status('不能删除最后一块画板', true);
-    return;
-  }
-  const res =
-    ids.length === 1
-      ? await save({ action: 'deleteBoard', id: ids[0] })
-      : await save({
-          action: 'batch',
-          ops: ids.map((id) => ({ action: 'deleteBoard', id })),
-          summary: '删除 ' + ids.length + ' 块画板',
-          group_id: 'human-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
-        });
-  if (!res) return;
-  if (!data.boards.some((b) => b.id === active)) active = data.boards[0].id;
-  if (view === 'overview') {
-    boardFocused = false;
-    stage.select([], true);
-  }
-  paint();
-  status('已删除画板，可按 Ctrl/Command+Z 撤回');
-}
-function copySelection() {
-  if (view === 'demo' || view === 'trial' || !inspector) return status('请先选中元素');
-  const cell = inspector.cell;
-  cell.frame.contentWindow?.postMessage({ type: 'copy-request', selector: inspector.selector, offset: inspector.offset }, data.preview);
-}
-function offsetPastedHtml(html) {
-  const m = String(html).match(/^<([a-z][\w:-]*)([^>]*)>/i);
-  if (!m) return html;
-  const attrs = m[2];
-  const sm = attrs.match(/\sstyle="([^"]*)"/i);
-  if (sm) {
-    return html.replace(sm[0], ' style="' + sm[1].replace(/;?\s*$/, '') + ';translate:16px 16px"');
-  }
-  return html.replace(m[0], '<' + m[1] + attrs + ' style="translate:16px 16px">');
-}
-function pasteSelection() {
-  if (!copiedElements?.length) return;
-  if (view === 'demo' || view === 'trial') return;
-  const file = current().file;
-  boardFocused = true;
-  const htmls = copiedElements.map((item) => (item.file === file ? offsetPastedHtml(item.html) : item.html));
-  if (htmls.length === 1) {
-    save({ action: 'insert', file, hash: data.hashes[file], html: htmls[0], dedupe_ids: true });
-    return;
-  }
-  save({
-    action: 'batch',
-    file,
-    hash: data.hashes[file],
-    ops: htmls.map((html) => ({ action: 'insert', file, html, dedupe_ids: true, position: 'append' })),
-    summary: '粘贴元素',
-  });
-}
+const { copySelection, deleteCurrentElement, deleteMultiElements, deleteSelectedBoards, multiPanel, pasteSelection, quickPanel, setClipboard } = selectionActions({
+  current, el, paint, panel, pending, request, save, section, stage, status,
+  state: {
+    get active() { return active; },
+    selectBoard(id) { active = id; },
+    get boardFocused() { return boardFocused; },
+    focusBoard(value) { boardFocused = value; },
+    get data() { return data; },
+    get inspector() { return inspector; },
+    get multiSelection() { return multiSelection; },
+    clearSelection() { multiSelection = []; },
+    get pendingLayerTarget() { return pendingLayerTarget; },
+    clearLayerTarget() { pendingLayerTarget = null; },
+    get saving() { return saving; },
+    get view() { return view; },
+  },
+});
 
-function quickPanel() {
-  if (view === 'demo' || view === 'trial') return;
-  panel('快捷元件', view !== 'overview');
-  section.append(el('p', '0 Token 快捷元件：点击后插入到当前画板中央，可继续拖动或改属性。'));
-  const grid = el('div');
-  grid.className = 'quick-grid';
-  const defs = [
-    ['text', '文字'],
-    ['box', '矩形'],
-    ['card', '卡片'],
-    ['button', '按钮'],
-    ['input', '输入框'],
-    ['badge', '标签'],
-    ['divider', '分割线'],
-  ];
-  const defaults = {
-    text: [240, 48, '新文本'],
-    box: [240, 120, ''],
-    card: [320, 180, ''],
-    button: [120, 40, '主要操作'],
-    input: [240, 40, '请输入内容'],
-    badge: [80, 32, '状态标签'],
-    divider: [300, 1, ''],
-  };
-  for (const [kind, name] of defs) {
-    const b = el('button', name);
-    b.type = 'button';
-    b.className = 'quick-card';
-    b.dataset.kind = kind;
-    b.onclick = () => addQuick(kind);
-    grid.append(b);
-  }
-  const imageLabel = el('label', '本地图片');
-  const imageInput = document.createElement('input');
-  imageInput.type = 'file';
-  imageInput.accept = 'image/png,image/jpeg,image/webp,image/gif,image/avif';
-  imageInput.id = 'quick-image';
-  imageInput.onchange = async () => {
-    const file = imageInput.files?.[0];
-    if (!file) return;
-    try {
-      const data = await new Promise((resolve, reject) => {
-        const fr = new FileReader();
-        fr.onload = () => resolve(String(fr.result));
-        fr.onerror = () => reject(fr.error);
-        fr.readAsDataURL(file);
-      });
-      const uploaded = await request('upload', { name: file.name, data });
-      await addQuick('image', { src: uploaded.path, alt: file.name });
-    } catch (error) {
-      status(error.message, true);
-    }
-  };
-  imageLabel.append(imageInput);
-  grid.append(imageLabel);
-  section.append(grid);
-}
-async function addQuick(kind, extra = {}) {
-  if (view === 'demo' || view === 'trial' || saving) return;
-  boardFocused = true;
-  const board = current();
-  const [width, height, text] = {
-    text: [240, 48, '新文本'],
-    box: [240, 120, ''],
-    card: [320, 180, ''],
-    button: [120, 40, '主要操作'],
-    input: [240, 40, '请输入内容'],
-    badge: [80, 32, '状态标签'],
-    divider: [300, 1, ''],
-    image: [280, 180, ''],
-  }[kind] || [200, 60, ''];
-  const x = Math.round(Math.max(0, board.size[0] / 2 - width / 2));
-  const y = Math.round(Math.max(0, board.size[1] / 2 - height / 2));
-  await save({
-    action: 'insert',
-    file: current().file,
-    hash: data.hashes[current().file],
-    kind,
-    text,
-    x,
-    y,
-    width,
-    height,
-    ...extra,
-  });
-  if (kind === 'text') status('已添加文字，可直接输入内容');
-}
 function theme() {
   panel('整套主题');
   section.append(el('p', '修改样式表或页面中的设计变量（颜色、字号、圆角、间距、字体、阴影），引用的画板同步更新。'));
@@ -1509,6 +1214,11 @@ window.addEventListener('message', (e) => {
   if (!data || !e.data || e.origin !== data.preview) return;
   const cell = stage.cells().find((c) => c.frame.contentWindow === e.source);
   if (!cell) return;
+  if (e.data.type === 'drag-state') {
+    selectionBubbleDragging = Boolean(e.data.active);
+    updateSelectionBubble();
+    return;
+  }
   if (e.data.type === 'ops' && Array.isArray(e.data.ops)) {
     if (saving) return;
     save({
@@ -1537,6 +1247,7 @@ window.addEventListener('message', (e) => {
     syncElementDock();
     multiSelection = Array.isArray(e.data.items) ? e.data.items : [];
     if (multiSelection.length > 1) multiPanel();
+    updateSelectionBubble();
     return;
   }
   if (e.data.type === 'wheel') {
@@ -1548,6 +1259,7 @@ window.addEventListener('message', (e) => {
       clientY: rect.top + e.data.clientY * stage.scale(),
       shiftKey: Boolean(e.data.shiftKey),
     });
+    hideSelectionBubbleBriefly();
     return;
   }
   if (e.data.type === 'board-select') {
@@ -1584,7 +1296,7 @@ window.addEventListener('message', (e) => {
     return;
   }
   if (e.data.type === 'copy-result' && Array.isArray(e.data.items)) {
-    copiedElements = e.data.items;
+    setClipboard(e.data.items);
     status('已复制 ' + e.data.items.length + ' 个元素');
     return;
   }
@@ -1609,7 +1321,7 @@ window.addEventListener('message', (e) => {
     return;
   }
   if (e.data.type === 'shortcut' && e.data.key === 'request') {
-    openRequestDialog();
+    if (!expandSelectionBubble()) openRequestDialog();
     return;
   }
   if (e.data.type === 'shortcut' && ['pick','hand','frame','rect','text','notes','layerlist','fit','undo','redo'].includes(e.data.key)) {
@@ -1729,7 +1441,11 @@ window.addEventListener('message', (e) => {
     const key = Number.isInteger(e.data.offset)
       ? 'offset:' + e.data.offset
       : 'selector:' + e.data.selector;
-    if (inspector?.cell === cell && inspector.key === key) return inspector.update(e.data);
+    if (inspector?.cell === cell && inspector.key === key) {
+      inspector.update(e.data);
+      updateSelectionBubble();
+      return;
+    }
     if (inspector?.changed()) {
       e.source.postMessage({ type: 'reset' }, data.preview);
       return status('请先保存或取消当前修改');
@@ -1744,6 +1460,8 @@ window.addEventListener('message', (e) => {
     panel('编辑元素', view !== 'overview');
     lastPickedSnippet = typeof e.data.outer === 'string' ? e.data.outer : '';
     inspector = inspectElement(cell, e.data, { section, el, button, save, close, note, status, syncStudio, tokens: data.tokens || [] });
+    selectionBubbleExpanded = false;
+    updateSelectionBubble();
     syncElementDock();
     syncLayerSelection(e.data.path);
     syncStudio();
@@ -1965,7 +1683,7 @@ window.onkeydown = (e) => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'i') {
     if (!editingField) {
       e.preventDefault();
-      openRequestDialog();
+      if (!expandSelectionBubble()) openRequestDialog();
       return;
     }
   }
@@ -2179,3 +1897,4 @@ const initialBoard = params.get('board');
 if (data?.boards.some((board) => board.id === initialBoard)) changeView('single', initialBoard);
 connectEvents();
 pollTimer = setTimeout(poll, 1200);
+setInterval(updateSelectionBubble, 250);

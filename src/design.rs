@@ -139,6 +139,7 @@ pub struct DesignReadInput {
 pub struct DesignEditInput {
     pub directory: String,
     /// 画布事务版本，当前为 1。
+    #[serde(default = "default_design_schema_version")]
     pub schema_version: u32,
     /// 全局修订号（默认全局校验模式必填；scope = "file" 时可省略）。
     #[serde(default)]
@@ -162,6 +163,10 @@ pub struct DesignEditInput {
     pub change: Value,
     /// 可选 Agent 身份；编辑落盘后自动在画布驱动该 Agent 光标与落盘 Diff Flash。
     pub actor: Option<ActorInput>,
+}
+
+fn default_design_schema_version() -> u32 {
+    1
 }
 
 /// 只运行程序随包模块，AI 与浏览器复用同一个原稿查询和事务所有者。
@@ -237,9 +242,9 @@ pub(crate) fn interact(root: &Path, input: Value, write: bool) -> StudioResult<V
             const project = openProject(root, input.directory);
             const change = input.change;
             const forbidden = ['revision','fingerprint','autosave','owner','_browser_unlock','_lock_budget_ms','force_locked'];
-            if (write && (!change || typeof change !== 'object' || Array.isArray(change) || forbidden.some(key => Object.hasOwn(change,key)))) throw Error('无效的编辑动作');
+            if (write && (!change || typeof change !== 'object' || Array.isArray(change) || forbidden.some(key => Object.hasOwn(change,key)))) throw Error('INVALID_INPUT：参数结构非法（design_edit.change 必须为对象且不得包含受保护字段）');
             const allowed = ['edit','override','insert','delete','deleteOverride','duplicate','color','editToken','editRule','deleteRule','syncComponent','reorder','reparent','group','ungroup','undo','redo','undoGroup','restore','layout','reset','note','resolve','addBoard','updateBoard','deleteBoard','batch'];
-            if (write && !allowed.includes(change.action)) throw Error('不支持的画布操作');
+            if (write && !allowed.includes(change.action)) throw Error('INVALID_INPUT：不支持的画布操作（change.action 须为 ' + allowed.join('/') + ' 等）');
             const result = write ? project.save({
                 ...change,
                 owner: 'ai',
@@ -263,7 +268,12 @@ pub(crate) fn interact(root: &Path, input: Value, write: bool) -> StudioResult<V
                   ...(input.include_html == null ? {} : { include_html: input.include_html }),
                 });
             process.stdout.write(JSON.stringify(result));
-          } catch (error) { console.error(error.message); process.exitCode = 1; }
+          } catch (error) {
+            let message = error.message;
+            if (write && !/^[A-Z_]+：/.test(message)) message = 'INVALID_INPUT：' + message;
+            console.error(message);
+            process.exitCode = 1;
+          }
         "#,
         ])
         .stdin(Stdio::piped())
@@ -292,15 +302,17 @@ pub(crate) fn interact(root: &Path, input: Value, write: bool) -> StudioResult<V
             "UNDO_CONFLICT",
             "ELEMENT_LOCKED",
             "GROUP_OWNERSHIP_MISMATCH",
+            "INVALID_INPUT",
         ]
         .into_iter()
         .find(|prefix| stderr.starts_with(&format!("{prefix}：")))
         .unwrap_or("DESIGN_CONFLICT");
-        return Err(StudioError::new(
-            code,
-            stderr,
-            "重新读取 design_read 或核对锁定与并发状态后再编辑",
-        ));
+        let next_action = if code == "INVALID_INPUT" {
+            "核对 change.action 与参数结构，或调 pm_tool_search(names:[\"design_edit\"], include_schema:true) 查看最小 JSON 示例"
+        } else {
+            "重新读取 design_read 或核对锁定与并发状态后再编辑"
+        };
+        return Err(StudioError::new(code, stderr, next_action));
     }
     let result: Value = serde_json::from_slice(&output.stdout)?;
 
@@ -784,8 +796,25 @@ fn write_generation_marker(
         .create(true)
         .truncate(false)
         .open(checked_path(root, &format!("{relative}/writing.lock"))?)?;
-    lock.try_lock()
-        .map_err(|_| StudioError::new("WORKSPACE_BUSY", "绘制状态正在更新", "稍后重试本批状态"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(error)
+                if matches!(error, std::fs::TryLockError::WouldBlock)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => {
+                return Err(StudioError::new(
+                    "WORKSPACE_BUSY",
+                    "绘制状态正在更新",
+                    "稍后重试本批状态",
+                ));
+            }
+        }
+    }
     let mut now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

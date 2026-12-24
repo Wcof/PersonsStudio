@@ -7,8 +7,9 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
+import { repo, setup, tmp } from './canvas-fixture.mjs';
 import { openProject } from '../src/canvas/project.mjs';
-import { catalog, digest, extractTokens as catalogExtractTokens, readGeneration } from '../src/canvas/catalog.mjs';
+import { catalog, digest, discover, extractTokens as catalogExtractTokens, readGeneration } from '../src/canvas/catalog.mjs';
 import { auditEditability } from '../.agents/skills/pm-studio/scripts/verify-editability.mjs';
 import {
   deleteElement,
@@ -19,8 +20,6 @@ import {
   editRule,
   editToken,
   deleteRule,
-  deduplicateFragmentIds,
-  stripRuntimeAttributes,
   extractTokens as sourceExtractTokens,
   insertElement,
   instrument,
@@ -33,16 +32,7 @@ import {
   validateFragment,
 } from '../src/canvas/source.mjs';
 
-const repo = path.resolve(import.meta.dirname, '..');
-const tmp = path.join(repo, '.tmp/canvas-tests');
 const skill = '.agents/skills/pm-studio';
-fs.mkdirSync(tmp, { recursive: true });
-function setup(t) {
-  const dir = fs.mkdtempSync(path.join(tmp, 'run-'));
-  fs.cpSync(path.join(repo, 'examples/room-booking'), path.join(dir, 'rooms'), { recursive: true });
-  t.after(() => fs.rmSync(dir, { recursive: true }));
-  return dir;
-}
 
 test('static source edits leave scripts, comments and unrelated attributes intact', () => {
   const html =
@@ -65,6 +55,54 @@ test('static source edits leave scripts, comments and unrelated attributes intac
     }),
     '<b>C&amp;D</b>',
   );
+});
+
+test('v4.6 WP1: in-place style save returns fresh path offsets for the next edit', (t) => {
+  const dir = setup(t);
+  const project = openProject(dir, 'rooms');
+  const file = 'index.html';
+  const html = fs.readFileSync(path.join(dir, 'rooms', file), 'utf8');
+  const items = sourceTree(html, { limit: 400 }).items;
+  const target = items.find((item) => item.tag === 'header');
+  const later = items.find((item) => item.offset > target.offset && item.tag === 'main');
+  assert.ok(target && later);
+  const saved = project.save({
+    ...project.snapshot(),
+    action: 'edit',
+    file,
+    hash: project.snapshot().hashes[file],
+    offset: target.offset,
+    tag: target.tag,
+    style: { visibility: 'hidden' },
+  });
+  assert.ok(saved.offsets, '保存响应必须携带重解析后的 path -> offset 映射');
+  assert.equal(typeof saved.offsets[target.path.join('.')], 'number');
+  const fresh = saved.offsets[later.path.join('.')];
+  assert.ok(Number.isInteger(fresh) && fresh > later.offset, '后续元素偏移必须随字节长度变化回填');
+  assert.throws(
+    () =>
+      project.save({
+        ...saved,
+        action: 'edit',
+        file,
+        hash: saved.hashes[file],
+        offset: later.offset,
+        tag: later.tag,
+        style: { color: '#000000' },
+      }),
+    /找不到指定偏移|未匹配到目标元素/,
+  );
+  const next = project.save({
+    ...saved,
+    action: 'edit',
+    file,
+    hash: saved.hashes[file],
+    offset: fresh,
+    tag: later.tag,
+    style: { color: '#000000' },
+  });
+  assert.ok(next.result.offset === fresh);
+  assert.match(fs.readFileSync(path.join(dir, 'rooms', file), 'utf8'), /visibility:\s*hidden/);
 });
 
 test('literal HTML templates keep text as data and reject ambiguous or invalid changes', () => {
@@ -892,9 +930,12 @@ test('MCP drawing updates only changed boards and clears independent feedback', 
   await draw('draw-c', 'update', ['index.html'], [{ file: 'index.html', selector: '#heading' }]);
   await frame.locator('h1[data-pm-generation]').waitFor();
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await draw('draw-c', 'update', ['index.html'], [{ file: 'index.html', selector: '#heading' }]);
+  // 连续更新时标题仍带旧标记，等第二条 MCP 消息对应的高亮挂载后再读取伪元素样式。
+  await draw('draw-c', 'update', ['index.html'], [{ file: 'index.html', selector: '#heading' }], { action: 'edit_text' });
   await frame.locator('h1[data-pm-generation]').waitFor();
-  assert.equal(await frame.locator('[data-pm-generation-target]').evaluate((node) => getComputedStyle(node, '::after').display), 'none');
+  const updatedTarget = frame.locator('[data-pm-generation-target][data-pm-action="edit_text"]');
+  await updatedTarget.waitFor();
+  assert.equal(await updatedTarget.evaluate((node) => getComputedStyle(node, '::after').display), 'none');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await draw('draw-c', 'end');
   // 隐式 CRUD 光标：仅调 design_edit(batch + actor) 自动在画布驱动紫色光标与落盘刷新
@@ -1756,325 +1797,4 @@ test('WP3 design_requests concurrent claim has exactly one winner and lease reas
   );
 });
 
-// ---------------------------------------------------------------------------
-// v3 真实 Chrome E2E（复核补强）
-// ---------------------------------------------------------------------------
-async function startCanvasUi(t, root) {
-  const proc = spawn(process.execPath, [path.join(repo, 'src/canvas/server.mjs'), '--root', root, '--no-open', '--', 'rooms']);
-  t.after(() => proc.kill());
-  const [line] = await once(createInterface({ input: proc.stdout }), 'line');
-  const { canvas, preview } = JSON.parse(line);
-  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
-  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(canvas);
-  await page.waitForTimeout(500);
-  return { proc, canvas, preview, browser, page };
-}
-async function waitPageFrame(page, substr) {
-  for (let i = 0; i < 60; i++) {
-    const f = page.frames().find((item) => item.url().includes(substr));
-    if (f) return f;
-    await page.waitForTimeout(200);
-  }
-  throw new Error('frame not found: ' + substr);
-}
-const frameNorm = async (fr, sel) =>
-  fr.locator(sel).first().evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    return [(r.left + r.width / 2) / innerWidth, (r.top + r.height / 2) / innerHeight];
-  });
-async function clickInFrame(page, fr, sel) {
-  const box = await page.locator('iframe:visible').first().boundingBox();
-  const n = await frameNorm(fr, sel);
-  await page.mouse.click(box.x + n[0] * box.width, box.y + n[1] * box.height);
-  await page.waitForTimeout(350);
-}
-
-test('v3 E2E: ⌘C/⌘V same-page and cross-page paste stay editable and deletable', { timeout: 120000 }, async (t) => {
-  const dir = setup(t);
-  fs.writeFileSync(
-    path.join(dir, 'rooms/other.html'),
-    '<!doctype html><html><head><meta charset="utf-8"><title>另一个页面</title></head><body><h1 class="app-name">另一个页面</h1></body></html>',
-  );
-  const { canvas, page } = await startCanvasUi(t, dir);
-  await page.locator('.board').first().dblclick();
-  await page.waitForTimeout(800);
-  let fr = page.frames().find((f) => f.url().includes('index.html'));
-  await clickInFrame(page, fr, '.app-name');
-  await page.keyboard.press('Control+c');
-  await page.waitForTimeout(250);
-  await page.keyboard.press('Control+v');
-  await page.waitForTimeout(900);
-  fr = await waitPageFrame(page, 'index.html');
-  const src = () => fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8');
-  assert.equal((src().match(/class="app-name"/g) || []).length, 2, 'same-page paste adds one copy');
-  assert.ok(src().includes('translate:16px 16px'), 'same-page paste offsets by 16px');
-  assert.ok(!/data-pm-source|data-pm-text|data-pm-template/.test(src()), 'pasted html strips runtime attributes');
-  // 粘贴后继续编辑与删除（粘贴会选中新元素并打开属性面板）
-  await page.waitForTimeout(500);
-  const textarea = page.getByLabel('文字内容');
-  if (await textarea.count()) {
-    await textarea.fill('粘贴后改字');
-    await page.waitForTimeout(800);
-    await waitPageFrame(page, 'index.html');
-    assert.ok(src().includes('粘贴后改字'));
-    await page.keyboard.press('Delete');
-    await page.waitForTimeout(800);
-    await waitPageFrame(page, 'index.html');
-  }
-  assert.equal((src().match(/class="app-name"/g) || []).length >= 1, true);
-  // 跨页：在 index 复制后再切回全部画板列表，进入 other.html 粘贴
-  await clickInFrame(page, await waitPageFrame(page, 'index.html'), '.app-name');
-  await page.keyboard.press('Control+c'); await page.waitForTimeout(200);
-  await page.locator('#back-to-boards').click();
-  await page.locator('.layer-board').filter({ hasText: '另一个页面' }).first().dblclick();
-  await page.waitForTimeout(800);
-  const other = page.frames().find((f) => f.url().includes('other.html'));
-  await other.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, bubbles: true })));
-  await page.waitForTimeout(900);
-  const osrc = fs.readFileSync(path.join(dir, 'rooms/other.html'), 'utf8');
-  assert.equal((osrc.match(/class="app-name"/g) || []).length, 2, 'cross-page paste copies subtree');
-  assert.ok(!/data-pm-source|data-pm-text/.test(osrc));
-});
-
-test('v3 E2E: 0-token flow — quick text, distribution, group/ungroup, token var -> editToken recolors', { timeout: 150000 }, async (t) => {
-  const dir = setup(t);
-  const { canvas, page } = await startCanvasUi(t, dir);
-  await page.locator('.board').first().dblclick(); await page.waitForTimeout(800);
-  let fr = page.frames().find((f) => f.url().includes('index.html'));
-  // 快捷元件 文字
-  await page.click('#quick'); await page.waitForTimeout(200);
-  await page.locator('.quick-card').filter({ hasText: '文字' }).click(); await page.waitForTimeout(800);
-  let html = fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8');
-  assert.match(html, /<p data-pm-added="1" style="margin:0;/);
-  // 让保存后的新 iframe 文档加载完成（新插的 p 出现在 DOM）再选。
-  fr = await waitPageFrame(page, 'index.html');
-  await fr.locator('[data-pm-added]').first().waitFor({ timeout: 5000 });
-  await page.waitForTimeout(200);
-  // 3 个元素多选 + 水平分布 + 成组
-  await page.keyboard.down('Shift');
-  await clickInFrame(page, fr, '.app-name'); await clickInFrame(page, fr, '#avatar'); await clickInFrame(page, fr, '#identity');
-  await page.keyboard.up('Shift'); await page.waitForTimeout(400);
-  assert.ok(await page.getByRole('button', { name: '水平分布' }).count());
-  await page.getByRole('button', { name: '水平分布' }).click(); await page.waitForTimeout(700);
-  html = fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8');
-  assert.ok(html.includes('translate:'), 'distribution writes translate styles');
-  await page.waitForTimeout(1200);
-  await page.keyboard.down('Shift');
-  fr = await waitPageFrame(page, 'index.html');
-  await clickInFrame(page, fr, '.app-name'); await clickInFrame(page, fr, '#avatar'); await clickInFrame(page, fr, '#identity');
-  await page.keyboard.up('Shift'); await page.waitForTimeout(300);
-  await page.getByRole('button', { name: '成组', exact: true }).click(); await page.waitForTimeout(1200);
-  html = fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8');
-  assert.ok(html.includes('data-pm-group="1"') && html.includes('pm-group'));
-  // 通过源码偏移选中刚生成的分组容器，出现解组按钮并点击
-  fr = await waitPageFrame(page, 'index.html');
-  const groupOffset = await fr.evaluate(() => {
-    const el = document.querySelector('[data-pm-group]');
-    return el ? Number(el.dataset.pmSource) : null;
-  });
-  assert.ok(Number.isInteger(groupOffset));
-  await page.evaluate((offset) => [...document.querySelectorAll('iframe')].find((f) => f.getClientRects().length > 0).contentWindow.postMessage({ type: 'select', offset }, '*'), groupOffset);
-  await page.waitForTimeout(500);
-  const ungroupBtn = page.getByRole('button', { name: '解组', exact: true });
-  assert.ok(await ungroupBtn.count(), 'ungroup button exposed for selected group');
-  await ungroupBtn.click(); await page.waitForTimeout(700);
-  html = fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8');
-  assert.ok(!html.includes('data-pm-group="1"'));
-  // Token 色块：绑定 --brand 到文字色，然后 AI editToken 联动变色
-  fr = await waitPageFrame(page, 'index.html');
-  await clickInFrame(page, fr, '.app-name'); await page.waitForTimeout(200);
-  assert.ok(await page.locator('.token-swatch').count());
-  await page.locator('.token-swatch').filter({ hasText: '--brand' }).first().click(); await page.waitForTimeout(700);
-  html = fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8');
-  assert.ok(html.includes('var(--brand)'), 'token swatch writes var(--token)');
-  const { openProject: openProjectForToken } = await import('../src/canvas/project.mjs');
-  const proj = openProjectForToken(dir, 'rooms');
-  const snap = proj.snapshot();
-  const token = snap.tokens.find((x) => x.name === '--brand' && x.category === 'color');
-  assert.ok(token);
-  proj.save({ ...snap, action: 'editToken', file: token.file, offset: token.offset, value: '#123456', hash: snap.hashes[token.file] });
-  // 等画布轮询刷新后读计算色
-  let color = '';
-  for (let i = 0; i < 40; i++) {
-    const f = page.frames().find((x) => x.url().includes('index.html'));
-    if (f) color = await f.locator('.app-name').evaluate((el) => getComputedStyle(el).color).catch(() => '');
-    if (color === 'rgb(18, 52, 86)') break;
-    await page.waitForTimeout(250);
-  }
-  assert.equal(color, 'rgb(18, 52, 86)', 'computed color follows editToken: ' + color);
-});
-
-test('v3 E2E: overview z>=0.45 inline element editing and Esc back to board arrangement', { timeout: 90000 }, async (t) => {
-  const dir = setup(t);
-  const { page } = await startCanvasUi(t, dir);
-  await page.locator('.board').first().locator('.label').click(); await page.waitForTimeout(200);
-  for (let i = 0; i < 20; i++) {
-    const z = parseInt((await page.locator('#zoom').innerText()).replace('%', ''), 10);
-    if (z >= 45) break;
-    await page.click('#plus'); await page.waitForTimeout(100);
-  }
-  const z = parseInt((await page.locator('#zoom').innerText()).replace('%', ''), 10);
-  assert.ok(z >= 45, 'zoom at least 45%: ' + z);
-  // 把放大后的画板平移到 stage 可见区域（空格拖动）。
-  await page.keyboard.down('Space');
-  await page.mouse.move(900, 500); await page.mouse.down();
-  await page.mouse.move(1400, 800, { steps: 8 }); await page.mouse.up();
-  await page.keyboard.up('Space'); await page.waitForTimeout(300);
-  await page.locator('.board').first().locator('.label').click(); await page.waitForTimeout(300);
-  const fr = page.frames().find((f) => f.url().includes('index.html'));
-  const box = await page.locator('iframe:visible').first().boundingBox();
-  const n = await frameNorm(fr, '.app-name');
-  const px = box.x + n[0] * box.width, py = box.y + n[1] * box.height;
-  await page.mouse.click(px, py); await page.waitForTimeout(500);
-  assert.ok((await page.locator('aside').innerText()).includes('编辑元素'), 'overview inline opens element inspector');
-  const textarea = page.getByLabel('文字内容');
-  if (await textarea.count()) {
-    await textarea.fill('总览直编标题');
-    await page.waitForTimeout(800);
-    assert.ok(fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8').includes('总览直编标题'));
-  }
-  await page.evaluate(() => document.activeElement?.blur());
-  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
-  assert.ok(await page.locator('aside').isHidden());
-  assert.equal(await page.locator('#stage').getAttribute('data-mode'), 'pick');
-});
-
-test('Figma interaction fix: floating left sidebar context switch, direct drag at fit zoom (<45%), Backspace element & board delete', { timeout: 120000 }, async (t) => {
-  const dir = setup(t);
-  const file = path.join(dir, 'rooms/index.html');
-  const { canvas, page } = await startCanvasUi(t, dir);
-  // 1. 不存在《编辑当前画板》按钮，默认即为 pick 直编模式；左侧悬浮窗默认可见且在全局态展示画板名称
-  assert.equal(await page.locator('#home-edit').count(), 0);
-  assert.equal(await page.getByText('编辑当前画板').count(), 0);
-  assert.equal(await page.locator('#stage').getAttribute('data-mode'), 'pick');
-  assert.ok(await page.locator('#layers').isVisible());
-  assert.ok(await page.locator('#boards-head').isVisible());
-  assert.ok(await page.locator('#layer-groups').isVisible());
-  assert.ok(await page.locator('#element-dock').isHidden());
-  const layerStyle = await page.locator('#layers').evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { left: cs.left, radius: cs.borderTopLeftRadius };
-  });
-  assert.equal(layerStyle.left, '12px');
-  assert.equal(layerStyle.radius, '12px');
-
-  // 2. 在 4 画板总览默认 Fit 缩放（<45%）下，无需点选画板或进单页，直接拖拽画板内元素即可移位保存
-  const z = parseInt((await page.locator('#zoom').innerText()).replace('%', ''), 10);
-  assert.ok(z < 45, '4-board fit zoom is under 45%: ' + z);
-  let fr = await waitPageFrame(page, 'state=schedule');
-  await fr.locator('.app-name').waitFor();
-  const boardBox = await page.locator('.board[data-id="index.html?state=schedule"] iframe').boundingBox();
-  const norm = await frameNorm(fr, '.app-name');
-  const startX = boardBox.x + norm[0] * boardBox.width;
-  const startY = boardBox.y + norm[1] * boardBox.height;
-  const directDragSaved = page.waitForResponse((r) => r.url() === canvas + 'save');
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX + 24, startY + 12, { steps: 6 });
-  await page.mouse.up();
-  assert.ok((await directDragSaved).ok());
-  assert.match(fs.readFileSync(file, 'utf8'), /class="app-name" style="translate:/);
-
-  // 聚焦到画板内元素后，左侧悬浮窗自动切换为该画板内的元素树
-  await page.locator('#element-dock').waitFor({ state: 'visible' });
-  assert.ok(await page.locator('#boards-head').isHidden());
-  assert.equal(await page.locator('#focused-board-title').innerText(), '会议室日程');
-  await page.locator('#element-layers .layer-row').first().waitFor();
-
-  // 3. 在全局画布态选中元素（包括从左侧图层树点击元素后焦点在外层 button 上），按 Backspace 直接删除元素
-  fr = await waitPageFrame(page, 'state=schedule');
-  await fr.locator('#today').waitFor();
-  await page.locator('#element-layers .layer-row').filter({ hasText: '今天' }).first().click();
-  await page.locator('aside').waitFor({ state: 'visible' });
-  const delElemSaved = page.waitForResponse((r) => r.url() === canvas + 'save');
-  await page.keyboard.press('Backspace');
-  assert.ok((await delElemSaved).ok());
-  assert.ok(!fs.readFileSync(file, 'utf8').includes('id="today"'), 'Backspace deleted element in overview');
-
-  // 4. 点击「← 画板」返回全局画板名称列表；点击画板标题聚焦画板后按 Backspace 删除该状态画板，且可 Undo 恢复
-  await page.locator('#back-to-boards').click();
-  assert.ok(await page.locator('#boards-head').isVisible());
-  assert.ok(await page.locator('#element-dock').isHidden());
-  assert.equal(await page.locator('.board').count(), 4);
-  await page.locator('.board[data-id="index.html?state=records"] .label').click();
-  assert.ok(await page.locator('#element-dock').isVisible());
-  assert.equal(await page.locator('#focused-board-title').innerText(), '管理记录');
-  const delBoardSaved = page.waitForResponse((r) => r.url() === canvas + 'save');
-  await page.keyboard.press('Backspace');
-  assert.ok((await delBoardSaved).ok());
-  await page.waitForFunction(() => document.querySelectorAll('.board').length === 3);
-  assert.equal(await page.locator('#boards-head').isVisible(), true);
-  assert.equal(await page.locator('#layer-count').innerText(), '3 块');
-  const undoBoardSaved = page.waitForResponse((r) => r.url() === canvas + 'save');
-  await page.locator('#undo').click();
-  assert.ok((await undoBoardSaved).ok());
-  await page.waitForFunction(() => document.querySelectorAll('.board').length === 4);
-
-  // 5. 直接在全局画板 iframe 内点击元素后（焦点在 iframe 内）按 Backspace 同样立即删除
-  fr = await waitPageFrame(page, 'state=schedule');
-  await fr.locator('#create').waitFor();
-  const createNorm = await frameNorm(fr, '#create');
-  const scheduleBox = await page.locator('.board[data-id="index.html?state=schedule"] iframe').boundingBox();
-  await page.mouse.click(scheduleBox.x + createNorm[0] * scheduleBox.width, scheduleBox.y + createNorm[1] * scheduleBox.height);
-  await page.locator('aside').waitFor({ state: 'visible' });
-  const delInIframeSaved = page.waitForResponse((r) => r.url() === canvas + 'save');
-  await page.keyboard.press('Backspace');
-  assert.ok((await delInIframeSaved).ok());
-  assert.ok(!fs.readFileSync(file, 'utf8').includes('id="create"'), 'Backspace inside iframe deleted #create');
-});
-
-test('v3 E2E: ⌘I request → claim → batch → review bar whole-round rollback', { timeout: 150000 }, async (t) => {
-  const dir = setup(t);
-  const { canvas, page } = await startCanvasUi(t, dir);
-  await page.locator('.board').first().dblclick(); await page.waitForTimeout(800);
-  let fr = page.frames().find((f) => f.url().includes('index.html'));
-  await clickInFrame(page, fr, '.app-name');
-  await page.keyboard.press('Control+i'); await page.waitForTimeout(200);
-  assert.ok(await page.locator('#request-dialog').evaluate((el) => el.open));
-  await page.locator('#request-prompt').fill('把标题改短'); await page.waitForTimeout(100);
-  const waitReq = page.waitForResponse((r) => r.url() === canvas + 'request');
-  await page.click('#request-submit');
-  const reqRes = await waitReq; assert.ok(reqRes.ok());
-  await page.waitForTimeout(500);
-  assert.ok(await page.locator('#request-dock').isVisible());
-  assert.ok(await page.getByRole('button', { name: '复制指令' }).count());
-  const state = await (await fetch(canvas + 'state')).json();
-  assert.equal(state.requests.length, 1);
-  const req = state.requests[0];
-  assert.equal(req.status, 'pending');
-  assert.ok(Buffer.byteLength(req.snippet || '') <= 4096 && req.snippet.includes('<span'), 'snippet has cleaned real html');
-  assert.ok(!req.snippet.includes('data-pm-source'));
-  const bin = process.env.PM_STUDIO_BIN || path.join(repo, 'target/debug/pm-studio');
-  const call = (tool, input) => JSON.parse(execFileSync(bin, ['--root', dir, 'call', tool, '--input', JSON.stringify(input)]).toString());
-  const claimed = call('design_requests', { directory: 'rooms', action: 'claim', id: req.id, actor: 'agent-e2e', run_id: 'run-e2e' });
-  assert.equal(claimed.request.status, 'claimed');
-  const gedited = call('design_edit', {
-    directory: 'rooms', schema_version: 1, scope: 'file', file_hashes: { [req.file]: claimed.file_hash },
-    group_id: 'grp-e2e-1', actor: { id: 'agent-e2e', name: 'E2E Agent', color: '#2F6BFF' },
-    change: { action: 'batch', ops: [{ action: 'edit', file: 'index.html', selector: '.app-name', text: '已改标题' }] },
-  });
-  assert.equal(gedited.group_id, 'grp-e2e-1');
-  call('design_requests', { directory: 'rooms', action: 'complete', id: req.id, run_id: 'run-e2e', group_id: 'grp-e2e-1', note: '改好了' });
-  await page.waitForFunction(() => !document.getElementById('review-bar').hidden, null, { timeout: 8000 });
-  assert.match(await page.locator('#review-bar').innerText(), /E2E Agent/);
-  await page.locator('#review-bar').getByRole('button', { name: '整轮撤回' }).click();
-  await page.waitForTimeout(800);
-  assert.ok(!fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8').includes('已改标题'));
-  assert.ok(fs.readFileSync(path.join(dir, 'rooms/index.html'), 'utf8').includes('会议室预约'));
-});
-
-
-test('v3 fix: paste fragments strip runtime attributes and dedupe ids', () => {
-  const html = '<!doctype html><html><body><div id="app">原稿</div></body></html>';
-  const fragment =
-    '<div id="app" data-pm-source="12" data-pm-text="旧" data-pm-template="1" data-pm-hover="x" data-pm-multi="1" data-pm-generation="r" data-pm-diff-flash="1" style="color:#f00">副本</div>';
-  const stripped = stripRuntimeAttributes(fragment);
-  assert.ok(!/data-pm-/.test(stripped));
-  assert.ok(stripped.includes('style="color:#f00"'));
-  const deduped = deduplicateFragmentIds(html, fragment);
-  assert.ok(!/data-pm-source|data-pm-text|data-pm-template|data-pm-hover|data-pm-multi|data-pm-generation|data-pm-diff-flash/.test(deduped));
-  assert.ok(deduped.includes('id="app-2"'));
-});
+await import('./canvas-interactions.mjs');

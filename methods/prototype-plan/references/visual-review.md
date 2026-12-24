@@ -36,3 +36,11 @@
 机器值可记录测量结果，设计判断必须附观察解释。`expected` 与 `actual` 仍按既有 JSON 协议比较；满足结构只代表声明和证据一致，不代表审美被程序证明。若两轮修正仍未解决同一问题，回到任务、布局或参考依据定位原因，保留未解决状态，不机械换颜色和加装饰。
 
 产物修改后重新登记摘要并复验。用户明确认可的设计记录到项目决定；偏好记录其对象和适用范围，不能把某一项目的反例扩展为所有项目禁令。
+
+## 反模式自动化体检（design_measure.design_warnings）
+
+`design_measure` 在原有几何结果上返回 `design_warnings[]`，视觉复审先清零：`EMPTY_VIEWPORT_RATIO`（主内容区底部留白 > 视口 35%）、`BOTTOM_CLIPPED_ELEMENT`（关键卡片 / SVG 底部超首屏且容器不可滚裁切）、`DEBUG_ANNOTATION_LEAK`（可见文本泄漏 `对应 FR-`、`数据来源：mock`、`本原型不引用任何外部图片`、`待确认：`、`流程演示`、`来源标识：`、`评审关注：`、`规则基线：`、`示例读数`、`仅作占位演示`、`P1 预留` 等，或存在 `.flow-bar` / `.review-strip` / `[data-trace-ref="flow-demo"]`）、`DEMO_COPY_DENSITY`（单页 `示例数据 / （示例） / 占位演示 / 假定方案 / mock` ≥3 次）、`SUBPAGE_IN_PRIMARY_NAV`（一级导航含「新建… / 创建… / 编辑…」或「…详情」）、`STALE_NAV_ACTIVE`（导航激活态文本与当前页标题不匹配）。多页 layout 检查跨页比较 `.avatar` 与 `.brand` / `header h1`，不一致报 `INCONSISTENT_GLOBAL_CHROME`。
+
+严格禁止在原型内绘制演示控制台：禁止 `.flow-bar`、12 步演示条、`.review-strip`、`来源标识`、`评审关注`、`FR-xx` 外显标签；演示脚本统一写入 PRD。B 端后台要有真实侧栏 + 顶栏 + 筛选 / KPI / 内容区的合理屏效，列表至少 5–8 条真实感业务数据；地图 / 监控页须有坐标网格、图层图例、工具条与状态面板；同一用户头像和导航框架跨页一致；新建 / 详情子页不得平铺左侧一级导航；图表 / SVG 用明确高度容器防截断。告警是复核入口，不能替代逐页实拍与业务验收。
+
+视觉自评反作弊为硬门禁：同页同视口声明 ≥2 个不同状态却复用同一张截图（同路径或同 SHA-256）报 `DUPLICATE_STATE_SCREENSHOTS`；`visual_reviews` ≥3 条时，去掉 page／state／viewport 与标点空白后同一模板超过 80% 或只剩一个模板报 `BOILERPLATE_VISUAL_REVIEW`。必须逐状态真实切换截图、逐屏写出具体观察，不得复制套话。

@@ -2,13 +2,15 @@
 
 ## 当前状态
 
-当前源码与本机调试构建为 4.0.0。可用 `./target/debug/pm-studio studio` 打开工作台首页：消息通知、人的待办、Agent 任务、统计指标、项目概览与插件状态；「项目」入口保留原项目列表。主体只保留工作台核心、首页与协议，消息、待办、任务、文档、原型作为内置/第三方插件接入；人的待办与 Agent 任务分开。支持声明式 JSON 插件、stdio JSON-RPC 进程插件，以及 `workbench_*` CLI/MCP 工具；DSH 适配 bundle 位于 `adapters/dsh-workbench/` 与 `adapters/dsh-workbench-mcp/`。详见 [3.0 工作台设计](docs/pm-studio-v3-design.md) 与 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。4.0 标准工作台按 [标准工作台与开放插槽内核实施总方案](docs/pm-studio-standard-workbench-plan.md) 完成 WP0→WP7：50 个共享工具、协议 v2、统一派单、单源双读 PRD、三级置信度调研、验收复盘飞轮。
+当前源码与本机调试构建为 4.9.0：新增 Scrum 用户故事 × 多端功能清单与 business-flow 单源模板，`doc_read(mode:"features"/"slice"/"flows")` 与 `project_open` 紧凑 features/flows 摘要，B 面独立「清单」「流程」Tab 与画布选区「✨ 让 AI 改这里」直改气泡，`workbench_requests(claim)` 的 canvas 派单返回 `current_file_hash`/`stale`/`target_context`；全量 54 工具 0 悬空 `$ref`、0 枚举损坏，核心 11 紧凑 JSON 9,138 B、全量 54 30,807 B；`SKILL.md` 4,485 B + `workflow.md` 10,514 B。
+
+用 `./target/debug/pm-studio studio` 打开工作台，从「项目」进入已安装的项目。人的待办、Agent 任务和派单分别记录进度。工作台通过插件提供概览、调研、清单、流程、文档、原型和验收入口，执行记录在「引擎 / 调试」。详见 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。
 
 原 2.6.0 项目浏览、任务、文档、原型与自研画布能力保留；项目格式与旧任务约定不变。按 [8 项用户目标](docs/implementation.md#2026-12-13-目标复核) 继续验收。[会议室预约](examples/room-booking/README.md) 已复核 PRD、可运行原型和自研画布的四个状态。原型统一由自研内置画布承载，外部 Penpot 通道及手册已移除；AtomCode 保留安装适配与本地会话发现，不再列入验收范围。原 Demo 和 plan 的 2.3.2 安装保持原状。本轮 [跨模型研究](docs/pm-studio-harness-research.md) 发现简化材料不能保证规则应用正确，已补上失败断言定位及样例验收漏项。真实多模型交付仍待验证。
 
-用户已确认 [2.0 完整设计 D2](docs/pm-studio-v2-design.md) 并授权实施及推送 GitHub 供真实体验。开发基线为 `4e87e95cf15355561a84b108ea9ebae860437ee7`，当前按 2.0 体验版本交付，完整验收状态见下文。产品、目录、GitHub 仓库及 remote 已改为 PM Studio／PMStudio。
+[2.0 完整设计 D2](docs/pm-studio-v2-design.md) 是已确认的历史设计基线，对应开发起点 `4e87e95cf15355561a84b108ea9ebae860437ee7`。产品与仓库沿用 PM Studio 和 PMStudio 名称。
 
-Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作台设计](docs/pm-studio-v3-design.md)）、CLI 与 stdio MCP 共享的 50 个工具、52 项方法和 113 份参考（含设计研究、规范、许可与自研画布）；前置 Skill 另含工作台协议参考。支持持久任务、内部知识检索、内求与外求的来源和综合契约、决定替代、产物验证、增量影响、个人经验及 V1 文本导入；3.0 新增工作台首页、插件宿主与双向宿主适配。用户从现有 Agent 宿主进入，方法按需读取。当前仍处于实施验收阶段，P2 至 P4 的真实模型、完整迁移和质量协议验收存在待完成项。
+Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作台设计](docs/pm-studio-v3-design.md)）、CLI 与 stdio MCP 共享的 54 个工具、52 项方法和 113 份参考（含设计研究、规范、许可与自研画布）；前置 Skill 另含工作台协议参考。支持持久任务、内部知识检索、内求与外求的来源和综合契约、决定替代、产物验证、增量影响、个人经验及 V1 文本导入；3.0 新增工作台首页、插件宿主与双向宿主适配。用户从现有 Agent 宿主进入，方法按需读取。当前仍处于实施验收阶段，P2 至 P4 的真实模型、完整迁移和质量协议验收存在待完成项。
 
 通用前置 Skill 位于 `.agents/skills/pm-studio/`，通过 `npx skills add Wcof/PMStudio --skill pm-studio` 分发，随包携带安装、宿主和任务协议。宿主按工具能力选择 CLI 或 MCP，模型提供方与宿主分别识别。体验版本 `bb96c1e` 已推送至 GitHub `main`，远端 CI、Skill 安装、远端源码构建及 CLI 接续均已通过。
 
@@ -20,11 +22,11 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 原型统一使用 [PM Studio 内置画布](.agents/skills/pm-studio/references/canvas.md)。从仓库运行 `./target/debug/pm-studio canvas examples/room-booking`，安装后使用项目内程序和实际原型目录。单页、总览、演示与试用使用同一套 HTML、CSS 与脚本。工作台与预览仅监听本机，未引入外部设计插件。M2 接续提供独立原型目录，M7 的 `design_snapshot` 返回画板、流程、原稿指纹与反馈。M4 复核独立目录内支持的资源，旧共享 `artifacts/` 根目录沿用显式文件与同层清单。
 
-[使用与构建](README.md) · [安装和宿主配置](INSTALL.md) · [实施清单与 A01 至 A15 证据](docs/implementation.md) · [架构与方案 HTML](docs/pm-studio-upgrade-plan.html)
+[使用与构建](README.md) · [安装和宿主配置](INSTALL.md) · [实施清单与 A01 至 A15 证据](docs/implementation.md) · [A 面与 B 面架构](docs/pm-studio-architecture.html#architecture) · [2.0 迁移方案](docs/pm-studio-upgrade-plan.html)
 
 ## 进行中与阻塞
 
-- 3.0 工作台已完成核心、首页、插件协议、示例、AI 接入与 DSH 适配 bundle；插件市场/远程插件、进程插件强隔离、首页卡片自定义布局和 DSH 桌面真实安装后的槽位渲染/工具调用仍待后续验收。RQG 在本机仍因既有 `mappingproxy` dataclass 启动错误退出 1，无有效审计结论。
+- 3.0 工作台已完成核心、首页、插件协议、示例、AI 接入与 DSH 适配 bundle；插件市场/远程插件、进程插件强隔离、首页卡片自定义布局和 DSH 桌面真实安装后的槽位渲染/工具调用仍待后续验收。
 - 2.5.0 接入静态 HTML 与本地资源。旧版安装器未完整留存，隔离升级使用实际 2.4.0 程序与模拟版本 1 工作区。候选核验后多文件配置写入中断的恢复仍待验证。任意动态组件反向编辑、外部设计包互导、开发服务器接入和全插件等价性未完成。真实宿主跨模型交付与视觉盲评尚缺。
 
 - 2.3.4 运行关联、2.3.3 视觉证据及此前 Hook／共享规则门禁已完成对应自动化，真实宿主加载新探针与完整续跑仍待验收。内置设计与离线协议保留禁网及分发证据。真实模型从一句话生成到外部研究、原型视觉与业务闭环的完整效果尚未重新验收，H5／小程序／App 目标环境实测也未完成。机器验证不能证明宿主诚实浏览或独立判断审美，旧开放平台任务保持待复核状态。本轮未提交／推送，远端 Skill 安装仍不能获得本地改动。
@@ -32,16 +34,14 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 通用入口真实会话仍未全部验收。`plan` 的 Claude Code 等待批准，Codex 原生命令仍未发现项目服务。2026-12-05 WorkBuddy 会话已实际加载 Skill 并执行 60 次 MCP 调用；原生 Hook 因旧任务缺文件而失败。新 Hook 已通过本机发行包解析器验证（blocking=true）和标记为 verification 的手动回放；尚未观察重装后完整宿主续跑，diagnostics 不将安装／回放视为真实使用。ZCode／DeepSeek 界面与其他宿主模型触发、Hook 事件待验收；Carnis 身份待确认。详见 `plan/.pm-studio/ACCEPTANCE.md` 及运行观测说明。
 - 跨宿主、跨模型实测受环境阻塞。Codex 探针已启动服务并发现工具，但实际调用返回 `MCP tool call requires approval, but approval policy is never`。Claude Code 返回 `401 Invalid API key`。A08 的两个真实模型独立会话接续尚未通过。探针证据位于 `.tmp/pm-studio-development/`。
 - 旧能力完整迁移继续按设计推进。52 项方法及参考已打包，V1 配置发现和字段映射已通过真实材料导入。旧 Python 原型检查、Pencil／Scaffold 全量等价行为和真实模型效果尚未全部完成。179 个场景已用 2.0 方法检索实际调用，尚缺各自端到端交付。旧 `skills/`、`hooks/` 与 `evals/` 保留为迁移基线，当前分发入口为 Rust 程序。
-- 质量流程采用 `repository-quality-guard 0.22.6`、normal 模式及固定基线。审计发现已触达的旧视觉检查器存在反射序列化、说明和类型抑制问题，本轮已修复并回归。五份此前的 .tmp 备份含 AGENTS.md，触发 QG187 和 QG179。旧 Python unittest 触发 QG240。保留原备份和测试，不修改质量规则。RQG 当前对 Rust 未生成生产接口语义分析，Rust 需结合 Cargo 和人工证据验收。完整报告为本地 `修改说明.md`。
 - Codex 桌面仍登记旧目录，需要从 `/Users/ldh/Downloads/project/PMStudio` 重新打开项目。
 - 默认编译器为 rustc 1.96.0。2.3.6 另用临时 RUSTUP_HOME、禁用自更新的 1.89.0 环境做最低版本检查，保留日志，已清理本轮隔离编译副本。此前 rustup 自更新记录见实施清单。
 
 ## 最近完成
 
-- 2026-12-17 PM Studio 4.0 标准产品经理工作台与开放插槽内核（WP0→WP7）：插件协议 v2（标准 MCP 懒启动/连接池、Skill 渐进披露、contributes 插槽视图、沙箱 iframe + postMessage 白名单）、统一派单总线 `workbench_requests`、pm-prototypes 三态解耦与通用 slots 宿主、单源双读 PRD 引擎 `doc_read`/`doc_edit`/`doc_compile_contract`、0-Token PRD 与三级置信度调研视图、验收矩阵与复盘回流、`weekly-brief` 与 `mcp-reference` 模板。工具 44→50；6 张真实 Chrome 截图与证据见 `.tmp/standard-workbench-verify/verification.md`。
-- 2026-12-17 AI 原生画布 v3：按 docs/pm-studio-ai-native-figma-plan.md 的 WP0→WP6 实施——统一工具栏与嵌入态侧栏默认收起；非阻塞并发锁（saveAsync/Atomics.wait、死 PID 回收）、scope:file 与 canvas.json 条目级合并、同页 selector 重放、人/AI 隔离撤销、group_id 轮次检查点与 interrupted 防覆盖、锁定子树护栏、6 类 Token/editRule/syncComponent；design_measure 空间自检、design_requests 指令队列与 pm-tasks 工作台插件贡献；0-Token 快捷元件/光栅上传/蓝线 reorder/防跳位绝对定位/多选对齐/粘贴/图层拖拽；总览原地直编与进阶属性；声明式 data-pm-goto/toggle/tab/toast 与 ZIP 离线解释器。验收：cargo test --locked 全绿、三套 Node/Chrome 全量、4 张真实 Chrome 截图见 .tmp/ai-native-figma-verify/。
-
-
+- 2026-12-23 20:00 完成同基线质量整改：静态 Critical / Error / Warning 清零，普通存量债务清零；验收页按 M4 当前状态区分原稿或来源变更与验收证据变更，补齐真实登记、原文修改、复验与证据变化的回归。审计报告见本机 `.tmp/quality-fix/final-audit.md`。
+- 2026-12-23 13:55 校准 [架构与工作流](docs/pm-studio-architecture.html#architecture)、术语、工作台入口及实施清单，明确文档与画布的写入职责、评审变更篮与选区派单、交付检查与人工签收的依据。随包任务协议与中英文使用说明已同步签收过期条件。仓库和随包安装说明已补充 4.2.0 最低版本、工具目录探测和画布资源来源。
+- 2026-12-23 13:15 工程文件按源码、随包 Skill 与本机状态分开管理，评测输出归入 `.tmp/evals/`。文档正文、可同步规则与编辑历史经 M1 事务提交，清单与流程保存核对打开时的文件摘要。
 - 2026-12-16 22:22 MCP 绘制实时反馈已接通：新增共享 CLI／MCP 的 `design_generation`（begin／update／end／cancel），仅由宿主明确报告的绘制活动触发目标元素描边、柔光、轻粒子与画板标签；按文件摘要增量刷新并保留镜头、选中画板和未变化 iframe 状态，共享资源变化刷新全部画板。用户操作隐藏当前批次，并行运行独立清除，活动 60 秒无更新过期，支持减少动态效果。普通文件修改只刷新内容。协议、前置 Skill、安装探针及中英文使用说明已同步，工具共 40 个；原有文件变化推断生成态方案已替换。
 - 2026-12-16 17:55 画布源码从隐藏的 `.agents/skills/pm-studio/canvas/` 迁到工程源码目录 `src/canvas/`：`build.rs` 从 `src/canvas` 编入 `studio.json`，`src/design.rs` 直接读取内嵌画布资源（仓库内未安装 Skill 也可 `pm-studio canvas`），安装器 `setup.mjs` 改从程序的 `studio-assets` 落盘到用户项目 `.agents/skills/pm-studio/canvas`；`verify-editability.mjs` 同时兼容源码目录和安装目录。分发仍由程序内嵌资源保障。
 - 2026-12-16 17:41 画布新增「新增画板」：左侧画板列表旁的按钮可新建顶层空白 HTML 原稿（名称、宽度、高度，默认 1920×1080），创建后直接进入单页编辑并用「矩形」「文字」工具手动画；新画板自动进入 `canvas.json`、总览、演示、试用、导出与 `design_snapshot`。底层为 `project.save` 新增 `addBoard` 动作：校验名称与尺寸，找 `board-N.html` 无障碍文件名，写 HTML 模板和配置，失败回滚。
@@ -59,12 +59,13 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 15:05 画布编辑改为 Figma 式直接操作：工具栏新增「矩形」「文字」绘制工具，拖动或单击直接画出元素并进入输入；选框 8 个控制点、Delete 删除；脚本生成的动态元素通过稳定选择器写入 `data-pm-overrides` 样式块，可拖动、缩放和改样式；保留自动保存与 AI 原生 JSON 动作。
 - 2026-12-16 14:42 同一项目只保留一个本地工作台服务：启动前复用已运行实例，更新代码或界面后在同一端口原地重启；清理重复的 54747 服务，仅保留项目原有 61907。
 - 2026-12-16 14:35 项目页合并为单行顶栏：品牌、工作台/项目入口、返回与项目名、任务/原型/文档主入口及搜索刷新合并到同一行；窄屏自动收起次级入口并保留返回按钮。工作台支持 `PM_STUDIO_PORT` 固定端口，重启保持同一地址。
-- 2026-12-16 统一工作台顶栏与精简首页：`工作台 / 项目` 全局 Tab 在首页、项目列表、项目页持续可见，项目页同时保留任务/原型/文档导航；工作台首页收敛为 4 项核心指标、消息与通知、我的待办、Agent 任务、项目、示例自定义区域，全部指标与插件管理折叠展示。Node 工作台 4 项、项目工作台 11 项通过，Chrome 验证 1440/390 宽度与跨页面 Tab 往返。
-- 2026-12-16 3.0.0 工作台升级：默认首页改为工作台；实现 `src/workbench.rs` 核心（个人作用域、插件清单/协议、声明式与进程插件、人的待办/Agent 任务分离、通知展示状态、指标与首页聚合）、11 个 `workbench_*` 工具与 `workbench-data` / `workbench-action` CLI；前端新增工作台首页与插件管理，项目列表下沉为「项目」入口；新增示例插件、AI 接入参考与 DSH Host/Client + MCP 适配 bundle。保留原有 28 个工具、项目格式与项目页面。
 - 2026-12-15 19:30 文档详情右侧增加悬浮目录，按 Markdown 标题生成链接并高亮当前项。单页元素编辑改为自动保存：文字、拖动、尺寸与样式改动短暂停顿后直接写入原稿，切换元素先自动保存当前修改；所有静态元素（含 SVG/按钮）均可拖动，重载后按元素路径恢复选择。新增、改字、拖动与样式编辑无需保存按钮。
 
 ## 最近验证
 
+- 2026-12-23 20:00 同基线 RQG `verify --profile quality-guard-profile` 通过（ACCEPT，退出码 0），364 个受保护文件完整，静态 Critical / Error / Warning 为 0 / 0 / 0，普通债务增量为 0。Rust 串行 153 项、Node 与 Chrome 105 项通过。
+- 2026-12-23 14:31 同基线运行 RQG 审计和 `verify`，364 个受保护文件完整。`verify` 返回 `REJECT`（退出码 1），完整工作区有 9 项严重、38 项错误、55 项警告。50 项语义审查中有 6 项阻断。对照 `setup.mjs` 和旧版本拒绝测试核对两处安装说明。解析 11 份文档，304 个本地链接与 27 个锚点均有效。Skill 入口与任务协议合计 14,999 字节，符合 15,000 字节上限。Chrome 与 CLI 对照签收、修改正文、重新登记三个阶段，复现总签收文案与 M4 当前版本不一致。架构页在 1440×900 和 390×844 下通过 7 个模块、2 种研究策略和 6 个场景的交互检查。日志见本机 `.tmp/engineering-review/architecture-review.log`。
+- 2026-12-23 13:15 复用同一工作区回归。Rust 并行测试中快速 Stop 用时 107 ms，超过 100 ms 阈值。原阈值下 `cargo test --locked -- --test-threads=1` 通过 153 项。格式、编译检查、全目标 Clippy、Node 与 Chrome 103 项和 Python 35 项通过。
 - 2026-12-16 22:22 绘制反馈：`cargo fmt --check`、`cargo check --locked`、全目标 Clippy（`-D warnings`）、Rust 全量 80 项、Python 35 项、Node／Chrome 31 项通过（画布 16／项目工作台 11／工作台 4）。新增真实 stdio MCP → 浏览器用例覆盖无绘制、连续写入、三种元素定位、用户操作退让、并行结束／取消、共享 CSS、新增画板、单页与演示、减少动态效果、镜头与其他画板草稿保留；另测活动过期、损坏／符号链接状态及无效输入。7 份受影响随包画布资源与源码一致；手册调整后独立复查可移植链接通过。`RQG audit`／`verify` 同基线 `ef4539916f578847200aced4d2ceefb74e4d1e95` 均因既有 `mappingproxy` dataclass 启动错误退出 1，未生成当前 C／E／W 或有效审计结论。截图与日志见 `.tmp/canvas-drawing/`；实际模型宿主自动续报仍待真实会话验收。
 - 2026-12-16 18:20 生成态提示后：`tests/canvas.mjs` 15 项通过（新增浏览器用例验证外部写文件后画板出现临时高亮、内容同步、约 2.4 秒自动消失以及用户操作立即清除）；三个画布源码文件 `node --check` 通过。只改画布 JS、手册与进度，未改 Rust；`cargo build --locked` 已重建一次并确认新资源编入 `studio.json`。
 - 2026-12-16 17:55 画布源码迁移后：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 79 项、`tests/canvas.mjs` 14 项、`tests/project_studio.mjs`/`tests/workbench.mjs` 15 项通过；仓库内 `./target/debug/pm-studio canvas examples/room-booking --no-open` 由内嵌资源直接启动成功。
@@ -81,7 +82,28 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 16:05 画布对齐参考线后：single-page 浏览器用例通过（拖动吸附到同级元素中线并显示 `data-pm-guides` 参考线）。
 - 2026-12-16 16:00 画布图层面板与复制后：`cargo fmt --check`、`cargo build --locked`、`cargo test --locked`（79 项）通过；`tests/canvas.mjs` 11 项通过（新增元素图层列表选中与复制元素、duplicate 单元用例），`tests/project_studio.mjs` 11 项、`tests/workbench.mjs` 4 项通过。
 - 2026-12-16 15:05 画布 Figma 式操作后：`cargo build --locked`、`cargo test --locked`（79 项）通过；`tests/canvas.mjs` 10 项通过（矩形/文字绘制、8 控制点、动态元素 override、删除），`tests/project_studio.mjs` 11 项、`tests/workbench.mjs` 4 项通过。
-- 2026-12-16 3.0.0 工作台：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（79 项：1 单元／21 安装与 Hook／53 集成／4 工作台）通过；Node 测试 38 项中工作台 4 项、项目工作台 11 项及画布/浏览器回归通过（两项既有自动保存/画布时序用例在并发整组运行时偶发超时，单独复跑通过，按既有测试时序竞争记录）。Chrome 实测工作台默认首页、人的待办新增/完成、消息通知已读/归档、Agent 任务打开、插件安装/禁用/移除、390 与 1440 宽度无横向溢出；DSH Host 工具 schema 用安装版 `assertSupportedJsonSchema` 校验通过，Host 工具/同源路由与 Client 主面板/侧栏槽位用 mock Cordis/ModuleLoader 验证通过。DSH 桌面真实安装与槽位渲染、跨宿主实际工具调用仍待单独验收。
 - 2026-12-15 19:30 文档目录与自动保存后：`cargo build --locked` 增量通过，`cargo test --locked` 75 项通过；`node --test tests/canvas.mjs` 9 项通过（自动保存、改字后未等待立即切换元素、拖动按钮、新增元素、插入路径重选），`node --test tests/project_studio.mjs` 11 项通过（含文档目录跳转）。
 - 2026-12-15 18:55 文档一级入口与新增元素后：`cargo build --locked` 增量检查通过，`cargo test --locked` 75 项通过；`node --test tests/canvas.mjs` 9 项通过（新增 insertElement 及保存后自动选中、改字用例），`node --test tests/project_studio.mjs` 11 项通过。
-- 2026-12-15 16:01 复用仓库 target，fmt、check、Clippy、Rust 75 项、Node 34 项通过。首轮编辑测试读取旧标题，改为等待预览同步，补测延迟拖动回报和尺寸写回。27 份内嵌资源与源码一致。Chrome 在 320、390、820、1440 像素检查项目、任务和原型，plan 展示 8 张画板，demo 展示 1 张。两项目检查范围内 1518 份文件摘要不变。证据见 .tmp/studio-boards/，仓库质量阻塞见上文。
+
+## 历史版本
+
+按原始日期保留版本记录。实施入口见 [实施清单](docs/implementation.md)、[画布交互方案](docs/pm-studio-ai-native-figma-plan.md) 和 [4.6.1 用量优化方案](docs/pm-studio-v4-6-1-token-efficiency-plan.md)。
+
+<details>
+<summary>3.0 至 4.9 的实施与验证记录</summary>
+
+- 2026-12-22 PM Studio 4.9.0 Scrum 用户故事 × 多端功能清单、独立流程视图与画布选区直改（WP0→WP5）：`doc_read(mode:"features")` 按端/模块/优先级/story_id 过滤，`mode:"slice"` 带 `dependency_context` 与 `index_warnings`，`mode:"flows"` 提取 Mermaid；`project_open.summary.features/flows` 紧凑摘要；`pm-documents` contributes.views 增「清单」order 14/「流程」order 17（7 个 2 字 Tab）；`features_view.mjs` / `flows_view.mjs` 双视角/大屏缩放/节点批注直入变更篮；画布选区浮出气泡；canvas claim 附 `current_file_hash`/`stale`/`target_context`；Schema 核心 11 9,138 B / 全量 54 30,807 B；全量门禁与 4 张截图见 `.tmp/v4-9-verify/README.md`。
+- 2026-12-22 PM Studio 4.8.1 A 面自解释契约、JSON 化查书与调用链路压缩（WP0→WP5）：`compact_schema()` 修复悬空 `$ref`/枚举损坏，核心 11 紧凑 JSON 8,906 B（≤9,000）与全量 54 30,575 B（≤33,000），核心真实 enum 补齐、`design_edit.schema_version` 默认 1；`pm_tool_search` `names` 批量查书 + 完整 Schema + 10 工具 `examples` 反序列化单测；`design_edit`/`doc_edit`/serde 报错一步纠偏；9 条链路（summary/doc_edit 自动同步/handoff/changes auto_apply/doc slice/method slice/增量验证用例）与 3 个文档预算达标；Rust 145 + Node/Chrome 99 测试通过；demo 原地升级、61907 单实例。验收见 `.tmp/v4-8-1-verify/README.md`。
+- 2026-12-21 PM Studio 4.8.0 渐进披露、MCP 工具目录与双速工作流（WP0→WP6）：MCP 默认 `tools/list` 11 核心工具（7,449 B）vs 全量 54（28,512 B），`pm_tool_search` / `pm_tool_call` 与 observability 解包不双记；`ProjectConfig.gate_mode` 默认 `fast`、`studio-set-gate-mode` 经 M1 事务写入、顶栏「快速迭代 / 严格交付」胶囊（1440×900、390×844 无溢出）；`hook.mjs` 四层渐进披露（fast 第 2 轮 0 子进程 <100ms、首轮一行轻指针、strict/--task 完整门禁、L3 Top 3）；`setup.mjs` 双口径探测；`SKILL.md` 4,185 B、`SKILL.md + workflow.md` 14,977 B；Rust 134 + Node/Chrome 99 测试通过；demo 原地升级、61907 单实例。验收见 `.tmp/v4-8-verify/README.md`。
+- 2026-12-21 PM Studio 4.7.0 精准影响域与三档变更分流（WP0→WP6）：`change_impact` 第 52 个只读工具；`TaskContract.change_tier` 的 `ui_local` / `scoped_change` / `full_delivery` 分流；`verify-browser --preview --page` 与 `observe` count>1 警告；`artifact_check` 拒收 preview、`artifact_register(refresh_digests:true)`、`doc_edit` 重复标题去重；`task_resume` 5.45s→<0.8s、`hook.mjs` 一次退出 0；全量门禁与 `demo` 原地升级、61907 单实例。验收见 `.tmp/v4-7-verify/README.md`。
+- 2026-12-21 PM Studio 4.6.0 极速丝滑 B 面、轻量骨架门禁与存量项目接入（WP0→WP8）：`studio-doc-bundle` 单次聚合读取与 `pluginEnabled` 5 秒轻量缓存；画布 `inPlace` 零闪烁 + `syncOffsets` 偏移回填与中文图层树；PRD 正文内嵌预览卡、可折叠目录、50/50 真双屏；调研 Markdown、业务/UI 分区与 M1 参考图上传；3 PRD + 2 调研骨架与 4 条显式 `template:` 结构门禁；第 51 个只读工具 `project_adopt_scan`；概览冷启动双路径。验收见 `.tmp/v4-6-verify/README.md`。
+- 2026-12-19 PM Studio 4.5.0 B 面产品经理工作台与空间治理（WP0→WP7）：`setup.mjs` 的 `--binary` 优先、clean 源码共享版本缓存、共享 `CARGO_TARGET_DIR` 与升级后清理 `runtime/source`；`.evidence/` 截图通道上限 128 与截图路径白名单；recent/discovery 过滤临时夹具；`doc_edit_ui` 保存后静默同步规则契约、`studio-doc-diff`/baseline 侧车、`review-cart.json` 与 `review_cart_pack`；默认概览页、待拍板选择题卡、变更篮抽屉、调研决策卡、层级化点击块编辑 PRD、分屏活原型、共享可缩放 Lightbox 与验收快捷标签打回。50 个共享工具签名零破坏，未在用户项目 git init。见 [4.5 实施方案](docs/pm-studio-v4-5-b-side-workbench-plan.md)。
+- 2026-12-19 PM Studio 4.2 人机分层、原型净化与人工验收闭环（WP0→WP7）：4 个业务主 Tab + 右上「引擎 / 调试」入口与统一派单唤醒条；PRD 阅读/AI 契约双视图、完整安全 Markdown、离线 Mermaid、页面联动悬浮卡；调研三栏按来源类型归类与人机权限门禁；design_measure 新警告、35% 留白阈值、视觉自评反作弊；独立 human_signoff 人工签收、逐项通过/打回派单、总签收与交付验收单；verify-browser 证据目录隔离、`--all` summary、自解释 Rust 报错。旧 `.tmp/v4-2-verify` 临时证据已按 v4.5 WP0 空间治理清理。
+- 2026-12-18 PM Studio 4.1 质量与单实例（WP0→WP6）：全系统单实例 `pm-studio studio`（`studio-instance.json` 复用 / 异版本同端口原地接管 / 死 PID 回收 / `register_roots` + `#open=<project_key>`）；`Workspace::open_readonly` 共享读锁与 15ms×400ms 有界重试；多页原型防作弊硬门禁 `SINGLE_BOARD_COLLAPSE` / `INVALID_DESIGN_PLAN` / `DUPLICATE_PAGE_SCREENSHOTS` 与 `design_measure.design_warnings[]`；演示/试用全屏沉浸态（外层 `studio-immersive`，无双 title）；人类可读验收三层视图（机器实测 vs AI 自评待人工复核、规则白话矩阵、旧 PRD 回退关联「查看 PRD（待补锚点）」）、五个一级 Tab 收口与任务运行诊断；`setup.mjs` 4.1 无损原地升级 + `setup.lock` 死 PID 回收 + 设计反模式红线与既有原型增量拆页修复协议。完整计划见 `docs/pm-studio-v4-1-quality-and-singleton-plan.md`。
+- 2026-12-17 PM Studio 4.0 标准产品经理工作台与开放插槽内核（WP0→WP7）：插件协议 v2（标准 MCP 懒启动/连接池、Skill 渐进披露、contributes 插槽视图、沙箱 iframe + postMessage 白名单）、统一派单总线 `workbench_requests`、pm-prototypes 三态解耦与通用 slots 宿主、单源双读 PRD 引擎 `doc_read`/`doc_edit`/`doc_compile_contract`、0-Token PRD 与三级置信度调研视图、验收矩阵与复盘回流、`weekly-brief` 与 `mcp-reference` 模板。工具 44→50；6 张真实 Chrome 截图与证据见 `.tmp/standard-workbench-verify/verification.md`。
+- 2026-12-17 AI 原生画布 v3：按 docs/pm-studio-ai-native-figma-plan.md 的 WP0→WP6 实施——统一工具栏与嵌入态侧栏默认收起；非阻塞并发锁（saveAsync/Atomics.wait、死 PID 回收）、scope:file 与 canvas.json 条目级合并、同页 selector 重放、人/AI 隔离撤销、group_id 轮次检查点与 interrupted 防覆盖、锁定子树护栏、6 类 Token/editRule/syncComponent；design_measure 空间自检、design_requests 指令队列与 pm-tasks 工作台插件贡献；0-Token 快捷元件/光栅上传/蓝线 reorder/防跳位绝对定位/多选对齐/粘贴/图层拖拽；总览原地直编与进阶属性；声明式 data-pm-goto/toggle/tab/toast 与 ZIP 离线解释器。验收：cargo test --locked 全绿、三套 Node/Chrome 全量、4 张真实 Chrome 截图见 .tmp/ai-native-figma-verify/。
+- 2026-12-16 统一工作台顶栏与精简首页：`工作台 / 项目` 全局 Tab 在首页、项目列表、项目页持续可见，项目页同时保留任务/原型/文档导航；工作台首页收敛为 4 项核心指标、消息与通知、我的待办、Agent 任务、项目、示例自定义区域，全部指标与插件管理折叠展示。Node 工作台 4 项、项目工作台 11 项通过，Chrome 验证 1440/390 宽度与跨页面 Tab 往返。
+- 2026-12-16 3.0.0 工作台升级：默认首页改为工作台；实现 `src/workbench.rs` 核心（个人作用域、插件清单/协议、声明式与进程插件、人的待办/Agent 任务分离、通知展示状态、指标与首页聚合）、11 个 `workbench_*` 工具与 `workbench-data` / `workbench-action` CLI；前端新增工作台首页与插件管理，项目列表下沉为「项目」入口；新增示例插件、AI 接入参考与 DSH Host/Client + MCP 适配 bundle。保留原有 28 个工具、项目格式与项目页面。
+- 2026-12-16 3.0.0 工作台：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（79 项：1 单元／21 安装与 Hook／53 集成／4 工作台）通过；Node 测试 38 项中工作台 4 项、项目工作台 11 项及画布/浏览器回归通过（两项既有自动保存/画布时序用例在并发整组运行时偶发超时，单独复跑通过，按既有测试时序竞争记录）。Chrome 实测工作台默认首页、人的待办新增/完成、消息通知已读/归档、Agent 任务打开、插件安装/禁用/移除、390 与 1440 宽度无横向溢出；DSH Host 工具 schema 用安装版 `assertSupportedJsonSchema` 校验通过，Host 工具/同源路由与 Client 主面板/侧栏槽位用 mock Cordis/ModuleLoader 验证通过。DSH 桌面真实安装与槽位渲染、跨宿主实际工具调用仍待单独验收。
+
+</details>

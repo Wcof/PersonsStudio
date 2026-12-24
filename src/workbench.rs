@@ -871,12 +871,12 @@ fn manifest_to_entry(
                 || view.title.chars().count() > 80
                 || !matches!(
                     view.slot.as_str(),
-                    "home-card" | "project-tab" | "sidebar-panel"
+                    "home-card" | "project-tab" | "project-engine" | "sidebar-panel"
                 )
             {
                 return Err(invalid(
                     "view 的 title 或 slot 无效",
-                    "slot 使用 home-card、project-tab 或 sidebar-panel",
+                    "slot 使用 home-card、project-tab、project-engine 或 sidebar-panel",
                 ));
             }
             if let Some(builtin_id) = view.entry.strip_prefix("builtin:") {
@@ -1153,7 +1153,7 @@ fn builtin(id: &str) -> PluginEntry {
         ),
         "pm-discovery" => (
             "PM 调研",
-            "三级置信度调研：已确认事实、外部实证与模型先验推断的一键拍板。",
+            "调研结论与设计取舍：已确认事实、外部实证与模型先验推断的决策卡。",
             vec!["notifications", "metrics"],
         ),
         "pm-verify" => (
@@ -1165,10 +1165,19 @@ fn builtin(id: &str) -> PluginEntry {
     };
     let views = match id {
         "pm-tasks" => json!([{
-            "id": "tasks", "title": "任务", "slot": "project-tab",
-            "entry": "builtin:pm-tasks", "order": 10, "standalone": false
+            "id": "tasks", "title": "引擎任务", "slot": "project-engine",
+            "entry": "builtin:pm-tasks", "order": 90, "standalone": false
         }]),
         "pm-documents" => json!([{
+            "id": "overview", "title": "概览", "slot": "project-tab",
+            "entry": "builtin:pm-overview", "order": 5, "standalone": false
+        }, {
+            "id": "features", "title": "清单", "slot": "project-tab",
+            "entry": "builtin:pm-features", "order": 14, "standalone": false
+        }, {
+            "id": "flows", "title": "流程", "slot": "project-tab",
+            "entry": "builtin:pm-flows", "order": 17, "standalone": false
+        }, {
             "id": "docs", "title": "文档", "slot": "project-tab",
             "entry": "builtin:pm-documents", "order": 20, "standalone": false
         }]),
@@ -1178,7 +1187,7 @@ fn builtin(id: &str) -> PluginEntry {
         }]),
         "pm-discovery" => json!([{
             "id": "discovery", "title": "调研", "slot": "project-tab",
-            "entry": "builtin:pm-discovery", "order": 15, "standalone": false
+            "entry": "builtin:pm-discovery", "order": 10, "standalone": false
         }]),
         "pm-verify" => json!([{
             "id": "verify", "title": "验收", "slot": "project-tab",
@@ -3210,7 +3219,7 @@ pub fn protocol() -> Value {
                 "runtime.kind": "declarative | process | mcp | slot",
                 "mcp": "{ transport: stdio|http, command, args, cwd, url, timeout_ms }（仅 runtime.kind=mcp）",
                 "skills": "最多 16 项 { id, title, summary, path }，summary <= 160 字符，只返回摘要数组，正文用 workbench_plugin_skill_read 按需读取",
-                "contributes.views": "最多 8 项 { id, title, slot: home-card|project-tab|sidebar-panel, entry, order, standalone }；第三方 entry 为插件目录内 .html 相对路径",
+                "contributes.views": "最多 8 项 { id, title, slot: home-card|project-tab|project-engine|sidebar-panel, entry, order, standalone }；第三方 entry 为插件目录内 .html 相对路径",
                 "contributes.commands": "最多 16 项 { id, title, description, tool | dispatch_kind+prompt_template }"
             },
             "example": {

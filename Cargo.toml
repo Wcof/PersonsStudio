@@ -1,6 +1,6 @@
 [package]
 name = "pm-studio"
-version = "4.0.0"
+version = "4.9.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Local product workspace for knowledge, decisions, delivery and agent continuity"
@@ -27,3 +27,9 @@ serde_json = "1"
 [profile.release]
 lto = "thin"
 strip = true
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3

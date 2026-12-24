@@ -121,7 +121,11 @@
   };
   function layerName(node) {
     const value =
-      node.getAttribute('aria-label') || node.getAttribute('placeholder') || node.getAttribute('alt');
+      node.getAttribute('data-pm-name') ||
+      node.getAttribute('aria-label') ||
+      node.getAttribute('placeholder') ||
+      node.getAttribute('alt') ||
+      node.getAttribute('title');
     if (value && value.trim()) return value.trim().slice(0, 40);
     const own = [...node.childNodes]
       .filter((item) => item.nodeType === 3)
@@ -129,10 +133,99 @@
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (own) return own.slice(0, 40);
-    const heading = node.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6');
-    if (heading) return heading.textContent.replace(/\s+/g, ' ').trim().slice(0, 40);
-    return node.localName;
+    if (own) return own.slice(0, 24);
+    const heading = node.querySelector(
+      ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > button, :scope > label, :scope > th, :scope > strong',
+    );
+    if (heading) {
+      const text = heading.textContent.replace(/\s+/g, ' ').trim();
+      if (text) return text.slice(0, 24);
+    }
+    const role = (node.getAttribute('role') || '').trim().toLowerCase();
+    const byRole = {
+      navigation: '导航栏',
+      banner: '顶部栏',
+      complementary: '侧边栏',
+      main: '主内容区',
+      contentinfo: '底部栏',
+      table: '数据表格',
+      grid: '数据表格',
+      button: '按钮',
+      link: '链接',
+      form: '表单区',
+      list: '列表',
+      listitem: '列表项',
+      img: '图片',
+      dialog: '弹窗',
+      textbox: '输入框',
+      toolbar: '工具栏',
+      tablist: '标签栏',
+      tab: '标签',
+    };
+    if (byRole[role]) return byRole[role];
+    const tag = node.localName;
+    const byTag = {
+      nav: '导航栏',
+      header: '顶部栏',
+      aside: '侧边栏',
+      main: '主内容区',
+      footer: '底部栏',
+      table: '数据表格',
+      thead: '表头',
+      tbody: '表体',
+      tr: '表格行',
+      th: '表头单元格',
+      td: '单元格',
+      form: '表单区',
+      button: '按钮',
+      input: '输入框',
+      textarea: '文本域',
+      select: '下拉框',
+      ul: '列表',
+      ol: '列表',
+      li: '列表项',
+      a: '链接',
+      img: '图片',
+      svg: '图标',
+      section: '内容区块',
+      article: '内容区块',
+      p: '文本',
+      span: '文本',
+      label: '标签',
+      strong: '文本',
+      em: '文本',
+      small: '文本',
+      b: '文本',
+      i: '图标',
+      u: '文本',
+      s: '文本',
+      blockquote: '引用',
+      pre: '代码块',
+      code: '代码',
+      dialog: '弹窗',
+      details: '折叠详情',
+      summary: '折叠标题',
+      figure: '图文块',
+      video: '视频',
+      canvas: '画布',
+      iframe: '嵌入内容',
+      hr: '分隔线',
+    };
+    if (byTag[tag]) return byTag[tag];
+    if (/^h[1-6]$/.test(tag)) return '标题';
+    const classes = String(node.getAttribute('class') || '').toLowerCase();
+    if (/(?:^|[-_ ])(nav|navigation|sidebar|breadcrumb|menu)(?:$|[-_ ])/.test(classes)) return '导航栏';
+    if (/(?:table|grid)/.test(classes)) return '数据表格';
+    if (/(?:button|btn)/.test(classes)) return '按钮';
+    if (/card/.test(classes)) return '卡片';
+    if (tag === 'div' || tag === 'span') {
+      const elementChildren = [...node.children].filter(
+        (child) => !['script', 'style', 'link', 'meta', 'template', 'noscript'].includes(child.localName),
+      );
+      if (elementChildren.length === 1 && ['div', 'span', 'section'].includes(elementChildren[0].localName)) return '分组';
+      return tag === 'span' ? '文本' : '容器区块';
+    }
+    return '元素';
   }
   function layerItems() {
     const items = [];
@@ -152,6 +245,12 @@
         path: pathOf(node),
         depth,
         tag: node.localName,
+        technical:
+          node.localName +
+          (node.id ? '#' + node.id : '') +
+          (typeof node.className === 'string' && node.className.trim()
+            ? '.' + node.className.trim().split(/\s+/).slice(0, 4).join('.')
+            : ''),
         name: layerName(node),
         children: [...node.children].some((child) => !['script','style','link','meta','template','noscript'].includes(child.localName)),
         offset: node.dataset.pmSource && document.querySelectorAll('[data-pm-source="' + node.dataset.pmSource + '"]').length === 1 ? Number(node.dataset.pmSource) : null,
@@ -541,27 +640,8 @@
       .slice(0, 3)
       .map((n) => Number(n).toString(16).padStart(2, '0'))
       .join('');
-  function pick(node) {
-    const offset = node.dataset.pmSource;
-    const unique =
-      offset && document.querySelectorAll('[data-pm-source="' + CSS.escape(offset) + '"]').length === 1;
-    const overrideSelector = selectorOf(node);
-    const selector = unique ? stableSelectorOf(node) || overrideSelector : overrideSelector;
-    const style = getComputedStyle(node);
-    const text = node.childElementCount ? null : node.textContent.trim();
-    const translation = style.translate === 'none' || !style.translate ? '0px' : style.translate;
-    const rawStyleAttr = node.getAttribute('style');
-    const info = {
-      tag: node.localName,
-      offset: unique ? Number(offset) : null,
-      selector,
-      overrideSelector,
-      template: node.dataset.pmTemplate === '1',
-      path: pathOf(node),
-      outer: cleanOuter(node),
-      group: node.hasAttribute('data-pm-group') || node.dataset.pmGroup === '1',
-      text: unique && text && text === node.dataset.pmText ? text : null,
-      originalStyle: parseRawInlineStyle(rawStyleAttr),
+  function styleInfo(style) {
+    return {
       color: rgb(style.color),
       background: style.backgroundColor === 'rgba(0, 0, 0, 0)' ? null : rgb(style.backgroundColor),
       font: parseInt(style.fontSize),
@@ -584,6 +664,30 @@
       alignItems: style.alignItems,
       justifyContent: style.justifyContent,
       locked: style.getPropertyValue('--pm-locked').trim() === '1',
+    };
+  }
+  function pick(node) {
+    const offset = node.dataset.pmSource;
+    const unique =
+      offset && document.querySelectorAll('[data-pm-source="' + CSS.escape(offset) + '"]').length === 1;
+    const overrideSelector = selectorOf(node);
+    const selector = unique ? stableSelectorOf(node) || overrideSelector : overrideSelector;
+    const style = getComputedStyle(node);
+    const text = node.childElementCount ? null : node.textContent.trim();
+    const translation = style.translate === 'none' || !style.translate ? '0px' : style.translate;
+    const rawStyleAttr = node.getAttribute('style');
+    const info = {
+      tag: node.localName,
+      offset: unique ? Number(offset) : null,
+      selector,
+      overrideSelector,
+      template: node.dataset.pmTemplate === '1',
+      path: pathOf(node),
+      outer: cleanOuter(node),
+      group: node.hasAttribute('data-pm-group') || node.dataset.pmGroup === '1',
+      text: unique && text && text === node.dataset.pmText ? text : null,
+      originalStyle: parseRawInlineStyle(rawStyleAttr),
+      ...styleInfo(style),
       movable:
         node instanceof Element &&
         !['html', 'body'].includes(node.localName) &&
@@ -755,6 +859,30 @@
     if (msg.type === 'generation') return generation(msg);
     if (msg.type === 'generation-clear') return clearGeneration(msg.runId);
     if (msg.type === 'layers') return send(layerItems());
+    if (msg.type === 'patchStyle') {
+      const node = layerNodeAt(msg.path);
+      if (!node) return;
+      for (const [key, value] of Object.entries(msg.style || {})) {
+        if (value === null || value === undefined || value === '') node.style.removeProperty(key);
+        else node.style.setProperty(key, String(value));
+      }
+      return send(layerItems());
+    }
+    if (msg.type === 'syncOffsets') {
+      const offsets = msg.offsets || {};
+      for (const node of document.querySelectorAll('[data-pm-source]')) {
+        const key = pathOf(node).join('.');
+        if (Object.hasOwn(offsets, key)) node.dataset.pmSource = String(offsets[key]);
+      }
+      if (selected?.node) {
+        const node = selected.node;
+        reset();
+        pick(node);
+        report();
+      }
+      send(layerItems());
+      return;
+    }
     if (msg.type === 'hover') return highlight(msg.path ? layerNodeAt(msg.path) : null);
     if (
       msg.type === 'reset' &&
@@ -956,6 +1084,7 @@
       // 拦截原型默认点击后，焦点仍可能在外层工具栏，方向键会错误地翻页。
       window.focus();
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY, edge, rect: geometry(), start: selected.draft };
+      send({ type: 'drag-state', active: true });
       e.composedPath()[0].setPointerCapture(e.pointerId);
     },
     true,
@@ -1051,6 +1180,7 @@
       const changed = drag.changed;
       const reorderTarget = drag.reorderTarget;
       drag = null;
+      send({ type: 'drag-state', active: false });
       clearGuides();
       hideReorderLine();
       clearTimeout(timer);
@@ -1088,6 +1218,7 @@
       if (drag && selected) {
         preview(drag.start);
         drag = null;
+        send({ type: 'drag-state', active: false });
         clearGuides();
         hideReorderLine();
         report();
@@ -1316,4 +1447,3 @@
   );
   window.addEventListener('DOMContentLoaded', () => send({ type: 'ready' }));
 })();
-

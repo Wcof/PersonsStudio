@@ -98,11 +98,11 @@
 
 ## 如何跑评估
 
-仓库自带评估运行器 `run-evals.sh`，可在不依赖外部模型的情况下做结构校验（CI 友好），也可在本地 Agent CLI 可用时跑真实模型分。
+仓库自带评估运行器 `run-evals.sh`，可在不依赖外部模型的情况下做结构校验，供本地和 CI 复用。
 
 ### 结构校验（dry-run，默认）
 
-校验所有 eval JSON 结构合法、`expected_behavior` 非空、`files` 声明的夹具可达，输出 `results.tsv` + `results.json`：
+校验所有 eval JSON 结构合法、`expected_behavior` 非空、`files` 声明的夹具可达，结果写入项目内的 `.tmp/evals/`。
 
 ```bash
 bash evals/run-evals.sh --dry-run
@@ -132,8 +132,8 @@ bash evals/run-evals.sh --live
 
 ### 产物
 
-- `evals/results.tsv` — 人读 TSV（skill / scenario_id / query / expected_count / status / note）
-- `evals/results.json` — 机读汇总（含 mode/total/pass/partial/fail/scenarios）
+- `.tmp/evals/results.tsv` — 人读 TSV（skill / scenario_id / query / expected_count / status / note）
+- `.tmp/evals/results.json` — 机读汇总（含 mode/total/pass/partial/fail/scenarios）
 
 > 注：`results.tsv` 与 `.agents/skills/darwin-skill/results.tsv` 是两套独立产物——前者是 PMSkill 自身 evals 的可复现结果，后者是 darwin-skill 优化器对 SKILL.md 结构评分的历史记录。
 

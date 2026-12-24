@@ -55,13 +55,13 @@ WorkBuddy 桌面的实际项目目录为 `.workbuddy`，与 CodeBuddy CLI 分开
 
 ## 打开本地工作台
 
-可视化入口 `studio` 需要 3.0.0。使用本仓库构建的 `./target/debug/pm-studio studio /absolute/product` 启动默认的「工作台」首页（消息通知、人的待办、Agent 任务、统计指标、项目概览与插件管理），通过顶部「项目」进入原有项目列表。在已安装新版程序的项目中也可直接执行 `.pm-studio/runtime/bin/pm-studio studio`。旧安装的目录、Skill 和程序摘要仍与安装回执一致时，无需为浏览升级。仅初始化目录或复制 Skill 不会进入项目列表。工作台使用 Node.js 标准库，仅监听本机，按 Ctrl C 停止服务。最近项目路径保存在 `~/.pm-studio/recent.json`，工作台个人数据保存在 `~/.pm-studio/workbench/`，可用 `PM_STUDIO_HOME` 指定单独目录。浏览会读取已配置的个人库以核对修订，界面只列项目记录。打开画布会运行相应的网页，请选择可信项目。旧项目若把多个文件放在同一原型目录，导出 ZIP 前请核对文件清单。工作台插件协议见 [工作台参考](.agents/skills/pm-studio/references/workbench.md)；融入 DeepSeek Harness 的适配见 `adapters/dsh-workbench/` 与 `adapters/dsh-workbench-mcp/`。
+使用与当前 Skill 配套的程序打开工作台。从本仓库运行 `./target/debug/pm-studio studio /absolute/product` 启动默认的「工作台」首页（消息通知、人的待办、Agent 任务、统计指标、项目概览与插件管理），通过顶部「项目」进入原有项目列表。在已安装新版程序的项目中也可直接执行 `.pm-studio/runtime/bin/pm-studio studio`。旧安装的目录、Skill 和程序摘要仍与安装回执一致时，无需为浏览升级。仅初始化目录或复制 Skill 不会进入项目列表。工作台使用 Node.js 标准库，仅监听本机，按 Ctrl C 停止服务。最近项目路径保存在 `~/.pm-studio/recent.json`，工作台个人数据保存在 `~/.pm-studio/workbench/`，可用 `PM_STUDIO_HOME` 指定单独目录。浏览会读取已配置的个人库以核对修订，界面只列项目记录。打开画布会运行相应的网页，请选择可信项目。旧项目若把多个文件放在同一原型目录，导出 ZIP 前请核对文件清单。工作台插件协议见 [工作台参考](.agents/skills/pm-studio/references/workbench.md)；融入 DeepSeek Harness 的适配见 `adapters/dsh-workbench/` 与 `adapters/dsh-workbench-mcp/`。
 
 ## 画布与宿主升级
 
-新版 Skill 需要 3.0.0 或兼容的后续版本（2.5.x/2.6.x 可安装但缺少工作台工具，协议探测会拒绝）。更新 Skill 文件后，使用 `--source /absolute/path/to/PMStudio` 从已更新源码重新安装，或用 `--binary /absolute/path/to/pm-studio` 提供新版程序；随后以同一宿主参数运行 `--check`。安装器发现旧程序会明确失败，不将新协议与旧程序混用。普通重跑会复用已有程序，不等于更新源码。前置包随带画布源码、操作手册、工作台协议、验收协议、浏览器执行器和设计研究指南。升级时从新版入口执行安装器，避免沿用旧版分发清单。
+当前安装器要求候选程序至少为 4.2.0，还需通过工具目录和协议探测。更新 Skill 文件后，使用 `--source /absolute/path/to/PMStudio` 从已更新源码重新安装，或用 `--binary /absolute/path/to/pm-studio` 提供新版程序。随后以同一宿主参数运行 `--check`。安装器发现旧程序会明确失败，不将新协议与旧程序混用。普通重跑会复用已有程序，不等于更新源码。安装器从候选程序提取内置画布资源，写入项目的 `.agents/skills/pm-studio/canvas/`。前置包提供操作手册、工作台协议、验收协议、浏览器执行器和设计研究指南。升级时从新版入口执行安装器，避免沿用旧版分发清单。
 
-安装器先在项目内临时目录核验候选程序的版本、CLI 和 MCP 的工具名称一致性，必需工具包括 `design_snapshot`、`design_generation`、`workbench_home`、`workbench_plugins`、`workbench_protocol`，并实际调用 `workbench_protocol`。探测失败时保留当前程序、配置和安装回执。探测后的配置写入按文件备份，若在这个阶段中断，核对安装器提示与备份后重试。原有版本 1 的 `canvas.json` 和画布工作区沿用原路径。旧项目首次复核时，如新发现资源，请重新登记并复验。
+安装器先核对 CLI 全部 54 个工具和 MCP 默认列出的 11 个核心工具，再用 `pm_tool_search` 取得 MCP 完整目录，逐一比对两端的工具名。安装器还会实际调用 `workbench_protocol`、读取方法和参考文档，并检查运行诊断结果。探测失败时保留当前程序、配置和安装回执。探测后的配置写入按文件备份，若在这个阶段中断，核对安装器提示与备份后重试。原有版本 1 的 `canvas.json` 和画布工作区沿用原路径。旧项目首次复核时，如新发现资源，请重新登记并复验。
 
 默认原型目录示例为 `pm/artifacts/prototype`。准备好该目录中的静态 HTML 后运行 `.pm-studio/runtime/bin/pm-studio canvas pm/artifacts/prototype`。工作台使用 Node.js 标准库。PNG、PDF、PPTX 导出和浏览器验收复用已有 Playwright 与 Chromium。布局、标注和版本记录保存在 `.pm-studio/canvas/`，安装器将其加入项目的 `.gitignore`。详见 [画布手册](.agents/skills/pm-studio/references/canvas.md)。
 
@@ -126,5 +126,12 @@ Codex 使用项目 `.codex/config.toml` 中的 `mcp_servers.pm-studio`。Claude 
 ## 数据与恢复
 
 `.pm-studio/project.json` 是配置发现位置，业务文件默认保存在 `pm/`。项目文件可用普通编辑器维护，外部修改进入内容修订。并发写入检测修订冲突，未完成事务在下一次打开时恢复。恢复遇到外部修改返回具体冲突，需要保留双方内容并核对。
+
+### 项目文件与版本管理
+
+安装器在现有 `.gitignore` 末尾补齐本地规则，保留已有条目。重新运行安装命令可补齐旧项目的规则。已被 Git 跟踪的文件不会自动移出索引。
+
+- 可共享的内容包括 `pm/` 业务材料和验收证据、`.pm-studio/project.json` 项目配置与 `.pm-studio/runs/` 任务记录。提交前核对本机路径、个人库配置和业务内容。
+- 默认仅保留在本机的内容包括程序及安装回执、画布状态、文档历史与批注、变更篮、派单与交接单、写锁、预览和事务恢复日志。跨机器继续编辑前，另行备份需要保留的本地记录。不要直接清空 `.pm-studio/`。
 
 知识库与项目文件应纳入用户自己的备份方式。跨库经验沉淀先保存项目计划，再提交个人库，最后保存项目回执。失败时使用相同经验 ID 重试。

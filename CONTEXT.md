@@ -1,7 +1,6 @@
-# PMSkill Context
+# PM Studio 领域术语
 
-产品经理在 Agent 里工作的 Skill 工具箱。从模糊想法/用户诉求出发，沉淀成清晰的 PMContext，
-再转成可交付的 PRD（给 AI 或给人）和草图（多种可视化形态）。
+PM Studio 是与 Agent 宿主协作的本地产品工作空间。文末的 PMContext 与草图术语用于 V1 迁移。
 
 ## PM Studio 2.x
 
@@ -18,6 +17,36 @@
 **工作台插件协议**：插件清单声明 `todos` / `notifications` / `tasks` / `metrics` / `cards` 能力；声明式插件读取 JSON 文件，进程插件通过 stdio JSON-RPC 提供 `snapshot` / `action` / `tool`。核心只保存通知已读/归档展示状态。
 
 **双向开放**：工作台既是插件宿主，也可作为插件融入 DeepSeek Harness 等宿主；适配器只做协议翻译，业务插件不感知具体宿主。
+
+## PM Studio 4.x（A 面与 B 面）
+
+两面描述同一项目的两种使用方式。M1–M7 和 `workbench` 共同支撑两面。工作台首页聚合插件，人的待办、Agent 任务、待认领派单各自记录状态。参见 [架构与工作流](docs/pm-studio-architecture.html#architecture) 和 [工程约定](AGENTS.md)。
+
+**A 面（项目真值与协作协议）** 让外部宿主和自动化检查定位原稿、提交变更、核对结果。Markdown 记录需求，HTML／CSS 保存原型，`.rules.json` 是可校验的规则契约，`.evidence/` 存放验收证据。宿主用 CLI 或 MCP 调用领域能力，并承担推理和外部工具调用。4.9 的 A 面 L0–L2 描述读取范围，从业务总图按端筛选，再定位到故事、功能和相关规则。
+
+**B 面（产品经理的阅读、编辑与决策工作台）** 让人阅读同一份原稿，修改细节、选择方案、签收或打回。B 面 L1–L3 描述信息展示顺序。L1 先看业务结论和待决事项，L2 展开需求、流程与可操作原型，L3 按需查看规则编号、来源、证据和调试信息。
+
+**评审变更篮（Review Cart）** 汇集拍板、文档差异、批注、原型标注和验收意见。打包后生成一份交接单和一条待认领派单。画布选区还可直接生成单条派单。两条路径都通过 `workbench_requests` 交给宿主。派单完成、人工签收、M4 交付检查分别记录。
+
+**存量轻量建档 + 按需懒接入（Brownfield Adoption）**：面向已有代码仓、Axure 导出 HTML 或纯 PM 文档文件夹的老项目接入范式——先用只读前置扫描（有 `.codegraph/` 优先复用，Axure 仅纯静态解析禁 `eval`）产出 3 份高密度基线（现状地图、Design Token 基线、文档与代码冲突拍板卡），后续做需求只把本次受影响的 1–2 页拉进画布迭代。_Avoid_: 接入老项目时一次性全量重写几十页历史 PRD 与原型。
+
+## PM Studio 4.8 双速工作流与渐进披露
+
+**双速开关（gate_mode）**：项目级唯一二态 `fast`（默认）/ `strict`，存 `.pm-studio/project.json`（`#[serde(default)]` 兼容老项目）。Studio 顶栏「快速迭代 / 严格交付」和本地 CLI `studio-set-gate-mode` 经 M1 `commit()` 切换。MCP 工具目录未提供切换入口。`fast` 下新建/整页重做原型直接用宿主原生写静态多页 HTML + CSS（一页一 `.html`、主界面结构静态 HTML 不靠 JS `innerHTML`），零协议税直通画布 0-Token 拖拉；`strict` 与显式 `--task` 保留完整四阶段门禁。
+
+**MCP 两层工具目录**：共享工具 54 个；MCP 默认 `tools/list` 只直出 11 个核心工具（4.8.0 时的体积上限为 9,000 B），其余 43 个用 `pm_tool_search` 查书、`pm_tool_call` 调用，`tools/call` 仍原生受理 54 个名，`PM_STUDIO_MCP_PROFILE=full` 可全量暴露。`observability::execute` 解包 `pm_tool_call` 并按真实业务工具名记账。`hook.mjs` 四层渐进披露：fast 第 2 轮 `{}`、0 Rust 子进程；首轮/模式变化/新增 pending 一行轻指针；strict 完整门禁。
+
+## PM Studio 4.8.1 A 面自解释契约、JSON 化查书与调用链路压缩
+
+**Schema 可信**：`compact_schema()` 保留 `GenerationAction` 等真实枚举、递归消除悬空 `$ref`；核心 11 工具补齐 `doc_read.mode`（含 `slice`）、`doc_edit.action`、`workbench_requests.*`、`design_edit.scope/change.action`、`pm_tool_search.category`，`design_edit.schema_version` 默认 1。`pm_tool_search(names:[...],include_schema:true)` 返回未折叠完整 Schema 与经 `Request` 反序列化单测锁死的 `examples`。
+
+**高频链路**：`project_open` 只读 `summary`；`doc_read(mode:"slice")` 按 `board`/`boards`/`rule_ids` 动态切片（`global_sections`≤4,000 字符）；`doc_edit` 默认静默同步 `.rules.json`；`method_read` 可 `outline`/`section` 切片，大 reference 默认 12,000 字符且 `digest` 仍按原文；`artifact_register(refresh_digests:true)` 增量 `upsert_verification_cases`/`remove_verification_case_ids`；`changes_prepare(auto_apply:true)` 一步原子提交；认领 `.pm-studio/handoffs/*.md` 内联 `handoff_content`。
+
+## PM Studio 4.9.0 用户故事 × 多端功能清单 · 流程视图 · 画布选区直改
+
+**A 面按需读取（L0–L2）**：`feature-list.md` 同文档承载 `## 用户故事`（Scrum 6 列）与 `## 功能清单`（8 列、F01/F01.1 扁平编码、关联微语法 story:/board:/rules:/prd:/prev:/next:），`business-flow.md` 承载 Mermaid 泳道/主流程/状态图。`doc_read(mode:"features", platform/module/priority/story_id)` 按端/故事切片；`doc_read(mode:"slice", story_id/feature_id)` 返回 `story`/`matched_features`/`matched_sections`/`matched_rules`/`global_sections`(≤4,000 字符)/`dependency_context`/`index_warnings`；`doc_read(mode:"flows")` 提 Mermaid 块与类型/章节/绑定。`project_open(initialize:null).summary` 附紧凑 `features`/`flows`。
+
+**B 面**：`pm-documents` contributes.views 增「清单」（order 14，builtin:pm-features）与「流程」（order 17，builtin:pm-flows），7 个 2 字一级 Tab。清单双视角（按用户故事 Scrum/全部功能表）、端/模块/优先级/关键词筛选、0-Token 原地编辑、新增故事/功能、中文胶囊（不裸露微语法）、空态一键骨架。流程离线 Mermaid 缩放 50–250%/拖拽平移/适应画布/全屏/源码编辑/节点批注进评审变更篮。画布单/多选浮出「✨ 让 AI 改这里」气泡，派发并复制口令或加入变更篮，不改 source.mjs/HTML。`workbench_requests(claim)` kind=canvas 返回 `current_file_hash`/`stale`/`target_context`（≤4 KiB）。390×844 7 Tab 零溢出。
 
 ## Language
 

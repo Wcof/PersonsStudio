@@ -1,4 +1,5 @@
-import { digest, ensure, validGotoTarget } from './catalog.mjs';
+import { classifyDesignToken, extractTokens, digest, ensure, validGotoTarget } from './catalog.mjs';
+export { extractTokens };
 
 const raw = new Set(['script', 'style', 'textarea', 'title', 'noscript', 'template', 'iframe', 'xmp']);
 const voidTags = new Set([
@@ -68,6 +69,19 @@ export function parseInlineStyleMap(openTag) {
 }
 
 // 在预览里标记原始标签偏移。保存时只修改明确命中的片段，保留其他字节。
+// 只标记整行追加的单引号 HTML 常量。跳过插值、转义、拼接和不完整的片段。
+function collectTemplateTags(script, offset, found) {
+  for (const row of script.matchAll(
+    /^[ \t]*[a-z_$][\w$]*[ \t]*\+=[ \t]*'(<[^'\\\r\n]+>)';[ \t]*\r?$/gim,
+  )) {
+    const base = offset + row.index + row[0].indexOf('<');
+    for (const item of tags(row[1])) {
+      if (!row[1].includes('</' + item.name + '>', item.end)) continue;
+      found.push({ ...item, start: base + item.start, end: base + item.end, template: true });
+    }
+  }
+}
+
 function tags(html, onStyle, templates = false) {
   const found = [];
   const token = /<!--[\s\S]*?(?:-->|$)|<([a-z][\w:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
@@ -83,18 +97,8 @@ function tags(html, onStyle, templates = false) {
       if (name === 'style' && !/\bdata-pm-overrides\b/i.test(openTag)) {
         onStyle?.(html.slice(token.lastIndex, close.index), token.lastIndex);
       }
-      // 只标记整行追加的单引号 HTML 常量。跳过插值、转义、拼接和不完整的片段。
       if (templates && name === 'script') {
-        const script = html.slice(token.lastIndex, close.index);
-        for (const row of script.matchAll(
-          /^[ \t]*[a-z_$][\w$]*[ \t]*\+=[ \t]*'(<[^'\\\r\n]+>)';[ \t]*\r?$/gim,
-        )) {
-          const base = token.lastIndex + row.index + row[0].indexOf('<');
-          for (const item of tags(row[1])) {
-            if (!row[1].includes('</' + item.name + '>', item.end)) continue;
-            found.push({ ...item, start: base + item.start, end: base + item.end, template: true });
-          }
-        }
+        collectTemplateTags(html.slice(token.lastIndex, close.index), token.lastIndex, found);
       }
       token.lastIndex = end.lastIndex;
     } else if (!['html', 'head', 'meta', 'link', 'base', 'body'].includes(name)) {
@@ -462,20 +466,16 @@ function parseSimpleSelector(rawPart) {
   }
   while (rest.length) {
     let m;
-    if ((m = rest.match(/^#([a-zA-Z_][\w-]*)/))) {
-      spec.id = m[1];
-    } else if ((m = rest.match(/^\.([a-zA-Z_][\w-]*)/))) {
-      spec.classes.push(m[1]);
-    } else if ((m = rest.match(/^\[([a-zA-Z_][\w:-]*)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/))) {
+    if ((m = rest.match(/^#([a-zA-Z_][\w-]*)/))) spec.id = m[1];
+    else if ((m = rest.match(/^\.([a-zA-Z_][\w-]*)/))) spec.classes.push(m[1]);
+    else if ((m = rest.match(/^\[([a-zA-Z_][\w:-]*)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/))) {
       spec.attrs.push({ name: m[1].toLowerCase(), value: m[2] ?? m[3] ?? m[4] ?? null });
-    } else if ((m = rest.match(/^:nth-of-type\((\d{1,4})\)/i))) {
-      spec.nth = Number(m[1]);
-    } else if ((m = rest.match(/^:first-of-type\b/i))) {
-      spec.first = true;
-    } else if ((m = rest.match(/^:last-of-type\b/i))) {
-      spec.last = true;
-    } else {
-      throw Error('暂不支持该 CSS 选择器语法：' + part);
+    }
+    if (!m) {
+      m = rest.match(/^:(nth-of-type\((\d{1,4})\)|first-of-type|last-of-type)/i);
+      if (!m) throw Error('暂不支持该 CSS 选择器语法：' + part);
+      if (m[2]) spec.nth = Number(m[2]);
+      else spec[m[1].toLowerCase().split('-')[0]] = true;
     }
     rest = rest.slice(m[0].length);
   }
@@ -524,29 +524,25 @@ function matchSelector(nodes, selector) {
       if (ch === inQuote) inQuote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      inQuote = ch;
-      buf += ch;
-    } else if (ch === '[') {
-      bracket++;
-      buf += ch;
-    } else if (ch === ']') {
-      bracket = Math.max(0, bracket - 1);
-      buf += ch;
-    } else if (!bracket && ch === '>') {
+    if (ch === '"' || ch === "'") inQuote = ch;
+    if (ch === '[') bracket++;
+    if (ch === ']') bracket = Math.max(0, bracket - 1);
+    if (!bracket && ch === '>') {
       if (buf.trim()) tokens.push(parseSimpleSelector(buf));
       if (tokens.at(-1) === ' ') tokens.pop();
       tokens.push('>');
       buf = '';
-    } else if (!bracket && /\s/.test(ch)) {
+      continue;
+    }
+    if (!bracket && /\s/.test(ch)) {
       if (buf.trim()) {
         tokens.push(parseSimpleSelector(buf));
         tokens.push(' ');
         buf = '';
       }
-    } else {
-      buf += ch;
+      continue;
     }
+    buf += ch;
   }
   if (buf.trim()) tokens.push(parseSimpleSelector(buf));
   if (tokens.at(-1) === ' ') tokens.pop();
@@ -811,6 +807,23 @@ function applyAttrsToOpenTag(startTag, attrs) {
   return out;
 }
 
+function replaceLeafText(tail, item, text, before) {
+  ensure(typeof text === 'string' && text.trim() && text.length <= 4000, '请填写 1 至 4000 个字符');
+  const end = tail.indexOf('<');
+  const old = tail.slice(0, end);
+  const encoded = (value) =>
+    item.template
+      ? escape(value).replace(/['\\\r\n\u2028\u2029]/g, (ch) => '&#' + ch.charCodeAt(0) + ';')
+      : escape(value);
+  const validLeaf = end >= 0 && new RegExp('^</' + item.name + '\\s*>', 'i').test(tail.slice(end));
+  const matchesBefore =
+    before === undefined
+      ? true
+      : typeof before === 'string' && visibleText(old.trim()) === before && before.length > 0;
+  ensure(validLeaf && matchesBefore, '文字由脚本生成或包含嵌套标签，请通过标注修改');
+  return (old.trim() ? old.replace(old.trim(), () => encoded(text)) : encoded(text)) + tail.slice(end);
+}
+
 export function editElement(html, input, { allowLocked = false } = {}) {
   const { text, before, style = {}, attrs, inner_html, template = false } = input;
   const scanned = scanElements(html, template === true);
@@ -840,20 +853,7 @@ export function editElement(html, input, { allowLocked = false } = {}) {
 
   let tail = html.slice(item.end);
   if (text !== undefined) {
-    ensure(typeof text === 'string' && text.trim() && text.length <= 4000, '请填写 1 至 4000 个字符');
-    const end = tail.indexOf('<');
-    const old = tail.slice(0, end);
-    const encoded = (value) =>
-      item.template
-        ? escape(value).replace(/['\\\r\n\u2028\u2029]/g, (ch) => '&#' + ch.charCodeAt(0) + ';')
-        : escape(value);
-    const validLeaf = end >= 0 && new RegExp('^</' + item.name + '\\s*>', 'i').test(tail.slice(end));
-    const matchesBefore =
-      before === undefined
-        ? true
-        : typeof before === 'string' && visibleText(old.trim()) === before && before.length > 0;
-    ensure(validLeaf && matchesBefore, '文字由脚本生成或包含嵌套标签，请通过标注修改');
-    tail = (old.trim() ? old.replace(old.trim(), () => encoded(text)) : encoded(text)) + tail.slice(end);
+    tail = replaceLeafText(tail, item, text, before);
   } else if (inner_html !== undefined) {
     tail = inner_html + html.slice(item.closeStart);
   }
@@ -862,111 +862,6 @@ export function editElement(html, input, { allowLocked = false } = {}) {
   if (hasAttrs) start = applyAttrsToOpenTag(start, attrs);
   if (hasStyle) start = applyStylesToOpenTag(start, style);
   return html.slice(0, item.start) + start + tail;
-}
-
-// 6 类 Design Token 提取（与 catalog.mjs 保持逐字节一致，由单测锁死）
-function classifyDesignToken(name, rawVal) {
-  if (!/^--[a-zA-Z0-9-]+$/.test(name) || name === '--pm-locked') return null;
-  if (!rawVal || rawVal.length > 240 || /[{}<>\\]|@import|url\s*\(/i.test(rawVal)) return null;
-  if (/^#[a-f0-9]{3}(?:[a-f0-9]{3})?$/i.test(rawVal)) {
-    const value =
-      rawVal.length === 4
-        ? ('#' + rawVal.slice(1).replace(/[\da-f]/gi, (c) => c + c)).toLowerCase()
-        : rawVal.toLowerCase();
-    return { category: 'color', value };
-  }
-  const shadowLike =
-    /^(?:none|(?:-?(?:\d{1,3}(?:\.\d+)?px|0)\s+){2,4}(?:inset\s+)?(?:#[a-f0-9]{3,8}|rgba?\([\d.,\s%/]+\))(?:\s*,\s*(?:inset\s+)?(?:-?(?:\d{1,3}(?:\.\d+)?px|0)\s+){2,4}(?:#[a-f0-9]{3,8}|rgba?\([\d.,\s%/]+\)))*)$/i;
-  if (
-    (/shadow|elevation/i.test(name) && shadowLike.test(rawVal)) ||
-    (rawVal.toLowerCase() !== 'none' && shadowLike.test(rawVal))
-  ) {
-    return { category: 'shadow', value: rawVal };
-  }
-  if (/font/i.test(name) && !/size|weight/i.test(name)) {
-    if (/^[a-zA-Z0-9\u4e00-\u9fa5\s,'"-]+$/.test(rawVal) && /[a-zA-Z\u4e00-\u9fa5]/.test(rawVal)) {
-      return { category: 'font-family', value: rawVal };
-    }
-  }
-  if (/^(?:0|\d+(?:\.\d+)?(?:px|rem|em))$/.test(rawVal)) {
-    if (/font-size|text-(?:xs|sm|md|base|lg|xl|\dxl)|^--fs-/i.test(name)) {
-      return { category: 'font-size', value: rawVal };
-    }
-    if (/radius|rounded|corner/i.test(name)) {
-      return { category: 'radius', value: rawVal };
-    }
-    if (/space|spacing|gap|pad|padding|margin|gutter|unit|control|size/i.test(name)) {
-      return { category: 'spacing', value: rawVal };
-    }
-  }
-  if (/radius|rounded|corner/i.test(name) && /^(?:0|\d+(?:\.\d+)?(?:px|rem|%))$/.test(rawVal)) {
-    return { category: 'radius', value: rawVal };
-  }
-  return null;
-}
-
-export function extractTokens(css, html = false) {
-  const out = [];
-  if (html) {
-    tags(css, (sheet, start) => {
-      for (const token of extractTokens(sheet, false)) {
-        out.push({ ...token, offset: start + token.offset });
-      }
-    });
-    return out;
-  }
-  const noComments = css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, (m) => ' '.repeat(m.length));
-  const structureMask = noComments.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (m) => ' '.repeat(m.length));
-  for (const group of structureMask.matchAll(/:root\s*\{([^{}]*)\}/g)) {
-    const bodyStart = group.index + group[0].indexOf('{') + 1;
-    const bodyEnd = group.index + group[0].lastIndexOf('}');
-    let cursor = bodyStart;
-    while (cursor < bodyEnd) {
-      let end = cursor;
-      let quote = null;
-      let paren = 0;
-      while (end < bodyEnd) {
-        const ch = noComments[end];
-        if (quote) {
-          if (ch === '\\') end++;
-          else if (ch === quote) quote = null;
-        } else if (ch === '"' || ch === "'") {
-          quote = ch;
-        } else if (ch === '(') {
-          paren++;
-        } else if (ch === ')') {
-          paren = Math.max(0, paren - 1);
-        } else if (ch === ';' && paren === 0) {
-          break;
-        }
-        end++;
-      }
-      const segment = noComments.slice(cursor, end);
-      const colon = segment.indexOf(':');
-      if (colon > 0) {
-        const rawName = segment.slice(0, colon).trim();
-        const afterColon = segment.slice(colon + 1);
-        const leadingWs = afterColon.length - afterColon.trimStart().length;
-        const rawVal = afterColon.trim();
-        if (rawVal) {
-          const classified = classifyDesignToken(rawName, rawVal);
-          if (classified) {
-            const valOffset = cursor + colon + 1 + leadingWs;
-            out.push({
-              name: rawName,
-              category: classified.category,
-              value: classified.value,
-              raw: css.slice(valOffset, valOffset + rawVal.length),
-              length: rawVal.length,
-              offset: valOffset,
-            });
-          }
-        }
-      }
-      cursor = end + 1;
-    }
-  }
-  return out;
 }
 
 export function colors(css, html = false) {
@@ -1089,6 +984,25 @@ function validateRuleDeclarations(style) {
   return validated;
 }
 
+function cssBlockEnd(clean, i) {
+  let depth = 0;
+  let quote = null;
+  while (i < clean.length) {
+    const ch = clean[i];
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    if (ch === '{') depth++;
+    if (ch === '}' && --depth === 0) return i + 1;
+    i++;
+  }
+  return i;
+}
+
 function scanTopLevelCssRules(sheet) {
   const rules = [];
   const clean = sheet.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, (m) => ' '.repeat(m.length));
@@ -1101,26 +1015,7 @@ function scanTopLevelCssRules(sheet) {
     if (i >= clean.length) break;
     const rawSel = clean.slice(selStart, i).trim().replace(/\s+/g, ' ');
     const braceStart = i;
-    let depth = 0;
-    let quote = null;
-    while (i < clean.length) {
-      const ch = clean[i];
-      if (quote) {
-        if (ch === '\\') i++;
-        else if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'") {
-        quote = ch;
-      } else if (ch === '{') {
-        depth++;
-      } else if (ch === '}') {
-        depth--;
-        if (depth === 0) {
-          i++;
-          break;
-        }
-      }
-      i++;
-    }
+    i = cssBlockEnd(clean, braceStart);
     const ruleEnd = i;
     if (!rawSel.startsWith('@')) {
       rules.push({
@@ -1264,6 +1159,176 @@ export function deduplicateFragmentIds(html, fragment) {
 }
 
 // 新增元素：兼容 Figma 快捷元件，同时支持 AI 原生结构化片段和容器定位插入。
+function presetFragment(input) {
+  const { kind = 'text', text = '', x, y, width, height, src, alt } = input;
+  const supportedKinds = new Set(['text', 'box', 'paragraph', 'card', 'button', 'input', 'badge', 'divider', 'image']);
+  ensure(supportedKinds.has(kind), '请选择新增元素类型');
+  ensure(
+    [x, y].every((value) => Number.isFinite(value) && Math.abs(value) <= 1000000),
+    '请输入有效的位置',
+  );
+  ensure(
+    [width, height].every((value) => Number.isInteger(value) && value >= 1 && value <= 16000),
+    '请输入有效的宽高',
+  );
+  const value = typeof text === 'string' ? text.replace(/\r?\n/g, ' ').trim() : '';
+  const basePos = [
+    'position:absolute',
+    'left:' + Math.round(x) + 'px',
+    'top:' + Math.round(y) + 'px',
+    'width:' + width + 'px',
+    'height:' + height + 'px',
+    'z-index:1000',
+    'box-sizing:border-box',
+  ];
+  if (kind === 'paragraph' || kind === 'text') {
+    ensure(value.length >= 1 && value.length <= 4000, '请填写 1 至 4000 个字符');
+    const style = [
+      'margin:0',
+      ...basePos,
+      'padding:8px',
+      'border-radius:8px',
+      'background-color:transparent',
+      'color:#1f2937',
+      'font-size:16px',
+      'font-family:inherit',
+      'line-height:1.5',
+    ].join(';');
+    return '<p data-pm-added="1" style="' + style + '">' + escape(value) + '</p>';
+  }
+  if (kind === 'card') {
+    const labelText = (typeof input.ariaLabel === 'string' && input.ariaLabel.trim()) || '内容卡片';
+    const style = [
+      ...basePos,
+      'display:flex',
+      'flex-direction:column',
+      'gap:12px',
+      'padding:20px',
+      'border-radius:12px',
+      'background-color:#ffffff',
+      'border:1px solid #e2e8f0',
+      'box-shadow:0 1px 3px rgba(15,23,42,0.08)',
+    ].join(';');
+    return (
+      '<section data-pm-added="1" aria-label="' +
+      escapeAttr(labelText.slice(0, 80)) +
+      '" style="' +
+      style +
+      '">' +
+      (value ? escape(value) : '') +
+      '</section>'
+    );
+  }
+  if (kind === 'button') {
+    const btnText = value || '主要操作';
+    const style = [
+      ...basePos,
+      'padding:8px 16px',
+      'border-radius:8px',
+      'border:none',
+      'background-color:#2f6bff',
+      'color:#ffffff',
+      'font-size:14px',
+      'font-weight:600',
+    ].join(';');
+    return '<button type="button" data-pm-added="1" style="' + style + '">' + escape(btnText) + '</button>';
+  }
+  if (kind === 'input') {
+    const ph = value || '请输入内容';
+    const style = [
+      ...basePos,
+      'padding:8px 12px',
+      'border-radius:8px',
+      'border:1px solid #cbd5e1',
+      'background-color:#ffffff',
+      'color:#1f2937',
+      'font-size:14px',
+    ].join(';');
+    return (
+      '<input type="text" data-pm-added="1" aria-label="' +
+      escapeAttr(ph.slice(0, 80)) +
+      '" placeholder="' +
+      escapeAttr(ph.slice(0, 120)) +
+      '" style="' +
+      style +
+      '" />'
+    );
+  }
+  if (kind === 'badge') {
+    const badgeText = value || '状态标签';
+    const style = [
+      ...basePos,
+      'display:inline-flex',
+      'align-items:center',
+      'justify-content:center',
+      'padding:4px 10px',
+      'border-radius:9999px',
+      'background-color:#eef4ff',
+      'color:#2f6bff',
+      'font-size:12px',
+      'font-weight:600',
+    ].join(';');
+    return '<span data-pm-added="1" style="' + style + '">' + escape(badgeText) + '</span>';
+  }
+  if (kind === 'divider') {
+    const style = [
+      'position:absolute',
+      'left:' + Math.round(x) + 'px',
+      'top:' + Math.round(y) + 'px',
+      'width:' + width + 'px',
+      'height:1px',
+      'z-index:1000',
+      'margin:0',
+      'border:none',
+      'background-color:#e2e8f0',
+    ].join(';');
+    return '<hr data-pm-added="1" style="' + style + '" />';
+  }
+  if (kind === 'image') {
+    ensure(typeof src === 'string' && /^assets\/[a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif|avif)$/i.test(src), '无效的图片资源路径');
+    const altText = typeof alt === 'string' && alt.trim() ? alt.trim().slice(0, 120) : '上传图片';
+    const style = [...basePos, 'object-fit:cover', 'border-radius:8px'].join(';');
+    return (
+      '<img data-pm-added="1" src="' +
+      escapeAttr(src) +
+      '" alt="' +
+      escapeAttr(altText) +
+      '" style="' +
+      style +
+      '" />'
+    );
+  }
+  ensure(value.length <= 4000 && (kind === 'box' || value.length > 0), '请填写 1 至 4000 个字符');
+  const style = [
+    ...basePos,
+    'padding:8px',
+    'border-radius:8px',
+    kind === 'text' ? 'background-color:transparent' : 'background-color:#eef2ff',
+    'color:#1f2937',
+    'font-size:16px',
+    'font-family:inherit',
+    'line-height:1.5',
+  ].join(';');
+  return (
+    '<div data-pm-added="1" style="' + style + '">' + (kind === 'text' ? escape(value) : '') + '</div>'
+  );
+}
+
+function insertionOffset(html, anchor, position, message) {
+  if (anchor) {
+    if (position === 'before') return anchor.start;
+    if (position === 'after') return anchor.closeEnd;
+    ensure(!anchor.isVoid && !anchor.unclosed, message);
+    return position === 'prepend' ? anchor.end : anchor.closeStart;
+  }
+  if (position === 'prepend') {
+    const body = html.match(/<body(?:\s[^>]*)?>/i);
+    return body ? body.index + body[0].length : 0;
+  }
+  const at = html.toLowerCase().lastIndexOf('</body>');
+  return at < 0 ? html.length : at;
+}
+
 export function insertElement(html, input, { allowLocked = false } = {}) {
   let fragment;
   if (typeof input.html === 'string') {
@@ -1271,184 +1336,25 @@ export function insertElement(html, input, { allowLocked = false } = {}) {
   } else if (typeof input.tag === 'string') {
     fragment = buildDeclarativeNode(input);
   } else {
-    const { kind = 'text', text = '', x, y, width, height, src, alt } = input;
-    const supportedKinds = new Set(['text', 'box', 'paragraph', 'card', 'button', 'input', 'badge', 'divider', 'image']);
-    ensure(supportedKinds.has(kind), '请选择新增元素类型');
-    ensure(
-      [x, y].every((value) => Number.isFinite(value) && Math.abs(value) <= 1000000),
-      '请输入有效的位置',
-    );
-    ensure(
-      [width, height].every((value) => Number.isInteger(value) && value >= 1 && value <= 16000),
-      '请输入有效的宽高',
-    );
-    const value = typeof text === 'string' ? text.replace(/\r?\n/g, ' ').trim() : '';
-    const basePos = [
-      'position:absolute',
-      'left:' + Math.round(x) + 'px',
-      'top:' + Math.round(y) + 'px',
-      'width:' + width + 'px',
-      'height:' + height + 'px',
-      'z-index:1000',
-      'box-sizing:border-box',
-    ];
-    if (kind === 'paragraph' || kind === 'text') {
-      ensure(value.length >= 1 && value.length <= 4000, '请填写 1 至 4000 个字符');
-      const style = [
-        'margin:0',
-        ...basePos,
-        'padding:8px',
-        'border-radius:8px',
-        'background-color:transparent',
-        'color:#1f2937',
-        'font-size:16px',
-        'font-family:inherit',
-        'line-height:1.5',
-      ].join(';');
-      fragment = '<p data-pm-added="1" style="' + style + '">' + escape(value) + '</p>';
-    } else if (kind === 'card') {
-      const labelText = (typeof input.ariaLabel === 'string' && input.ariaLabel.trim()) || '内容卡片';
-      const style = [
-        ...basePos,
-        'display:flex',
-        'flex-direction:column',
-        'gap:12px',
-        'padding:20px',
-        'border-radius:12px',
-        'background-color:#ffffff',
-        'border:1px solid #e2e8f0',
-        'box-shadow:0 1px 3px rgba(15,23,42,0.08)',
-      ].join(';');
-      fragment =
-        '<section data-pm-added="1" aria-label="' +
-        escapeAttr(labelText.slice(0, 80)) +
-        '" style="' +
-        style +
-        '">' +
-        (value ? escape(value) : '') +
-        '</section>';
-    } else if (kind === 'button') {
-      const btnText = value || '主要操作';
-      const style = [
-        ...basePos,
-        'padding:8px 16px',
-        'border-radius:8px',
-        'border:none',
-        'background-color:#2f6bff',
-        'color:#ffffff',
-        'font-size:14px',
-        'font-weight:600',
-      ].join(';');
-      fragment = '<button type="button" data-pm-added="1" style="' + style + '">' + escape(btnText) + '</button>';
-    } else if (kind === 'input') {
-      const ph = value || '请输入内容';
-      const style = [
-        ...basePos,
-        'padding:8px 12px',
-        'border-radius:8px',
-        'border:1px solid #cbd5e1',
-        'background-color:#ffffff',
-        'color:#1f2937',
-        'font-size:14px',
-      ].join(';');
-      fragment =
-        '<input type="text" data-pm-added="1" aria-label="' +
-        escapeAttr(ph.slice(0, 80)) +
-        '" placeholder="' +
-        escapeAttr(ph.slice(0, 120)) +
-        '" style="' +
-        style +
-        '" />';
-    } else if (kind === 'badge') {
-      const badgeText = value || '状态标签';
-      const style = [
-        ...basePos,
-        'display:inline-flex',
-        'align-items:center',
-        'justify-content:center',
-        'padding:4px 10px',
-        'border-radius:9999px',
-        'background-color:#eef4ff',
-        'color:#2f6bff',
-        'font-size:12px',
-        'font-weight:600',
-      ].join(';');
-      fragment = '<span data-pm-added="1" style="' + style + '">' + escape(badgeText) + '</span>';
-    } else if (kind === 'divider') {
-      const style = [
-        'position:absolute',
-        'left:' + Math.round(x) + 'px',
-        'top:' + Math.round(y) + 'px',
-        'width:' + width + 'px',
-        'height:1px',
-        'z-index:1000',
-        'margin:0',
-        'border:none',
-        'background-color:#e2e8f0',
-      ].join(';');
-      fragment = '<hr data-pm-added="1" style="' + style + '" />';
-    } else if (kind === 'image') {
-      ensure(typeof src === 'string' && /^assets\/[a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif|avif)$/i.test(src), '无效的图片资源路径');
-      const altText = typeof alt === 'string' && alt.trim() ? alt.trim().slice(0, 120) : '上传图片';
-      const style = [...basePos, 'object-fit:cover', 'border-radius:8px'].join(';');
-      fragment =
-        '<img data-pm-added="1" src="' +
-        escapeAttr(src) +
-        '" alt="' +
-        escapeAttr(altText) +
-        '" style="' +
-        style +
-        '" />';
-    } else {
-      ensure(value.length <= 4000 && (kind === 'box' || value.length > 0), '请填写 1 至 4000 个字符');
-      const style = [
-        ...basePos,
-        'padding:8px',
-        'border-radius:8px',
-        kind === 'text' ? 'background-color:transparent' : 'background-color:#eef2ff',
-        'color:#1f2937',
-        'font-size:16px',
-        'font-family:inherit',
-        'line-height:1.5',
-      ].join(';');
-      fragment =
-        '<div data-pm-added="1" style="' + style + '">' + (kind === 'text' ? escape(value) : '') + '</div>';
-    }
+    fragment = presetFragment(input);
   }
 
   const position = input.position || 'append';
   ensure(['append', 'prepend', 'before', 'after'].includes(position), '无效的插入位置');
 
-  let insertAt;
+  let anchor = null;
   if (input.parent !== undefined && input.parent !== null) {
     const scanned = scanElements(html, false);
     const overrideMap = parseOverridesMap(html);
-    const anchor = resolveTarget(html, input.parent, { allowTemplate: false, scannedNodes: scanned });
+    anchor = resolveTarget(html, input.parent, { allowTemplate: false, scannedNodes: scanned });
     if (!allowLocked) {
       const containerToCheck = position === 'before' || position === 'after' ? anchor.parent : anchor;
       if (containerToCheck && effectiveLockedNode(containerToCheck, overrideMap)) {
         throw lockError('目标父容器已锁定，禁止插入元素');
       }
     }
-    if (position === 'before') insertAt = anchor.start;
-    else if (position === 'after') insertAt = anchor.closeEnd;
-    else if (position === 'prepend') {
-      ensure(!anchor.isVoid && !anchor.unclosed, '目标容器不支持内部插入');
-      insertAt = anchor.end;
-    } else {
-      ensure(!anchor.isVoid && !anchor.unclosed, '目标容器不支持内部插入');
-      insertAt = anchor.closeStart;
-    }
-  } else {
-    const lower = html.toLowerCase();
-    if (position === 'prepend') {
-      const m = html.match(/<body(?:\s[^>]*)?>/i);
-      insertAt = m ? m.index + m[0].length : 0;
-    } else {
-      const at = lower.lastIndexOf('</body>');
-      insertAt = at < 0 ? html.length : at;
-    }
   }
+  const insertAt = insertionOffset(html, anchor, position, '目标容器不支持内部插入');
 
   const prefix = insertAt > 0 && html[insertAt - 1] !== '\n' ? '\n' : '';
   const suffix = insertAt < html.length && html[insertAt] !== '\n' ? '\n' : '';
@@ -1673,27 +1579,7 @@ export function reparentElement(html, input, { allowLocked = false } = {}) {
     }
   }
 
-  let insertPos;
-  if (anchor) {
-    if (position === 'before') insertPos = anchor.start;
-    else if (position === 'after') insertPos = anchor.closeEnd;
-    else if (position === 'prepend') {
-      ensure(!anchor.isVoid && !anchor.unclosed, '目标容器不支持内部放置');
-      insertPos = anchor.end;
-    } else {
-      ensure(!anchor.isVoid && !anchor.unclosed, '目标容器不支持内部放置');
-      insertPos = anchor.closeStart;
-    }
-  } else {
-    const lower = html.toLowerCase();
-    if (position === 'prepend') {
-      const m = html.match(/<body(?:\s[^>]*)?>/i);
-      insertPos = m ? m.index + m[0].length : 0;
-    } else {
-      const at = lower.lastIndexOf('</body>');
-      insertPos = at < 0 ? html.length : at;
-    }
-  }
+  const insertPos = insertionOffset(html, anchor, position, '目标容器不支持内部放置');
 
   let after;
   let newOffset;

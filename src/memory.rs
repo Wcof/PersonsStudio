@@ -3,7 +3,9 @@
 pub mod experience;
 
 use crate::{
-    contracts::{FileChange, StudioError, StudioResult, digest, validate_id},
+    contracts::{
+        ChangeSet, FileChange, StudioError, StudioResult, digest, encode_base64, validate_id,
+    },
     workspace::Workspace,
 };
 use rmcp::schemars;
@@ -28,6 +30,13 @@ pub enum RecordStatus {
     Proposed,
     Accepted,
     Superseded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordDomain {
+    Business,
+    Ui,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
@@ -89,6 +98,15 @@ pub struct KnowledgeRecord {
     pub revisit_when: Option<String>,
     pub source: Option<SourceMetadata>,
     pub body: String,
+    /// 业务调研或 UI / 样式参考。历史记录缺省时由 B 面启发式归类。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<RecordDomain>,
+    /// 仅允许 pm/sources/assets/<record_id>/<file> 的参考图相对路径，最多 6 张。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<String>,
+    /// 显式声明的轻量结构模板；未声明时只做宽容提醒，绝不阻断自由记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,6 +221,9 @@ pub fn records(workspace: &Workspace) -> StudioResult<BTreeMap<String, ContextHi
                 access_status: AccessStatus::Obtained,
             }),
             body: content.clone(),
+            domain: None,
+            assets: Vec::new(),
+            template: None,
         };
         if records
             .insert(
@@ -330,6 +351,194 @@ pub fn prepare_records(
     workspace: &Workspace,
     proposed: Vec<KnowledgeRecord>,
 ) -> StudioResult<Vec<FileChange>> {
+    prepare_records_with_guards(workspace, proposed, true)
+}
+
+fn validate_record_assets(record: &KnowledgeRecord, assets_root: &str) -> StudioResult<()> {
+    if record.assets.len() > 6 {
+        return Err(StudioError::new(
+            "INVALID_ASSET",
+            &record.id,
+            "单条调研记录最多关联 6 张参考图",
+        ));
+    }
+    let prefix = format!("{assets_root}/{}/", record.id);
+    for asset in &record.assets {
+        let name = asset.strip_prefix(&prefix).unwrap_or("");
+        let lower = name.to_ascii_lowercase();
+        let extension_ok = [".png", ".jpg", ".jpeg", ".webp"]
+            .iter()
+            .any(|extension| lower.ends_with(extension));
+        let safe_name = !name.is_empty()
+            && !name.starts_with('.')
+            && !name.contains('/')
+            && !name.contains('\\')
+            && !name.contains('\0')
+            && name != ".."
+            && !name.contains("..");
+        if !extension_ok || !safe_name {
+            return Err(StudioError::new(
+                "INVALID_ASSET",
+                asset,
+                "参考图仅允许 pm/sources/assets/<record_id>/<file> 下的 PNG/JPG/WebP 相对路径，禁止 SVG 与路径穿越",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 未声明 template 的历史记录保持宽容写入；仅在返回体附上结构提醒，不阻断。
+pub fn record_structure_warnings(records: &[KnowledgeRecord]) -> Vec<String> {
+    records
+        .iter()
+        .filter(|record| record.template.is_none())
+        .map(|record| {
+            format!(
+                "{}：未声明 template，按自由记录宽容写入；可按需使用 research-external / decision-card 轻量骨架",
+                record.id
+            )
+        })
+        .collect()
+}
+
+fn template_section(body: &str, names: &[&str]) -> Option<String> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut index = 0;
+    while index < lines.len() {
+        let trimmed = lines[index].trim_start();
+        let level = trimmed
+            .chars()
+            .take_while(|character| *character == '#')
+            .count();
+        if level > 0 && level <= 6 && trimmed[level..].starts_with(' ') {
+            let title = trimmed[level..].trim();
+            if names.iter().any(|name| title.contains(name)) {
+                let mut text = String::new();
+                index += 1;
+                while index < lines.len() {
+                    let next = lines[index].trim_start();
+                    let next_level = next
+                        .chars()
+                        .take_while(|character| *character == '#')
+                        .count();
+                    if next_level > 0
+                        && next_level <= 6
+                        && next_level <= level
+                        && next[next_level..].starts_with(' ')
+                    {
+                        break;
+                    }
+                    text.push_str(lines[index]);
+                    text.push('\n');
+                    index += 1;
+                }
+                return Some(text.trim().to_owned());
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// WP4 门禁 3/4：仅对显式声明 template 的调研/推断卡做 Fail-Closed；自由记录不进入这里。
+fn validate_record_template(record: &KnowledgeRecord) -> StudioResult<()> {
+    let Some(template) = record
+        .template
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    match template {
+        "research-external"
+            if record
+                .source
+                .as_ref()
+                .is_some_and(|source| source.kind == SourceKind::ExternalObservation) =>
+        {
+            let subject = template_section(&record.body, &["调研对象"]).unwrap_or_default();
+            let conclusions = template_section(&record.body, &["核心结论"]).unwrap_or_default();
+            let approach = template_section(&record.body, &["本次做法"]).unwrap_or_default();
+            let original = template_section(&record.body, &["原始依据"]).unwrap_or_default();
+            let missing: Vec<&str> = [
+                ("调研对象", subject.as_str()),
+                ("核心结论", conclusions.as_str()),
+                ("本次做法", approach.as_str()),
+                ("原始依据", original.as_str()),
+            ]
+            .iter()
+            .filter_map(|(name, text)| text.trim().is_empty().then_some(*name))
+            .collect();
+            if !missing.is_empty() {
+                return Err(StudioError::new(
+                    "TEMPLATE_STRUCTURE_INVALID",
+                    format!(
+                        "{}：research-external 缺少 {}",
+                        record.id,
+                        missing.join(" / ")
+                    ),
+                    "按 research-external 骨架补齐 调研对象、核心结论、本次做法、原始依据；L3 原始 URL/引文只放原始依据",
+                ));
+            }
+            let visible = format!("{subject}\n{conclusions}");
+            let lower = visible.to_ascii_lowercase();
+            if lower.contains("web_fetch")
+                || lower.contains("http 200")
+                || lower.contains("https://")
+                || lower.contains("http://")
+            {
+                return Err(StudioError::new(
+                    "TEMPLATE_STRUCTURE_INVALID",
+                    format!(
+                        "{}：调研对象 / 核心结论 不得裸露 web_fetch、HTTP 200 或 https:// 抓取流水",
+                        record.id
+                    ),
+                    "把抓取流水、URL 与引文收进 原始依据；调研对象 / 核心结论只写面向人的结论",
+                ));
+            }
+        }
+        "decision-card"
+            if record
+                .source
+                .as_ref()
+                .is_some_and(|source| source.kind == SourceKind::ModelInference)
+                && record.status == RecordStatus::Proposed =>
+        {
+            let count = record
+                .body
+                .lines()
+                .filter(|line| {
+                    let trimmed = line.trim_start();
+                    let candidate = trimmed
+                        .strip_prefix("- ")
+                        .or_else(|| trimmed.strip_prefix("* "))
+                        .or_else(|| trimmed.strip_prefix("+ "))
+                        .unwrap_or(trimmed);
+                    candidate.starts_with("方案") && candidate.chars().count() > 4
+                })
+                .count();
+            if count < 2 {
+                return Err(StudioError::new(
+                    "TEMPLATE_STRUCTURE_INVALID",
+                    format!(
+                        "{}：decision-card 待拍板推断至少需要 2 个 - 方案 ... 可选方案",
+                        record.id
+                    ),
+                    "按 decision-card 骨架补齐可选方案（方案 A / 方案 B），让 B 面可以直接渲染选择题",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn prepare_records_with_guards(
+    workspace: &Workspace,
+    proposed: Vec<KnowledgeRecord>,
+    enforce_upsert_guards: bool,
+) -> StudioResult<Vec<FileChange>> {
     let mut inventory = records(workspace)?;
     let ids: BTreeSet<String> = proposed.iter().map(|record| record.id.clone()).collect();
     if ids.len() != proposed.len() {
@@ -346,6 +555,8 @@ pub fn prepare_records(
         .collect();
     for record in proposed {
         validate_id(&record.id)?;
+        validate_record_assets(&record, &workspace.data_path("sources/assets"))?;
+        validate_record_template(&record)?;
         if record.id.starts_with("personal-") {
             return Err(StudioError::new(
                 "READ_ONLY_SCOPE",
@@ -362,6 +573,47 @@ pub fn prepare_records(
                 &record.id,
                 "补齐版本、标题和正文",
             ));
+        }
+        if enforce_upsert_guards {
+            if record
+                .source
+                .as_ref()
+                .is_some_and(|source| source.kind == SourceKind::ModelInference)
+                && record.status == RecordStatus::Accepted
+                && !inventory.get(&record.id).is_some_and(|existing| {
+                    existing.record.status == RecordStatus::Accepted
+                        && existing.record.body == record.body
+                })
+            {
+                return Err(StudioError::new(
+                    "INFERENCE_REQUIRES_HUMAN_APPROVAL",
+                    &record.id,
+                    "模型先验推断写入时必须为 proposed，等待用户在工作台确认采纳，或基于用户明确原话另建已采纳决定",
+                ));
+            }
+            if let Some(source) = record.source.as_ref()
+                && source.kind == SourceKind::ExternalObservation
+                && source.access_status == AccessStatus::Obtained
+            {
+                let locator = source.locator.trim();
+                let bytes = locator.as_bytes();
+                let windows_absolute = bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && bytes[2] == b'\\';
+                let local_path =
+                    locator.starts_with('/') || locator.starts_with("~/") || windows_absolute;
+                let self_reported = locator.contains("用户会话")
+                    || locator.contains("提示词")
+                    || locator.contains("本会话");
+                if local_path || self_reported {
+                    return Err(StudioError::new(
+                        "INVALID_EXTERNAL_LOCATOR",
+                        format!("{}: {}", record.id, source.locator),
+                        "本地仓库资料请使用 project_document，用户原话请使用 user_statement；external_observation 须记录真实外部 URL、公开标准或竞品来源，无外网时请将 access_status 设为 unavailable",
+                    ));
+                }
+            }
         }
         if record.kind == RecordKind::Source && record.source.is_none() {
             return Err(StudioError::new(
@@ -515,7 +767,12 @@ pub fn prepare_records(
     }
     Ok(changes
         .into_iter()
-        .map(|(path, content)| FileChange { path, content })
+        .map(|(path, content)| FileChange {
+            path,
+            content,
+            encoding: None,
+            deleted: false,
+        })
         .collect())
 }
 
@@ -635,7 +892,7 @@ pub fn record_decide(
             "工作台人工标记驳回/替代".into()
         };
     }
-    let changes = prepare_records(&workspace, vec![updated.clone()])?;
+    let changes = prepare_records_with_guards(&workspace, vec![updated.clone()], false)?;
     let revision = workspace.snapshot()?.revision;
     let operation_id = format!(
         "record-decide-{}",
@@ -655,6 +912,259 @@ pub fn record_decide(
         "rationale": updated.rationale,
         "operation_id": operation_id,
         "revision": receipt.revision,
+    }))
+}
+
+fn raster_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+fn sanitize_asset_stem(filename: &str) -> String {
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(filename);
+    let cleaned: String = stem
+        .chars()
+        .take(48)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('-');
+    if cleaned.is_empty() {
+        "reference".into()
+    } else {
+        cleaned.into()
+    }
+}
+
+/// Studio 内部 UI：调研参考图上传走 M1 Workspace 事务（图片 + 记录 frontmatter 原子提交）。
+pub fn studio_source_asset_upload(
+    root: &std::path::Path,
+    input: &serde_json::Value,
+) -> StudioResult<serde_json::Value> {
+    let record_id = input["record_id"]
+        .as_str()
+        .or_else(|| input["id"].as_str())
+        .ok_or_else(|| StudioError::new("INVALID_INPUT", "缺少 record_id", "指定调研记录"))?;
+    validate_id(record_id)?;
+    let filename = input["filename"]
+        .as_str()
+        .or_else(|| input["name"].as_str())
+        .ok_or_else(|| {
+            StudioError::new("INVALID_ASSET", "缺少文件名", "选择 PNG/JPG/WebP 参考图")
+        })?;
+    let data = input["data"]
+        .as_str()
+        .or_else(|| input["data_base64"].as_str())
+        .ok_or_else(|| StudioError::new("INVALID_ASSET", "缺少图片内容", "重新选择图片上传"))?;
+    if filename.is_empty()
+        || filename.len() > 255
+        || filename.starts_with('.')
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('\0')
+        || filename.to_ascii_lowercase().ends_with(".svg")
+    {
+        return Err(StudioError::new(
+            "INVALID_ASSET",
+            format!("{filename}：文件名无效，禁止路径与 SVG"),
+            "参考图文件名不得含路径或 SVG，仅支持 PNG/JPG/WebP",
+        ));
+    }
+    let extension = filename
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err(StudioError::new(
+            "INVALID_ASSET",
+            format!("{filename}：仅支持 PNG/JPG/WebP（禁止 SVG）"),
+            "参考图仅支持 PNG/JPG/WebP（禁止 SVG）",
+        ));
+    }
+    let raw_data = data.split_once(',').map(|(_, value)| value).unwrap_or(data);
+    let bytes = FileChange {
+        path: "pm/sources/assets".into(),
+        content: raw_data.to_owned(),
+        encoding: Some("base64".into()),
+        deleted: false,
+    }
+    .bytes()?;
+    if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
+        return Err(StudioError::new(
+            "INVALID_ASSET",
+            format!("{filename}：单张参考图不得超过 4 MiB"),
+            "单张参考图不得超过 4 MiB",
+        ));
+    }
+    let kind = raster_kind(&bytes).ok_or_else(|| {
+        StudioError::new(
+            "INVALID_ASSET",
+            format!("{filename}：文件头不是 PNG/JPG/WebP 光栅图"),
+            "文件头不是 PNG/JPG/WebP 光栅图",
+        )
+    })?;
+    let extension_ok = match kind {
+        "jpg" => extension == "jpg" || extension == "jpeg",
+        other => extension == other,
+    };
+    if !extension_ok {
+        return Err(StudioError::new(
+            "INVALID_ASSET",
+            format!("{filename}：扩展名与图片文件头不一致"),
+            "扩展名与图片文件头不一致",
+        ));
+    }
+    let workspace = Workspace::open(root)?;
+    let inventory = records(&workspace)?;
+    let hit = inventory
+        .get(record_id)
+        .ok_or_else(|| StudioError::new("RECORD_NOT_FOUND", record_id, "刷新调研视图后重试"))?;
+    let stem = sanitize_asset_stem(filename);
+    let assets_root = workspace.data_path("sources/assets");
+    let asset_path = format!(
+        "{assets_root}/{record_id}/{stem}-{}.{}",
+        &digest(&bytes)[..12],
+        if kind == "jpg" && extension == "jpeg" {
+            "jpeg"
+        } else {
+            kind
+        }
+    );
+    let mut updated = hit.record.clone();
+    if updated.assets.iter().any(|asset| asset == &asset_path) {
+        return Ok(serde_json::json!({
+            "record_id": record_id,
+            "asset": asset_path,
+            "assets": updated.assets,
+            "revision": workspace.snapshot()?.revision,
+            "unchanged": true,
+        }));
+    }
+    if updated.assets.len() >= 6 {
+        return Err(StudioError::new(
+            "ASSET_LIMIT",
+            record_id,
+            "单条调研记录最多关联 6 张参考图",
+        ));
+    }
+    updated.assets.push(asset_path.clone());
+    validate_record_assets(&updated, &assets_root)?;
+    let record_content = serialize_record(&updated)?;
+    let operation_id = format!(
+        "source-asset-upload-{}",
+        &digest(format!("{record_id}:{asset_path}:{}", digest(&bytes)).as_bytes())[..20]
+    );
+    let change = ChangeSet {
+        operation_id: operation_id.clone(),
+        expected_revision: workspace.snapshot()?.revision,
+        reason: "工作台调研参考图上传（M1 事务）".into(),
+        changes: vec![
+            FileChange {
+                path: hit.path.clone(),
+                content: record_content,
+                encoding: None,
+                deleted: false,
+            },
+            FileChange {
+                path: asset_path.clone(),
+                content: encode_base64(&bytes),
+                encoding: Some("base64".into()),
+                deleted: false,
+            },
+        ],
+    };
+    workspace.prepare(&change)?;
+    let receipt = workspace.commit(change)?;
+    Ok(serde_json::json!({
+        "record_id": record_id,
+        "asset": asset_path,
+        "assets": updated.assets,
+        "revision": receipt.revision,
+        "operation_id": operation_id,
+    }))
+}
+
+/// Studio 内部 UI：删除调研参考图也走同一 M1 Workspace 事务，同步移除 frontmatter 引用。
+pub fn studio_source_asset_remove(
+    root: &std::path::Path,
+    input: &serde_json::Value,
+) -> StudioResult<serde_json::Value> {
+    let record_id = input["record_id"]
+        .as_str()
+        .or_else(|| input["id"].as_str())
+        .ok_or_else(|| StudioError::new("INVALID_INPUT", "缺少 record_id", "指定调研记录"))?;
+    let asset = input["asset"]
+        .as_str()
+        .or_else(|| input["path"].as_str())
+        .ok_or_else(|| StudioError::new("INVALID_INPUT", "缺少参考图路径", "指定要移除的参考图"))?;
+    validate_id(record_id)?;
+    let workspace = Workspace::open(root)?;
+    let inventory = records(&workspace)?;
+    let hit = inventory
+        .get(record_id)
+        .ok_or_else(|| StudioError::new("RECORD_NOT_FOUND", record_id, "刷新调研视图后重试"))?;
+    if !hit.record.assets.iter().any(|item| item == asset) {
+        return Err(StudioError::new(
+            "ASSET_NOT_FOUND",
+            asset,
+            "刷新调研视图后重试",
+        ));
+    }
+    let assets_root = workspace.data_path("sources/assets");
+    let prefix = format!("{assets_root}/{record_id}/");
+    let name = asset.strip_prefix(&prefix).unwrap_or("");
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err(StudioError::new("INVALID_ASSET", asset, "参考图路径无效"));
+    }
+    let mut updated = hit.record.clone();
+    updated.assets.retain(|item| item != asset);
+    validate_record_assets(&updated, &assets_root)?;
+    let operation_id = format!(
+        "source-asset-remove-{}",
+        &digest(format!("{record_id}:{asset}").as_bytes())[..20]
+    );
+    let change = ChangeSet {
+        operation_id: operation_id.clone(),
+        expected_revision: workspace.snapshot()?.revision,
+        reason: "工作台调研参考图删除（M1 事务）".into(),
+        changes: vec![
+            FileChange {
+                path: hit.path.clone(),
+                content: serialize_record(&updated)?,
+                encoding: None,
+                deleted: false,
+            },
+            FileChange {
+                path: asset.to_owned(),
+                content: String::new(),
+                encoding: None,
+                deleted: true,
+            },
+        ],
+    };
+    workspace.prepare(&change)?;
+    let receipt = workspace.commit(change)?;
+    Ok(serde_json::json!({
+        "record_id": record_id,
+        "asset": asset,
+        "assets": updated.assets,
+        "revision": receipt.revision,
+        "operation_id": operation_id,
     }))
 }
 
@@ -691,6 +1201,9 @@ pub fn retro_record(
                 access_status: AccessStatus::Obtained,
             }),
             body: "工作台验收复盘沉淀".into(),
+            domain: None,
+            assets: Vec::new(),
+            template: None,
         });
         source_id = Some(id);
     }
@@ -711,6 +1224,9 @@ pub fn retro_record(
         revisit_when: None,
         source: None,
         body: body.trim().to_owned(),
+        domain: None,
+        assets: Vec::new(),
+        template: None,
     };
     proposed.push(record);
     let changes = prepare_records(&workspace, proposed)?;
