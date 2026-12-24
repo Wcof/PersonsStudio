@@ -619,7 +619,7 @@ pub(crate) fn snapshot(root: &Path, input: DesignInput) -> StudioResult<Value> {
             "pm-studio-snapshot",
             MANIFEST,
         ])
-        .arg(root)
+        .arg(&root)
         .arg(input.directory)
         .output()
         .map_err(node_error)?;
@@ -630,7 +630,7 @@ pub(crate) fn snapshot(root: &Path, input: DesignInput) -> StudioResult<Value> {
             "核对原型目录、画布清单与本地工作区版本",
         ));
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    crate::canvas_diag::attach_root(serde_json::from_slice(&output.stdout)?, &root)
 }
 
 /// 保存短期的单次绘制状态，供对应本机画布通过 SSE / 轮询显示。
@@ -1153,7 +1153,7 @@ pub(crate) fn measure(root: &Path, input: DesignMeasureInput) -> StudioResult<Va
                         "检查 Playwright 安装、PM_STUDIO_PLAYWRIGHT、选择器与 viewport 后重试",
                     ));
                 }
-                return Ok(serde_json::from_str(&stdout)?);
+                return crate::canvas_diag::attach_root(serde_json::from_str(&stdout)?, &root);
             }
             None => {
                 if std::time::Instant::now() >= deadline {

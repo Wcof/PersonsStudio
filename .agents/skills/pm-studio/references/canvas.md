@@ -9,6 +9,12 @@
 
 只选项目内专用可信原型目录，服务会执行其中页面脚本；禁止把含私密数据、依赖目录或符号链接的工程根目录当画布。工作台仅本机开放；自动化加 `--no-open`，从首行 JSON 读 `canvas` 与 `preview`。
 
+## 单项目唯一画布（硬约束）
+
+- 每个项目永远只有一个正式画布目录（含 `canvas.json` 的原型目录）。
+- 新增页面、重做版本或复刻外部原型，只能：① 在唯一画布目录内新增画板并用 `canvas.json` 的 `group` 分组；或 ② 先把旧画布归档到 `.pm-studio/archive/<name>-<timestamp>/`，再在唯一目录内更新并同步刷新 `artifact_register`。**严禁在 `artifacts/` 下新建第二个含 `canvas.json` 的平行目录。**
+- 若项目已存在多个画布目录：`project_open` summary 输出 `MULTIPLE_CANVAS_DIRS` 诊断与 `primary_prototype_dir`；B 面只渲染主画布（可经下拉切换，同一时刻仅 1 个画布进程）并提示归档旧画布。
+
 ## 静态多页直通（快速模式）
 
 - 每页一个独立顶层 `.html` 文件（不要多页塞进单页 SPA），主界面结构直接写在静态 HTML，不靠 JS `innerHTML` 拼 DOM。

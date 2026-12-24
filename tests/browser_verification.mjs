@@ -16,7 +16,8 @@ const fill = (selector, value) => ({ action: 'fill', selector, value });
 
 // Small independent product fixture. Faults change product behaviour, not assertions or the runner.
 function product(fault) {
-  return `<!doctype html><meta charset="utf-8"><style>body{min-width:${fault === 'layout' ? 2100 : fault === 'mobile-good' ? 0 : 700}px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+  const structural = fault === 'structural-bad' ? '<img src="" alt="broken"><div id="dupe"></div><div id="dupe"></div>' : '';
+  return `<!doctype html><meta charset="utf-8">${structural}<style>body{min-width:${fault === 'layout' ? 2100 : fault === 'mobile-good' ? 0 : 700}px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
 <input id="name"><button id="create">Create</button><button id="key">Generate key</button>
 <button id="submit">Submit</button><button id="role">Switch role</button><input id="reason">
 <button id="reject">Reject</button><button id="approve">Approve</button><button id="disable">Disable</button><button id="use-key">Use key</button>
@@ -255,4 +256,14 @@ test('v47 preview and page filter run latest disk source without weakening forma
   assert.equal(filtered.report.preview, true);
   const byComma = await runFixture('', twoCases, { extraPages: ['other'], preview: true, page: 'app,other' });
   assert.equal(byComma.reportData.results.length, 2);
+});
+
+test('v5.0 verify-browser rejects broken images and duplicated DOM ids', async () => {
+  const result = await runFixture('structural-bad', [{ ...cases[0], id: 'structural-bad' }]);
+  assert.equal(result.report.status, 'failed');
+  assert.ok(result.errors[0].errors.some((text) => text.includes('BROKEN_IMAGE')));
+  assert.ok(result.errors[0].errors.some((text) => text.includes('DUPLICATE_DOM_ID')));
+  const warnings = result.design_warnings || [];
+  assert.ok(warnings.some((warning) => warning.code === 'BROKEN_IMAGE'));
+  assert.ok(warnings.some((warning) => warning.code === 'DUPLICATE_DOM_ID'));
 });

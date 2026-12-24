@@ -320,6 +320,64 @@ export async function measure(payload, { timeoutMs = 15000 } = {}) {
           });
         }
       }
+      const isHiddenFromRendering = (node) => {
+        for (let item = node; item && item !== document.documentElement; item = item.parentElement) {
+          const s = getComputedStyle(item);
+          if (s.display === 'none' || s.visibility === 'hidden') return true;
+        }
+        return false;
+      };
+      const brokenImages = [];
+      for (const img of document.images) {
+        if (isHiddenFromRendering(img)) continue;
+        const src = img.getAttribute('src') || '';
+        if (!img.complete || img.naturalWidth === 0 || src === '') {
+          brokenImages.push({ src, alt: img.getAttribute('alt') || '', id: img.id || '', selector: selectorOf(img) });
+        }
+      }
+      if (brokenImages.length) {
+        designWarnings.push({
+          code: 'BROKEN_IMAGE',
+          message: `可见图片加载失败或 src 为空：${brokenImages.length} 张`,
+          count: brokenImages.length,
+          images: brokenImages.slice(0, 20),
+        });
+      }
+      const idCounts = new Map();
+      for (const node of document.querySelectorAll('[id]')) {
+        if (node.id) idCounts.set(node.id, (idCounts.get(node.id) || 0) + 1);
+      }
+      const duplicateIds = [...idCounts].filter(([, count]) => count >= 2).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      if (duplicateIds.length) {
+        designWarnings.push({
+          code: 'DUPLICATE_DOM_ID',
+          message: `同一 DOM id 重复出现：${duplicateIds.slice(0, 10).map(([id, count]) => id + '×' + count).join('、')}`,
+          count: duplicateIds.length,
+          ids: duplicateIds.slice(0, 10).map(([id]) => id),
+        });
+      }
+      const pageContainers = [...new Set(document.querySelectorAll('section.page, [data-page]'))];
+      const hiddenPages = pageContainers.filter((node) => {
+        const style = getComputedStyle(node);
+        return style.display === 'none' || !node.classList.contains('active');
+      });
+      if (hiddenPages.length >= 3) {
+        designWarnings.push({
+          code: 'PSEUDO_MULTI_PAGE_SPA',
+          message: `同一 HTML 内有 ${hiddenPages.length} 个隐藏的跨页容器（display:none 或非 .active）：请拆出为真的独立静态页面`,
+          count: hiddenPages.length,
+          selectors: hiddenPages.slice(0, 10).map(selectorOf),
+        });
+      }
+      const hiddenAssetImages = [...document.images].filter((img) => isHiddenFromRendering(img) && (img.getAttribute('src') || '').trim());
+      if (hiddenAssetImages.length) {
+        designWarnings.push({
+          code: 'HIDDEN_ASSET_IMG',
+          message: `检测到 ${hiddenAssetImages.length} 个 display:none 且带 src 的隐藏图片：可能用于绕过资产扫描`,
+          count: hiddenAssetImages.length,
+          images: hiddenAssetImages.slice(0, 10).map((img) => ({ src: img.getAttribute('src'), id: img.id || '', selector: selectorOf(img) })),
+        });
+      }
       return {
         viewport: { width: innerWidth, height: innerHeight },
         scroll_size: { width: scrollWidth, height: scrollHeight },

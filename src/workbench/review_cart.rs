@@ -620,6 +620,7 @@ mod tests {
                 data_root: "pm".into(),
                 personal_roots: Vec::new(),
                 gate_mode: crate::workspace::GateMode::Fast,
+                primary_prototype_dir: None,
             },
         )
         .unwrap();

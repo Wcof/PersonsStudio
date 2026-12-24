@@ -1,5 +1,4 @@
 //! 工作区唯一自动化文件写入者，负责路径、锁、修订与可恢复提交。
-
 pub mod migration;
 
 use crate::contracts::{
@@ -14,7 +13,6 @@ use std::{
     path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
-
 pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TRANSACTION_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_WORKSPACE_FILES: usize = 20_000;
@@ -33,6 +31,8 @@ pub struct ProjectConfig {
     /// 项目级双速开关：老项目缺省为 fast，不需要迁移。
     #[serde(default)]
     pub gate_mode: GateMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_prototype_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]

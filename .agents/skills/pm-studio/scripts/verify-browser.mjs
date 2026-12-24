@@ -105,6 +105,46 @@ export function evaluateAssertions(testCase, observations) {
 }
 
 /** Execute registered UI steps in isolated storage; output observations, never alter project task state. */
+async function auditPageStructure(page) {
+  return page.evaluate(() => {
+    const hidden = (node) => {
+      for (let item = node; item && item !== document.documentElement; item = item.parentElement) {
+        const style = getComputedStyle(item);
+        if (style.display === 'none' || style.visibility === 'hidden') return true;
+      }
+      return false;
+    };
+    const brokenImages = [...document.images]
+      .filter((img) => !hidden(img) && (!img.complete || img.naturalWidth === 0 || (img.getAttribute('src') || '') === ''))
+      .map((img) => ({ src: img.getAttribute('src') || '', alt: img.getAttribute('alt') || '', id: img.id || '' }));
+    const idCounts = new Map();
+    for (const node of document.querySelectorAll('[id]')) if (node.id) idCounts.set(node.id, (idCounts.get(node.id) || 0) + 1);
+    const duplicateIds = [...idCounts].filter(([, count]) => count >= 2).sort((a, b) => b[1] - a[1]);
+    const containers = [...new Set(document.querySelectorAll('section.page, [data-page]'))];
+    const hiddenPages = containers.filter((node) => getComputedStyle(node).display === 'none' || !node.classList.contains('active'));
+    return {
+      broken_images: brokenImages.length,
+      broken_image_details: brokenImages.slice(0, 20),
+      duplicate_ids: duplicateIds.slice(0, 10).map(([id, count]) => ({ id, count })),
+      hidden_pages: hiddenPages.length,
+    };
+  });
+}
+
+function recordStructuralAudit(audit, designWarnings, errors) {
+  if (audit.broken_images > 0) {
+    designWarnings.push({ code: 'BROKEN_IMAGE', message: `可见图片加载失败或 src 为空：${audit.broken_images} 张`, count: audit.broken_images, images: audit.broken_image_details });
+    errors.push(`BROKEN_IMAGE: ${audit.broken_images} 张可见图片加载失败或 src 为空`);
+  }
+  if (audit.duplicate_ids.length > 0) {
+    designWarnings.push({ code: 'DUPLICATE_DOM_ID', message: `同一 DOM id 重复出现：${audit.duplicate_ids.map((item) => item.id + '×' + item.count).join('、')}`, count: audit.duplicate_ids.length, ids: audit.duplicate_ids });
+    errors.push(`DUPLICATE_DOM_ID: ${audit.duplicate_ids.map((item) => item.id).join('、')}`);
+  }
+  if (audit.hidden_pages >= 3) {
+    designWarnings.push({ code: 'PSEUDO_MULTI_PAGE_SPA', message: `同一 HTML 内有 ${audit.hidden_pages} 个隐藏的跨页容器`, count: audit.hidden_pages });
+  }
+}
+
 export async function runBrowserVerification({ root, manifestPath, outputDir, playwrightModule, channel = 'chromium', check = 'browser_interaction', prune = true, browser: sharedBrowser = null, preview = false, pages = [], page = null }) {
   root = await fs.realpath(root);
   const pageFilter = new Set([pages, page]
@@ -212,6 +252,7 @@ export async function runBrowserVerification({ root, manifestPath, outputDir, pl
             for (const planned of manifest.prototype_plan.pages.filter(item => !pageFilter.size || pageFilter.has(item.id))) {
               await open(planned.id);
               const measurement = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, document_width: document.documentElement.scrollWidth }));
+              recordStructuralAudit(await auditPageStructure(page), designWarnings, errors);
               const screenshot = relative(`${testCase.id}-${planned.id}-${target.id}.png`);
               await page.screenshot({ path: path.join(root, screenshot), fullPage: false });
               attachments.push(screenshot);
@@ -336,6 +377,7 @@ export async function runBrowserVerification({ root, manifestPath, outputDir, pl
             observations._execution.push(step);
           }
         }
+        recordStructuralAudit(await auditPageStructure(page), designWarnings, errors);
       } catch (error) { errors.push(error.message); }
       finally { await context.close(); }
       const log = { schema_version: 1, target_digest: artifactDigest, verification_digest: manifest.verification_digest, executor: 'pm-studio-browser', case_id: testCase.id, observations, errors, attachments };

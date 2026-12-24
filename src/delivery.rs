@@ -1,5 +1,4 @@
 //! 产物登记、引用影响和完成验证，检查始终绑定真实文件摘要。
-
 pub mod alignment;
 pub mod prototype;
 pub mod signoff;
@@ -538,6 +537,7 @@ pub fn register(
     manifest.verification_digest = verification::contract_digest(&manifest)?;
     save_manifest(workspace, &manifest, operation_id, "登记产物与生成基线")?;
     let mut result = serde_json::to_value(manifest)?;
+    crate::canvas_diag::attach(workspace, &mut result)?;
     if kind == ArtifactKind::Document && crate::doc::document_template(&content).is_none() {
         result["structure_warnings"] = serde_json::json!([
             "未声明 template：按自由文档宽容登记，仅提示不阻断；可按需使用 prd-feature / prd-full / prd-logic 轻量骨架"

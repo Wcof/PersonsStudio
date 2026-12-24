@@ -394,6 +394,10 @@ pub fn project(root: &Path) -> StudioResult<Value> {
             "请刷新后重试",
         ));
     }
+    let primary_prototype_dir = crate::canvas_diag::primary_prototype_dir(
+        &ws,
+        &directories.iter().cloned().collect::<Vec<_>>(),
+    )?;
     Ok(json!({
         "version":env!("CARGO_PKG_VERSION"),
         "name": config.name,
@@ -401,6 +405,7 @@ pub fn project(root: &Path) -> StudioResult<Value> {
         "mode": config.mode,
         "gateMode": config.gate_mode,
         "dataRoot": config.data_root,
+        "primary_prototype_dir": primary_prototype_dir,
         "revision": revision,
         "tasks": tasks,
         "records": local,

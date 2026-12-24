@@ -1,6 +1,6 @@
 # PM Studio 任务协议
 
-共享 **41** 个标准 CLI/MCP 工具（MCP 默认 **10 核心**，54 历史名全部兼容别名）；其余用 `pm_tool_search` 查书、`pm_tool_call` 调用（`include_deprecated:true` 列旧别名）。**过程自由、结果负责**：不限思考顺序与编辑工具，`task_*` 为长程可选账本；正式交付首选**无重任务快捷结果闭环**（`artifact_register` + `verify-browser.mjs` + `design_measure` + `artifact_check` + B 面人工签收）。按需读 `canvas.md`/`verification.md`/`design-reuse.md`/`workbench.md`；排障读 `canvas-advanced.md`。
+共享 **41** 个标准 CLI/MCP 工具；其余用 `pm_tool_search` 查书、`pm_tool_call` 调用。**过程自由、结果负责**：不限思考顺序与编辑工具，`task_*` 为长程可选账本；交付**快捷结果闭环**（`artifact_register` + `verify-browser.mjs` + `design_measure` + `artifact_check` + B 面人工签收）。按需读 `canvas.md`/`verification.md`/`design-reuse.md`/`workbench.md`；排障读 `canvas-advanced.md`。
 
 ## 0. 双速分流（gate_mode）
 
@@ -35,7 +35,7 @@
 <a id="canvas-delivery"></a>
 
 - **规模推导**：按角色、业务对象、主流程与异常分支推导，`design_basis` 记依据；代表页验证方向后补齐全部页面与状态。默认视口桌面 Web **1920×1080 CSS px**，明确要求才增加其它视口。
-- **内置画布**：原型放 `artifacts/` 下独立目录，`pm-studio canvas <目录>`；`prototype_pages` 登记页面，`supporting_files` 登记样式/脚本/资源与可选 `canvas.json`；同交**单页设计**与**整体总览**。详见 [canvas.md](canvas.md)；并发锁/历史检查点/声明式交互/存量 SPA 拆页排障读 [canvas-advanced.md](canvas-advanced.md)。
+- **内置画布**（**唯一画布**：每项目仅 1 个正式画布目录；旧画布归档到 `.pm-studio/archive/<name>-<timestamp>/` 后原目录更新重登记；严禁新建第二个 `canvas.json` 平行目录）：原型放 `artifacts/` 下独立目录，`pm-studio canvas <目录>`；`prototype_pages` 登记页面，`supporting_files` 登记样式/脚本/资源与可选 `canvas.json`；同交**单页设计**与**整体总览**。详见 [canvas.md](canvas.md)；并发锁/历史检查点/声明式交互/存量 SPA 拆页排障读 [canvas-advanced.md](canvas-advanced.md)。
 - **实时绘制**：改已有页面优先 `design_edit`（`schema_version` 默认 1 可省；`design_read` 后用其 `file/hash/revision/fingerprint`）；整页/批量改 HTML/CSS 前后成对 `design_generation`（`begin`/`update`/`end`/`cancel`）。画布指令走 `design_requests`；并发 `scope:"file"` + `file_hashes`；整轮撤回 `undoGroup`；交付前 `design_measure` 核对 `design_warnings == []`。
 - **大参考切片**：`method_read` 支持 `mode:"full"|"outline"|"section"`、`heading`（模糊/前缀）或 `line_range`、`max_chars`。默认 full 读 >16,000 字符的 reference 安全截断至 12,000 字符并附 `truncated:true`、`total_chars`、`outline`（`level`/`title`/`line_start`/`line_end`/`char_count`）；先 outline 再 section。`digest` 按完整原始字节，bundled 校验不破。
 

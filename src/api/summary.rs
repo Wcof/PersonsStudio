@@ -84,9 +84,11 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
             "change_tier": task["contract"].get("change_tier").and_then(Value::as_str).unwrap_or("full_delivery"),
         }));
     }
+    let prototype_dir_count = prototype_dirs.len();
+    let prototype_dir_list = prototype_dirs.into_iter().take(8).collect::<Vec<_>>();
     let mut summary = json!({
         "docs": docs,
-        "prototype_dirs": prototype_dirs.into_iter().take(8).collect::<Vec<_>>(),
+        "prototype_dirs": prototype_dir_list.clone(),
         "pending_requests": pending_requests,
         "active_tasks": active_tasks,
     });
@@ -98,6 +100,19 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
             "docs": flow_docs.into_iter().collect::<Vec<_>>(),
             "total_diagrams": total_diagrams,
         });
+    }
+    if prototype_dir_count > 1 {
+        let mut warnings = crate::canvas_diag::multiple_canvas_warnings(workspace)?;
+        if warnings.is_empty() {
+            warnings.push(crate::canvas_diag::multiple_canvas_warning(
+                &prototype_dir_list,
+            ));
+        }
+        summary["warnings"] = json!(warnings);
+        summary["primary_prototype_dir"] = json!(crate::canvas_diag::primary_prototype_dir(
+            workspace,
+            &prototype_dir_list
+        )?);
     }
     Ok(summary)
 }

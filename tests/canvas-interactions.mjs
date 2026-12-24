@@ -793,3 +793,39 @@ test('v5.0 WP1: 画布选区气泡剪贴板失败提示手动复制，指令列�
   assert.ok(copied.includes(state.requests[0].id));
   assert.match(copied, /^请调用 pm-studio 的 workbench_requests 工具认领并处理派单/);
 });
+
+test('v5.0 measure guard: design_measure reports BROKEN_IMAGE, DUPLICATE_DOM_ID, PSEUDO_MULTI_PAGE_SPA and HIDDEN_ASSET_IMG', { timeout: 120000 }, (t) => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'measure-guard-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'demo'));
+  fs.writeFileSync(
+    path.join(dir, 'demo/index.html'),
+    '<!doctype html><html><head><meta charset="utf-8"><title>守卫测试</title></head><body style="margin:0"><main style="padding:24px">' +
+      '<h1>守卫测试</h1><img src="" alt="破损主图" id="hero-img"><div id="toast">a</div><div id="toast">b</div>' +
+      '<section class="page" style="display:none">隐藏页1</section><section class="page" style="display:none">隐藏页2</section>' +
+      '<section class="page" style="display:none">隐藏页3</section>' +
+      '<img data-map-ref src="missing-map.png" style="display:none" alt="隐藏底图">' +
+      '</main></body></html>',
+  );
+  const bin = process.env.PM_STUDIO_BIN || path.join(repo, 'target/debug/pm-studio');
+  const measured = JSON.parse(
+    execFileSync(bin, ['--root', dir, 'call', 'design_measure', '--input', JSON.stringify({ directory: 'demo', file: 'index.html', viewport: [1280, 800] })], {
+      encoding: 'utf8',
+      env: { ...process.env },
+    }),
+  );
+  const byCode = (code) => measured.design_warnings.find((warning) => warning.code === code);
+  const broken = byCode('BROKEN_IMAGE');
+  assert.ok(broken, JSON.stringify(measured.design_warnings));
+  assert.ok(broken.count >= 1);
+  assert.ok(broken.images.some((image) => image.src === '' && image.alt === '破损主图' && image.id === 'hero-img'));
+  const duplicate = byCode('DUPLICATE_DOM_ID');
+  assert.ok(duplicate, JSON.stringify(measured.design_warnings));
+  assert.ok(duplicate.ids.includes('toast'));
+  const pseudo = byCode('PSEUDO_MULTI_PAGE_SPA');
+  assert.ok(pseudo, JSON.stringify(measured.design_warnings));
+  assert.ok(pseudo.count >= 3);
+  const hidden = byCode('HIDDEN_ASSET_IMG');
+  assert.ok(hidden, JSON.stringify(measured.design_warnings));
+  assert.ok(hidden.count >= 1);
+});

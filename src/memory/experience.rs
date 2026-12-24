@@ -214,6 +214,7 @@ pub fn apply(root: &Path, id: &str) -> StudioResult<serde_json::Value> {
                     data_root: "pm-studio".into(),
                     personal_roots: vec![],
                     gate_mode: GateMode::Fast,
+                    primary_prototype_dir: None,
                 },
             )?;
         }

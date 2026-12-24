@@ -6563,3 +6563,59 @@ fn v50_wp1_project_open_summary_skips_oversized_markdown_scan() {
     assert_eq!(summary["flows"]["total_diagrams"], 1);
     assert!(!summary["flows"]["docs"].to_string().contains("huge.md"));
 }
+
+#[test]
+fn v50_single_canvas_multiple_dirs_diagnostics_and_primary_selection() {
+    let project = Project::new();
+    let root = project.root();
+    let artifacts = root.join("product/pm/artifacts");
+    for name in ["canvas-a", "canvas-b"] {
+        let dir = artifacts.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("index.html"),
+            "<!doctype html><html><body><h1>单画布测试</h1></body></html>",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("canvas.json"),
+            json!({"version":1,"title":name,"pages":[{"file":"index.html","group":"g"}]})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let snapshot = api::execute(
+        root,
+        "design_snapshot",
+        json!({"directory":"product/pm/artifacts/canvas-a"}),
+    )
+    .unwrap();
+    let snapshot_warnings = snapshot["warnings"].as_array().unwrap();
+    assert!(snapshot_warnings.iter().any(|item| {
+        item.as_str()
+            .unwrap_or("")
+            .starts_with("MULTIPLE_CANVAS_DIRS:")
+    }));
+    assert!(snapshot_warnings[0].as_str().unwrap().contains("canvas-b"));
+
+    let summary = project.call("project_open", json!({}))["summary"].clone();
+    assert_eq!(
+        summary["primary_prototype_dir"],
+        "product/pm/artifacts/canvas-a"
+    );
+    assert!(summary["warnings"].as_array().unwrap().iter().any(|item| {
+        item.as_str()
+            .unwrap_or("")
+            .starts_with("MULTIPLE_CANVAS_DIRS:")
+    }));
+
+    let config_path = root.join(".pm-studio/project.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+    config["primary_prototype_dir"] = json!("product/pm/artifacts/canvas-b");
+    fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let configured = project.call("project_open", json!({}))["summary"].clone();
+    assert_eq!(
+        configured["primary_prototype_dir"],
+        "product/pm/artifacts/canvas-b"
+    );
+}
