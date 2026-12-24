@@ -1,0 +1,103 @@
+use crate::{contracts::StudioResult, workspace::Workspace};
+use serde_json::{Value, json};
+
+pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value> {
+    let artifact_root = workspace.data_path("artifacts");
+    let prefix = format!("{artifact_root}/");
+    let mut docs = Vec::new();
+    let mut prototype_dirs = std::collections::BTreeSet::new();
+    let mut features_summary: Option<Value> = None;
+    let mut flow_docs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut total_diagrams = 0usize;
+    for path in workspace.files(&artifact_root)? {
+        let Some(relative) = path.strip_prefix(&prefix) else {
+            continue;
+        };
+        let parts = relative.split('/').collect::<Vec<_>>();
+        if parts
+            .iter()
+            .any(|part| matches!(*part, ".evidence" | ".cache" | "node_modules"))
+        {
+            continue;
+        }
+        if path.to_ascii_lowercase().ends_with(".md") && docs.len() < 12 {
+            docs.push(path.clone());
+        }
+        let small_markdown = path.to_ascii_lowercase().ends_with(".md")
+            && std::fs::metadata(workspace.root().join(&path))
+                .is_ok_and(|meta| meta.len() <= 512 * 1024);
+        if small_markdown && let Ok(text) = workspace.read(&path) {
+            if features_summary.is_none()
+                && let Some(mut stats) = crate::doc::feature_list_summary(&text)
+            {
+                stats["doc"] = json!(path);
+                features_summary = Some(stats);
+            }
+            let diagrams = crate::doc::mermaid_block_count(&text);
+            if diagrams > 0 {
+                flow_docs.insert(path.clone());
+                total_diagrams += diagrams;
+            }
+        }
+        if let Some(directory) = parts.first().filter(|_| parts.len() > 1) {
+            let lower = relative.to_ascii_lowercase();
+            if lower.ends_with(".html") || lower.ends_with("/canvas.json") || lower == "canvas.json"
+            {
+                prototype_dirs.insert(format!("{artifact_root}/{directory}"));
+            }
+        }
+    }
+    let pending_requests = workspace
+        .exists(".pm-studio/workbench/requests.json")?
+        .then(|| workspace.read(".pm-studio/workbench/requests.json").ok())
+        .flatten()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|state| {
+            state["requests"].as_array().map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item["status"] == "pending")
+                    .count()
+            })
+        })
+        .unwrap_or(0);
+    let mut active_tasks = Vec::new();
+    for path in workspace.files(".pm-studio/runs")? {
+        if active_tasks.len() >= 8 {
+            break;
+        }
+        if !path.ends_with(".json") {
+            continue;
+        }
+        let Ok(text) = workspace.read(&path) else {
+            continue;
+        };
+        let Ok(task) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if task["status"] != "running" {
+            continue;
+        }
+        active_tasks.push(json!({
+            "id": task["id"],
+            "stage": task["stage"],
+            "change_tier": task["contract"].get("change_tier").and_then(Value::as_str).unwrap_or("full_delivery"),
+        }));
+    }
+    let mut summary = json!({
+        "docs": docs,
+        "prototype_dirs": prototype_dirs.into_iter().take(8).collect::<Vec<_>>(),
+        "pending_requests": pending_requests,
+        "active_tasks": active_tasks,
+    });
+    if let Some(features) = features_summary {
+        summary["features"] = features;
+    }
+    if !flow_docs.is_empty() {
+        summary["flows"] = json!({
+            "docs": flow_docs.into_iter().collect::<Vec<_>>(),
+            "total_diagrams": total_diagrams,
+        });
+    }
+    Ok(summary)
+}

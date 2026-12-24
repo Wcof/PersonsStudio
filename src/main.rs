@@ -74,6 +74,16 @@ async fn run() -> StudioResult<()> {
                 format_json(&pm_studio::studio::docs_meta(&root)?, pretty)?
             );
         }
+        [command, flag, input] if command == "studio-review-cart" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            println!(
+                "{}",
+                format_json(
+                    &pm_studio::workbench::review_cart::handle(&root, &arguments)?,
+                    pretty
+                )?
+            );
+        }
         [command, flag, input] if command == "workbench-data" && flag == "--input" => {
             let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
             println!(

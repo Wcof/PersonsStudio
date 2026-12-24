@@ -227,209 +227,11 @@ export function runCoreInput(args, input, timeout = CORE_INPUT_LIMITS.timeout) {
 }
 
 // ─────────────────────────── 评审变更篮（B 面本地侧车） ───────────────────────────
-// 仅记录 PM 的意图引用，不进 artifacts、不改 M4 验收状态、不触发修订。打包时生成结构化交接单。
-const reviewCartKinds = new Set(['prd_comment', 'decision_choice', 'prototype_note', 'verify_reject', 'feature_note', 'flow_note']);
-const reviewCartGroups = [
-  ['decisions', '已拍板决策'],
-  ['prd', 'PRD 改动与批注'],
-  ['prototype', '原型标注'],
-  ['feature', '功能清单意见'],
-  ['flow', '业务流程意见'],
-  ['verify', '验收修改意见'],
-  ['research', '待补研问题'],
-];
-function reviewCartFile(root) {
-  return path.join(root, '.pm-studio', 'review-cart.json');
-}
-function emptyReviewCart() {
-  return { schema_version: 1, updated_at: 0, items: [] };
-}
-function loadReviewCart(root) {
-  const file = reviewCartFile(root);
-  if (!fs.existsSync(file)) return emptyReviewCart();
-  const stat = fs.lstatSync(file);
-  ensure(stat.isFile() && stat.size <= 2 * 1024 * 1024, '评审变更篮文件无效');
-  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-  ensure(value?.schema_version === 1 && Array.isArray(value.items), '评审变更篮格式不兼容');
-  return value;
-}
-function saveReviewCart(root, state) {
-  const file = reviewCartFile(root);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  state.updated_at = Date.now();
-  const temporary = file + '.' + randomUUID();
-  try {
-    fs.writeFileSync(temporary, JSON.stringify(state), { flag: 'wx', mode: 0o600, flush: true });
-    fs.renameSync(temporary, file);
-  } finally {
-    fs.rmSync(temporary, { force: true });
-  }
-}
-function reviewCartGroup(item) {
-  if (item.kind === 'decision_choice') {
-    if ([item.action, item.choice, item.mode, item.decision, item.research].some((v) => v === 'research' || v === true))
-      return 'research';
-    return 'decisions';
-  }
-  if (item.kind === 'prd_comment' || item.kind === 'prd_diff') return 'prd';
-  if (item.kind === 'prototype_note') return 'prototype';
-  if (item.kind === 'feature_note') return 'feature';
-  if (item.kind === 'flow_note') return 'flow';
-  if (item.kind === 'verify_reject') return 'verify';
-  return 'other';
-}
-function normalizeReviewCartItem(input) {
-  const raw = input.item && typeof input.item === 'object' && !Array.isArray(input.item) ? input.item : input;
-  const kind = raw.kind || input.kind;
-  ensure(reviewCartKinds.has(kind), '未知的变更篮类别');
-  const copy = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (key !== 'item' && key !== 'key' && key !== 'kind' && key !== 'id' && value !== undefined) copy[key] = value;
-  }
-  const id = typeof raw.id === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(raw.id)
-    ? raw.id
-    : `rc-${Date.now()}-${randomUUID().slice(0, 8)}`;
-  const title = String(raw.title || raw.label || '').trim() || {
-    decision_choice: '已拍板决策',
-    prd_comment: 'PRD 批注',
-    prototype_note: '原型标注',
-    feature_note: '功能清单意见',
-    flow_note: '业务流程意见',
-    verify_reject: '验收修改意见',
-  }[kind];
-  const summary = String(raw.summary || raw.text || raw.comment || raw.note || '').trim().slice(0, 2000);
-  const item = { id, kind, title: title.slice(0, 200), summary, created_at: raw.created_at || Date.now(), ...copy };
-  item.id = id;
-  item.kind = kind;
-  item.title = title.slice(0, 200);
-  item.summary = summary;
-  ensure(JSON.stringify(item).length <= 128 * 1024, '变更篮条目过大');
-  return item;
-}
-async function docDiff(root, docPath) {
-  return runCoreInput(['--root', root, 'studio-doc-diff', '--input', '-'], { path: docPath });
-}
+// review-cart 持久化、PID 锁与交接单打包已下沉至 src/workbench/review_cart.rs（CLI: studio-review-cart）。
 async function docDiffs(root) {
-  const result = await runCore(['--root', root, 'studio-doc-diffs']);
+  const result = await runCore(["--root", root, "studio-doc-diffs"]);
   return Array.isArray(result?.diffs) ? result.diffs : [];
 }
-async function reviewCartView(root, record) {
-  const state = loadReviewCart(root);
-  const diffs = [];
-  const docsByPath = new Map((record.docs || []).map((doc) => [doc.path, doc]));
-  for (const diff of await docDiffs(root).catch(() => [])) {
-    if (!diff.has_diff) continue;
-    const doc = docsByPath.get(diff.path) || { path: diff.path, title: '' };
-    const changed = diff.changed_sections.length;
-    diffs.push({
-      id: `prd_diff:${doc.path}`,
-      kind: 'prd_diff',
-      synthetic: true,
-      title: doc.title || path.basename(doc.path),
-      summary: `${changed} 个章节待同步 · +${diff.added_lines} −${diff.removed_lines} 行`,
-      doc_path: doc.path,
-      anchor: diff.changed_sections[0]?.anchor || '',
-      diff,
-      created_at: 0,
-    });
-  }
-  const all = [...diffs, ...state.items];
-  return {
-    schema_version: 1,
-    updated_at: state.updated_at || 0,
-    items: all,
-    stored_count: state.items.length,
-    count: all.length,
-    groups: reviewCartGroups.map(([key, label]) => ({ key, label, items: all.filter((item) => reviewCartGroup(item) === key) })),
-  };
-}
-function handoffLocationLine(item) {
-  const bits = [];
-  for (const field of ['doc_path', 'file', 'path', 'anchor', 'selector', 'board', 'page', 'rule_id', 'ref', 'target']) {
-    if (item[field] !== undefined && item[field] !== null && item[field] !== '') bits.push(`${field}: ${typeof item[field] === 'string' ? item[field] : JSON.stringify(item[field])}`);
-  }
-  return bits.join(' · ') || '未绑定具体位置';
-}
-function diffHunks(diff) {
-  const lines = [];
-  for (const section of diff.changed_sections || []) {
-    lines.push(`#### 章节 ${section.anchor || '（无锚点）'} · ${section.title || ''}`);
-    for (const hunk of section.hunks || []) {
-      lines.push('```diff');
-      for (const line of String(hunk.before || '').split('\n')) lines.push('- ' + line);
-      for (const line of String(hunk.after || '').split('\n')) lines.push('+ ' + line);
-      lines.push('```');
-    }
-  }
-  return lines.join('\n');
-}
-function appendHandoffItem(lines, item) {
-  lines.push(`### ${item.title || item.kind}`);
-  lines.push(`- 类别：${item.kind}`);
-  if (item.summary) lines.push(`- 说明：${item.summary}`);
-  lines.push(`- 定位：${handoffLocationLine(item)}`);
-  if (item.kind === 'prd_diff' && item.diff) {
-    lines.push(`- 文件：${item.doc_path}`);
-    lines.push(`- 变更统计：+${item.diff.added_lines} −${item.diff.removed_lines} 行`);
-    lines.push(diffHunks(item.diff));
-  } else if (item.detail || item.rationale || item.tags || item.comment) {
-    if (item.rationale) lines.push(`- 理由：${String(item.rationale)}`);
-    if (item.tags) lines.push(`- 标签：${Array.isArray(item.tags) ? item.tags.join('、') : item.tags}`);
-    if (item.comment) lines.push(`- 补充：${String(item.comment)}`);
-    if (item.detail) lines.push('```json', JSON.stringify(item.detail, null, 2), '```');
-  }
-  lines.push('');
-}
-
-function handoffDocument(items) {
-  const lines = ['# PM Studio 评审变更篮交接单', '', `共 ${items.length} 项。以下按 A 面定位索引组织，请逐项落实并回写处理结果。`, ''];
-  for (const [group, label] of reviewCartGroups) {
-    const own = items.filter((item) => reviewCartGroup(item) === group);
-    if (!own.length) continue;
-    lines.push(`## ${label}`, '');
-    for (const item of own) appendHandoffItem(lines, item);
-  }
-  return lines.join('\n');
-}
-async function packReviewCart(root, record, input) {
-  const state = loadReviewCart(root);
-  const view = await reviewCartView(root, record);
-  const ids = Array.isArray(input.ids) ? new Set(input.ids.filter((id) => typeof id === 'string')) : null;
-  const selected = ids ? view.items.filter((item) => ids.has(item.id)) : view.items;
-  ensure(selected.length > 0, '变更篮是空的，请先勾选要打包的条目');
-  const handoffId = `handoff-${Date.now()}-${randomUUID().slice(0, 8)}`;
-  const handoffRel = `.pm-studio/handoffs/${handoffId}.md`;
-  const handoffAbs = path.join(root, handoffRel);
-  fs.mkdirSync(path.dirname(handoffAbs), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(handoffAbs, handoffDocument(selected), { mode: 0o600 });
-  const summary = `评审变更篮 ${selected.length} 项 · ${handoffRel}`;
-  const requestResult = await workbenchAction('workbench_requests', {
-    action: 'create',
-    scope: 'project',
-    project_root: root,
-    kind: 'workbench',
-    prompt: `PM Studio 评审变更篮已打包（${selected.length} 项）。请先读取 ${handoffRel} 的完整变更单，再按 A 面定位逐项处理并回写结果。`,
-    source_plugin: 'pm-workbench',
-    target: { file: handoffRel, snippet: summary },
-  });
-  const request = requestResult?.request || requestResult;
-  ensure(request?.id, '派单创建失败');
-  // 打包后推进已打包文档基线；未打包条目仍留在变更篮。
-  const docPaths = new Set();
-  for (const item of selected) {
-    if (typeof item.doc_path === 'string' && item.doc_path) docPaths.add(item.doc_path);
-    if (typeof item.path === 'string' && item.path.endsWith('.md')) docPaths.add(item.path);
-  }
-  for (const docPath of docPaths) {
-    try { await runCoreInput(['--root', root, 'studio-doc-baseline-reset', '--input', '-'], { path: docPath }); } catch {}
-  }
-  const packedStoredIds = new Set(selected.filter((item) => !item.synthetic).map((item) => item.id));
-  state.items = state.items.filter((item) => !packedStoredIds.has(item.id));
-  saveReviewCart(root, state);
-  const prompt = handoffPrompt(request.id, `评审变更篮 ${selected.length} 项`, { handoffFile: handoffRel });
-  return { request, handoff_file: handoffRel, prompt };
-}
-
 const workbenchTools = new Set([
   'workbench_plugin_install',
   'workbench_plugin_set_enabled',
@@ -829,27 +631,30 @@ function studioCommand(method, { key, ...payload }) {
   return runCoreInput(['--root', root, ...studioCommands[method], '--input', '-'], payload);
 }
 
-function cartRequest(method, input) {
+async function cartRequest(method, input) {
   const item = current(input.key);
-  if (method === 'review_cart_pack') return packReviewCart(item.root, item, input);
-  if (method === 'review_cart_read') return reviewCartView(item.root, item);
-  const state = loadReviewCart(item.root);
-  if (method === 'review_cart_add') {
-    const next = normalizeReviewCartItem(input);
-    const index = state.items.findIndex((old) => old.id === next.id);
-    if (index >= 0) state.items[index] = next;
-    else state.items.push(next);
-  } else if (method === 'review_cart_remove') {
-    state.items = state.items.filter((old) => old.id !== input.id);
-  } else {
-    ensure(method === 'review_cart_clear', '请求无效');
-    if (Array.isArray(input.ids)) {
-      const ids = new Set(input.ids);
-      state.items = state.items.filter((old) => !ids.has(old.id));
-    } else state.items = [];
+  const action = method.replace(/^review_cart_/, '');
+  const { key, ...itemFields } = input;
+  const payload = action === 'add'
+    ? {
+        action,
+        key,
+        ...(itemFields.kind ? { kind: itemFields.kind } : {}),
+        item: itemFields.item && typeof itemFields.item === 'object' && !Array.isArray(itemFields.item)
+          ? itemFields.item
+          : itemFields,
+        docs: item.docs || [],
+      }
+    : { ...input, action, docs: item.docs || [] };
+  const result = await runCoreInput(['--root', item.root, 'studio-review-cart', '--input', '-'], payload);
+  if (action === 'pack') {
+    const request = result?.request;
+    const handoffRel = result?.handoff_file || '';
+    const count = request?.target?.snippet?.match(/(\d+)\s*项/)?.[1] || '';
+    const prompt = handoffPrompt(request.id, count ? `评审变更篮 ${count} 项` : '评审变更篮', { handoffFile: handoffRel });
+    return { request, handoff_file: handoffRel, prompt };
   }
-  saveReviewCart(item.root, state);
-  return reviewCartView(item.root, item);
+  return result;
 }
 
 async function canvasRequest(input) {
