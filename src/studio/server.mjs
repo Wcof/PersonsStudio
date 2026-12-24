@@ -321,11 +321,16 @@ export async function start(binary, args, instance = {}) {
     child.on("error", () => console.error("请在浏览器打开 " + url));
     child.unref();
   }
+  let shuttingDown = false;
   function shutdown() {
-    httpd.close();
-    httpd.closeAllConnections();
-    stop();
-    cleanupInstance();
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try { httpd.close(); } catch {}
+    try { httpd.closeAllConnections(); } catch {}
+    try { stop(); } catch {}
+    try { cleanupInstance(); } catch {}
+    const exitTimer = setTimeout(() => process.exit(0), 350);
+    exitTimer.unref?.();
   }
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import http from 'node:http';
 import vm from 'node:vm';
 
@@ -604,4 +604,49 @@ test('v5.0 WP0.5: 工作台首页无示例假数据，wb-grid 在 1440×900 与 
     }
   }
   assert.deepEqual(errors, []);
+});
+
+test('v5.0 WP3c: SIGTERM shuts down studio within 2s while browser is still open and leaves no studio-worker', async (t) => {
+  const tmp = path.join(repo, '.tmp/workbench-ui');
+  fs.mkdirSync(tmp, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(tmp, 'sigterm-'));
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const child = spawn(bin, ['studio', '--no-open'], {
+    cwd: dir,
+    env: { ...process.env, HOME: dir, USERPROFILE: dir, PM_STUDIO_HOME: home, PM_STUDIO_HOST: 'workbuddy' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(async () => {
+    await browser.close().catch(() => {});
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    fs.rmSync(dir, { force: true, recursive: true });
+  });
+  const { studio } = JSON.parse((await once(createInterface({ input: child.stdout }), 'line'))[0]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(studio);
+  await page.getByRole('heading', { name: '工作台' }).waitFor();
+  // Trigger a real worker call so studio-worker is running.
+  const wb = await fetch(studio + 'api/workbench', {
+    method: 'POST',
+    headers: { origin: studio.slice(0, -1), 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(wb.status, 200);
+  // Keep browser open and send SIGTERM to studio.
+  const startMs = Date.now();
+  const exited = once(child, 'exit');
+  child.kill('SIGTERM');
+  await exited;
+  const elapsedMs = Date.now() - startMs;
+  assert.ok(elapsedMs < 2000, `studio took ${elapsedMs}ms to exit after SIGTERM (limit 2000ms)`);
+  // Give OS a brief beat to reap worker children, then verify no studio-worker remains for this studio pid.
+  await new Promise((r) => setTimeout(r, 150));
+  const ps = spawnSync('ps', ['-axo', 'pid,ppid,command'], { encoding: 'utf8' });
+  const leaked = ps.stdout
+    .split('\n')
+    .filter((line) => line.includes('studio-worker') && line.includes(` ${child.pid} `));
+  assert.equal(leaked.length, 0, `leaked studio-worker: ${leaked.join('; ')}`);
 });

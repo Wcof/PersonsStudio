@@ -12,10 +12,6 @@ pub(super) fn resolve_deprecated_alias(
         return Ok((name.to_owned(), arguments));
     };
     match name {
-        "design_requests" => {
-            object.entry("kind").or_insert_with(|| json!("canvas"));
-            Ok(("workbench_requests".into(), arguments))
-        }
         "impact" => {
             if let Some(changed) = object.remove("changed") {
                 object.insert("changed_files".into(), changed);

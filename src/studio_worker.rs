@@ -19,6 +19,7 @@ const WORKER_THREADS: usize = 4;
 fn dispatch(method: &str, params: &Value) -> StudioResult<Value> {
     let root = params["root"]
         .as_str()
+        .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let input = params

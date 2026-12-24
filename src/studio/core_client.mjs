@@ -81,6 +81,7 @@ export function createCoreClient(getProgram, getEnv = () => process.env) {
   };
 
   const ensureChild = () => {
+    if (stopping) throw Error('工作台正在关闭');
     const program = getProgram();
     if (!program) throw Error('工作台核心程序未初始化');
     if (!fs.existsSync(program)) {
@@ -181,18 +182,35 @@ export function createCoreClient(getProgram, getEnv = () => process.env) {
 
   function stop() {
     stopping = true;
-    if (child) {
-      try { child.stdin.end(); } catch {}
-      try { child.kill('SIGTERM'); } catch {}
-      child = null;
+    const proc = child;
+    child = null;
+    if (proc) {
+      try { proc.stdout?.removeAllListeners('data'); } catch {}
+      try { proc.stdout?.destroy(); } catch {}
+      try { proc.stdin?.end(); } catch {}
+      try { proc.stdin?.destroy(); } catch {}
+      try { proc.removeAllListeners('exit'); } catch {}
+      try { proc.removeAllListeners('error'); } catch {}
+      try { proc.kill('SIGTERM'); } catch {}
+      const forceKill = setTimeout(() => {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill('SIGKILL'); } catch {}
+        }
+      }, 300);
+      forceKill.unref?.();
+      try { proc.unref(); } catch {}
     }
     rejectAll(Error('工作台已关闭'));
+  }
+
+  function resetForTest() {
     stopping = false;
   }
 
   return {
     call,
     stop,
+    resetForTest,
     stats: () => ({ spawns, calls, pending: pending.size, alive: Boolean(child && child.exitCode === null) }),
     // 仅测试用：强制杀掉底层 worker 模拟崩溃。
     _killForTest: () => {
