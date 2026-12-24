@@ -1,3 +1,5 @@
+mod studio_worker;
+
 use pm_studio::{
     api,
     contracts::{StudioError, StudioResult},
@@ -49,6 +51,9 @@ async fn run() -> StudioResult<()> {
                 return Err(usage());
             }
             return pm_studio::studio::launch(&root, flags, explicit_root);
+        }
+        [command] if command == "studio-worker" => {
+            return studio_worker::run();
         }
         [command] if command == "studio-assets" => {
             print!("{}", include_str!(concat!(env!("OUT_DIR"), "/studio.json")));

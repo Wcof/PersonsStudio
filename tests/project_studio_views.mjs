@@ -1470,7 +1470,10 @@ test('v4.9 清单 Tab：空态骨架 → Scrum/功能表双视角 → 端筛选 
   await page.locator('.fv-platform-chip[data-platform="全部"]').click();
   assert.equal(await page.locator('.fv-table tbody tr').count(), 3);
   await page.getByRole('button', { name: '按用户故事（Scrum）', exact: true }).click();
-  await page.locator('.fv-feature-row[data-feature="F01"] .fv-add-cart').click();
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes('/api/review_cart_add') && res.status() === 200),
+    page.locator('.fv-feature-row[data-feature="F01"] .fv-add-cart').click(),
+  ]);
   const featureCart = await post('review_cart_read', { key: loaded.key });
   assert.ok(featureCart.items.some((item) => item.kind === 'feature_note'));
   assert.ok(featureCart.groups.some((group) => group.key === 'feature' && group.label === '功能清单意见' && group.items.length >= 1));

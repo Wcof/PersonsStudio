@@ -13,6 +13,7 @@ import { acquireCanvas, configureCanvasHost, releaseCanvas, stopCanvasHost } fro
 import { evidenceAsset } from './evidence_asset.mjs';
 import { createPluginEnabledCache } from './plugin_cache.mjs';
 import { handoffPrompt } from './handoff_bar.mjs';
+import { createCoreClient, parseCoreArgs } from './core_client.mjs';
 
 const run = promisify(execFile);
 const pluginEnabledCache = createPluginEnabledCache(() => workbenchData());
@@ -101,24 +102,68 @@ export function registerRoots(values) {
 const active = new Map();
 const running = new Set();
 let program, studioOrigin;
+const coreClient = createCoreClient(() => program, () => coreEnv());
 export function stop() {
+  coreClient.stop();
   for (const proc of running) proc.kill();
   stopCanvasHost();
+}
+
+function mapCoreError(e) {
+  if (e.code === 'ENOENT') return Error('工作台核心程序已丢失，请重新启动 PM Studio');
+  if (e.code === 'EACCES' || e.code === 'EPERM')
+    return Error('工作台核心程序无法执行，请检查程序的执行权限后重新启动 PM Studio');
+  if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+    return Error('项目返回的数据量过大，请检查项目记录大小');
+  if (e.killed) return Error('工作台核心程序响应超时或被中断，请刷新后重试');
+  let code, message;
+  if (e.stderr) {
+    try {
+      const parsed = JSON.parse(e.stderr);
+      code = parsed.code;
+      message = parsed.message;
+    } catch {
+      return Error('工作台核心程序未返回有效结果，请重新启动 PM Studio');
+    }
+  } else {
+    code = e.code;
+    message = e.message;
+  }
+  const hint = {
+    WORKSPACE_BUSY: '项目正在写入，请稍后刷新',
+    RECOVERY_REQUIRED: '发现未完成提交，请先在原宿主恢复项目',
+    SCHEMA_UNSUPPORTED: '当前版本无法读取该项目，请核对程序版本',
+    REVISION_CONFLICT: '项目内容已变化，请刷新后重试',
+    SIZE_LIMIT: '超过工作空间容量，请检查项目文件大小',
+    PATH_REJECTED: '项目路径存在异常，请检查符号链接或目录权限',
+    INVALID_INPUT: '项目记录的格式异常，请检查配置、任务和交付文件',
+    PLUGIN_EXISTS: '已存在同名插件，先移除后再安装',
+    PLUGIN_NOT_FOUND: '未找到插件，请刷新插件列表',
+    PLUGIN_PROTOCOL_UNSUPPORTED: '插件协议版本不受支持，请按接入协议修正',
+    PLUGIN_INVALID: '插件清单或数据文件无效，请核对后重试',
+    PLUGIN_DISABLED: '插件已禁用，请先启用',
+    PLUGIN_TOOL_NOT_FOUND: '插件未声明该工具',
+    PLUGIN_ACTION_FAILED: '插件执行失败，请检查插件实现',
+    TODO_NOT_FOUND: '待办不存在或已变化，请刷新后重试',
+  };
+  return Error(hint[code] || message || '项目操作失败（' + code + '）');
 }
 
 async function core(root) {
   return runCore(['--root', root, 'studio-data']);
 }
 async function runCore(args, timeout = 30000) {
+  const parsed = parseCoreArgs(args);
+  if (parsed) {
+    try {
+      return await coreClient.call(parsed.method, parsed.params, timeout);
+    } catch (e) {
+      throw mapCoreError(e);
+    }
+  }
   ensure(running.size < 6, '有多个操作在进行，请稍后重试');
   const job = run(program, args, {
-    env: {
-      PATH: process.env.PATH,
-      PM_STUDIO_HOST: 'cli',
-      ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
-      ...(process.env.USERPROFILE ? { USERPROFILE: process.env.USERPROFILE } : {}),
-      ...(process.env.PM_STUDIO_HOME ? { PM_STUDIO_HOME: process.env.PM_STUDIO_HOME } : {}),
-    },
+    env: coreEnv(),
     maxBuffer: 32 * 1024 * 1024,
     timeout,
   });
@@ -126,38 +171,7 @@ async function runCore(args, timeout = 30000) {
   try {
     return JSON.parse((await job).stdout);
   } catch (e) {
-    if (e.code === 'ENOENT') throw Error('工作台核心程序已丢失，请重新启动 PM Studio');
-    if (e.code === 'EACCES' || e.code === 'EPERM')
-      throw Error('工作台核心程序无法执行，请检查程序的执行权限后重新启动 PM Studio');
-    if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
-      throw Error('项目返回的数据量过大，请检查项目记录大小');
-    if (e.killed) throw Error('工作台核心程序响应超时或被中断，请刷新后重试');
-    let code, message;
-    try {
-      const parsed = JSON.parse(e.stderr);
-      code = parsed.code;
-      message = parsed.message;
-    } catch {
-      throw Error('工作台核心程序未返回有效结果，请重新启动 PM Studio');
-    }
-    const hint = {
-      WORKSPACE_BUSY: '项目正在写入，请稍后刷新',
-      RECOVERY_REQUIRED: '发现未完成提交，请先在原宿主恢复项目',
-      SCHEMA_UNSUPPORTED: '当前版本无法读取该项目，请核对程序版本',
-      REVISION_CONFLICT: '项目内容已变化，请刷新后重试',
-      SIZE_LIMIT: '超过工作空间容量，请检查项目文件大小',
-      PATH_REJECTED: '项目路径存在异常，请检查符号链接或目录权限',
-      INVALID_INPUT: '项目记录的格式异常，请检查配置、任务和交付文件',
-      PLUGIN_EXISTS: '已存在同名插件，先移除后再安装',
-      PLUGIN_NOT_FOUND: '未找到插件，请刷新插件列表',
-      PLUGIN_PROTOCOL_UNSUPPORTED: '插件协议版本不受支持，请按接入协议修正',
-      PLUGIN_INVALID: '插件清单或数据文件无效，请核对后重试',
-      PLUGIN_DISABLED: '插件已禁用，请先启用',
-      PLUGIN_TOOL_NOT_FOUND: '插件未声明该工具',
-      PLUGIN_ACTION_FAILED: '插件执行失败，请检查插件实现',
-      TODO_NOT_FOUND: '待办不存在或已变化，请刷新后重试',
-    };
-    throw Error(hint[code] || message || '项目操作失败（' + code + '）');
+    throw mapCoreError(e);
   } finally {
     running.delete(job.child);
   }
@@ -174,6 +188,12 @@ function coreEnv() {
 export const CORE_INPUT_LIMITS = { timeout: 30000, maxBuffer: 32 * 1024 * 1024 };
 /** 通过 stdin 传 JSON 给核心（doc_edit 可达 512 KiB，避免命令行参数上限）。 */
 export function runCoreInput(args, input, timeout = CORE_INPUT_LIMITS.timeout) {
+  const parsed = parseCoreArgs(args, input);
+  if (parsed && program) {
+    return coreClient.call(parsed.method, parsed.params, timeout).catch((e) => {
+      throw mapCoreError(e);
+    });
+  }
   return new Promise((resolve, reject) => {
     if (running.size >= 6) return reject(Error('有多个操作在进行，请稍后重试'));
     const child = spawn(program, args, { env: coreEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
