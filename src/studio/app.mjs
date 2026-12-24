@@ -33,7 +33,7 @@ let canvas,
   busy = false,
   serial = 0,
   slotFrames = [],
-  prdViewInstance = null,
+  activeView = null,
   reviewCart = null,
   gateSwitching = false,
   catalogLoading = false;
@@ -81,7 +81,12 @@ function canLeave() {
   notify('请先保存或取消画布中的修改，等待保存完成');
   return false;
 }
+function disposeActiveView() {
+  activeView?.dispose?.();
+  activeView = null;
+}
 function disposeCanvas() {
+  disposeActiveView();
   canvas?.dispose();
   canvas = null;
   disposeWorkbenchFrames();
@@ -264,14 +269,13 @@ function appendPage(main, page, tab, heading) {
   const options = { go, copy, onRefresh: refresh, notify, route };
   const views = { discovery: discoveryView, verify: verifyView, features: featuresView, flows: flowsView };
   if (page === 'overview') {
-    main.append(
-      overviewView(data, {
-        go,
-        notify,
-        onRefresh: refresh,
-        openReviewCart: () => reviewCart?.open(),
-      }).element,
-    );
+    activeView = overviewView(data, {
+      go,
+      notify,
+      onRefresh: refresh,
+      openReviewCart: () => reviewCart?.open(),
+    });
+    main.append(activeView.element);
     return;
   }
   if (page === 'designs') {
@@ -282,13 +286,14 @@ function appendPage(main, page, tab, heading) {
   if (page === 'doc') {
     const document = data.docs.find((item) => item.path === route.id);
     if (document) {
-      prdViewInstance = prdView(data, document, options);
-      main.append(prdViewInstance.element);
+      activeView = prdView(data, document, options);
+      main.append(activeView.element);
     } else {
       main.append(box('empty', '此记录已不可用，请返回文档列表'));
     }
   } else if (Object.hasOwn(views, page)) {
-    main.append(views[page](data, options).element);
+    activeView = views[page](data, options);
+    main.append(activeView.element);
   } else if (tab && !isBuiltinTab(tab)) {
     main.append(el('section', 'slot-tab', heading, slotFrame(tab)));
   } else {
@@ -307,8 +312,6 @@ function draw(y = 0) {
   const recheck = canvas?.changed() && route.page !== 'designs';
   disposeCanvas();
   disposeSlots();
-  prdViewInstance?.dispose();
-  prdViewInstance = null;
   reviewCart?.dispose();
   reviewCart = null;
   app.classList.add('project-open');

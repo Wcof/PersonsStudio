@@ -411,3 +411,167 @@ pub fn project(root: &Path) -> StudioResult<Value> {
         "warnings": warnings
     }))
 }
+
+/// 项目列表卡片用的轻量摘要：不读取任何 Markdown 正文。
+pub fn project_summary(root: &Path) -> StudioResult<Value> {
+    let ws = Workspace::inspect(root)?;
+    let config = ws.config();
+    let revision = ws.snapshot()?.revision;
+    let mut warnings = Vec::new();
+    let records = memory::records(&ws)
+        .map_err(|e| {
+            warnings.push(format!(
+                "知识记录读取失败（{}），请核对记录格式和引用。",
+                e.code
+            ))
+        })
+        .ok();
+    let mut ids: BTreeSet<_> = stored_ids(&ws, &ws.data_path("manifests"))?
+        .into_iter()
+        .collect();
+    let mut tasks = vec![];
+    for id in stored_ids(&ws, ".pm-studio/runs")? {
+        match workflow::read_task(&ws, &id) {
+            Ok(task) => {
+                ids.extend(task.contract.artifacts.iter().cloned());
+                let invalid = records
+                    .as_ref()
+                    .map(|r| workflow::invalidated_inputs(&task, r));
+                let date = modified(&ws, &format!(".pm-studio/runs/{id}.json"))?;
+                tasks.push(json!({
+                    "id":id,
+                    "updated": date,
+                    "contract": task.contract,
+                    "status": task.status,
+                    "stage": task.stage,
+                    "revision": task.revision,
+                    "stale": invalid,
+                    "issues": workflow::completion_issues(&ws,&task)
+                }));
+            }
+            Err(e) => warnings.push(format!("无法读取任务 {id}（{}）", e.code)),
+        }
+    }
+    tasks.sort_by_key(|t| std::cmp::Reverse(t["updated"].as_u64()));
+    let artifacts: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            artifact(&ws, id).unwrap_or_else(|e| {
+                let state = if e.code == "ARTIFACT_UNREGISTERED" {
+                    "unregistered"
+                } else {
+                    "unreadable"
+                };
+                json!({"id":id,"progress":{"state":state,"error_code":e.code}})
+            })
+        })
+        .collect();
+    let docs = document_entries(&ws)?;
+    let mut activity = 0u64;
+    match observability::diagnostics(ws.root()) {
+        Ok(d) => {
+            if d["malformed_lines"] != 0 {
+                warnings.push("部分执行记录损坏，已跳过。".into());
+            }
+            for e in d["timeline"].as_array().into_iter().flatten() {
+                if e["purpose"] == "usage"
+                    && let Some(time) = e["timestamp_ms"].as_u64()
+                {
+                    activity = activity.max(time);
+                }
+            }
+        }
+        Err(e) => warnings.push(format!("运行记录不可用（{}）", e.code)),
+    }
+    let updated = std::cmp::max(
+        docs.first().map(|(_, updated)| *updated).unwrap_or(0),
+        tasks
+            .first()
+            .and_then(|task| task["updated"].as_u64())
+            .unwrap_or(0),
+    )
+    .max(activity);
+    if ws.snapshot()?.revision != revision {
+        return Err(StudioError::new(
+            "REVISION_CONFLICT",
+            "读取期间原稿有变化",
+            "请刷新后重试",
+        ));
+    }
+    Ok(json!({
+        "status_data": {"tasks": tasks, "warnings": warnings, "artifacts": artifacts},
+        "updated": updated,
+        "cover_candidates": cover_candidates(&artifacts),
+        "dataRoot": config.data_root,
+    }))
+}
+
+fn document_entries(ws: &Workspace) -> StudioResult<Vec<(String, u64)>> {
+    let base = ws.data_path("artifacts");
+    let mut docs = Vec::new();
+    for path in ws.files(&base)? {
+        let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+        if path
+            .split('/')
+            .any(|part| part.starts_with('.') || part == "node_modules")
+        {
+            continue;
+        }
+        let ext = Path::new(&path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "md" | "txt") {
+            docs.push((path.clone(), modified(ws, &path).unwrap_or(0)));
+        }
+    }
+    docs.sort_by_key(|(_, updated)| std::cmp::Reverse(*updated));
+    Ok(docs)
+}
+
+fn cover_candidates(artifacts: &[Value]) -> Vec<Value> {
+    let mut candidates = Vec::new();
+    for artifact in artifacts {
+        if artifact["kind"] != "prototype" {
+            continue;
+        }
+        if let Some(screenshots) = artifact["screenshots"].as_array() {
+            candidates.extend(screenshots.iter().cloned());
+        }
+    }
+    candidates.truncate(12);
+    candidates
+}
+
+/// 一次返回全部文档的 Diff 列表，供评审变更篮与概览共用。
+pub fn doc_diffs(root: &Path) -> StudioResult<Value> {
+    let ws = Workspace::inspect(root)?;
+    let mut diffs = Vec::new();
+    for (path, _) in document_entries(&ws)? {
+        if let Ok(diff) = crate::doc::studio_doc_diff(root, &path) {
+            diffs.push(diff);
+        }
+    }
+    Ok(json!({"diffs": diffs}))
+}
+
+/// 一次读完所有文档的规则契约与 Mermaid 清单。
+pub fn docs_meta(root: &Path) -> StudioResult<Value> {
+    let ws = Workspace::inspect(root)?;
+    let mut contracts = serde_json::Map::new();
+    let mut flows = serde_json::Map::new();
+    for (path, _) in document_entries(&ws)? {
+        let contract_input: crate::doc::DocReadInput =
+            serde_json::from_value(json!({"path": path, "mode": "contract"}))?;
+        if let Ok(value) = crate::doc::doc_read(root, &contract_input) {
+            contracts.insert(path.clone(), value);
+        }
+        let flow_input: crate::doc::DocReadInput =
+            serde_json::from_value(json!({"path": path, "mode": "flows"}))?;
+        if let Ok(value) = crate::doc::doc_read(root, &flow_input) {
+            flows.insert(path.clone(), value);
+        }
+    }
+    Ok(json!({"contracts": contracts, "flows": flows}))
+}

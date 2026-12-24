@@ -6,9 +6,12 @@ export function handoffRequestId(response) {
   return response?.request?.id || response?.id || null;
 }
 
-export function handoffPrompt(id, targetSummary = '') {
+export function handoffPrompt(id, targetSummary = '', options = {}) {
   const target = String(targetSummary || '按派单说明处理').replace(/\s+/g, ' ').trim().slice(0, 160);
-  return `请调用 pm-studio 的 workbench_requests 工具认领并处理派单 ${id}（目标：${target}），完成后回写结果。`;
+  const handoff = options.handoffFile
+    ? `并读取 ${options.handoffFile} 的完整评审变更单；`
+    : '';
+  return `请调用 pm-studio 的 workbench_requests 工具认领并处理派单 ${id}（目标：${target}），${handoff}完成后回写结果。`;
 }
 
 let activeBar = null;

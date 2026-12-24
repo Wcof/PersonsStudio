@@ -6,6 +6,8 @@ import { screenshotForBoard } from './prd_view.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
 import { announceReviewCartChange } from './review_cart.mjs';
 
+const REJECT_TAGS = ['布局/间距不对', '文案/字段不符 PRD', '缺少交互状态', '视觉风格偏离', '功能缺失'];
+
 function cleanTitle(text) {
   return String(text || '')
     .replace(/^#+\s*/, '')
@@ -199,12 +201,12 @@ export function overviewView(data, options = {}) {
         const img = el('img', { src: thumb.src, alt: title, loading: 'lazy' });
         const button = el('button', { type: 'button', className: 'overview-thumb-button', 'aria-label': '放大审阅：' + title });
         button.append(img);
-        button.onclick = () => openLightbox({ images: shots, index: shots.indexOf(thumb), title: '原型截图审阅', onApprove: () => openArtifactSignoff(artifact, true), onReject: () => openArtifactSignoff(artifact, false), onEdit: () => closeLightbox() });
+        button.onclick = () => openLightbox({ images: shots, index: shots.indexOf(thumb), title: '原型截图审阅', onApprove: () => openArtifactSignoff(artifact), onReject: () => { closeLightbox(); openRejectDialog(artifact); }, onEdit: () => closeLightbox() });
         imageBox.append(button);
       } else imageBox.append(small('暂无实拍截图'));
       const action = el('button', { type: 'button', className: 'button secondary overview-signoff-action' }, ok ? '已签收' : '签收并通过');
       action.disabled = ok;
-      action.onclick = () => openArtifactSignoff(artifact, true);
+      action.onclick = () => openArtifactSignoff(artifact);
       card.append(imageBox, el('div', 'overview-signoff-copy', el('h3', '', title), small(artifact.kind === 'prototype' ? boardCountForArtifact(artifact, data) + ' 个页面 · 已实拍' : '文档交付物'), chip(ok ? '已签收' : '待签收', ok ? 'green' : 'amber'), action));
       grid.append(card);
     }
@@ -216,12 +218,56 @@ export function overviewView(data, options = {}) {
     return Object.keys(artifact.pages || {}).length || (data.designs || []).reduce((sum, d) => sum + (d.boards || []).length, 0);
   }
 
-  async function openArtifactSignoff(artifact, approve) {
+  async function openArtifactSignoff(artifact) {
     try {
-      await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: approve ? 'approved' : 'rejected', comment: approve ? '概览页一键通过' : '需要修改' });
-      notice = approve ? '已签收：' + artifactTitle(data, artifact) : '已记下修改意见';
+      await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: 'approved', comment: '概览页一键通过' });
+      notice = '已签收：' + artifactTitle(data, artifact);
       await options.onRefresh?.();
     } catch (e) { error = e.message; render(); }
+  }
+
+  function openRejectDialog(artifact) {
+    const dialog = el('dialog', 'overview-reject-dialog verify-reject-form');
+    dialog.setAttribute('aria-label', '打回修改');
+    const form = el('form', 'verify-reject-form');
+    form.append(el('h2', '', '打回修改：' + artifactTitle(data, artifact)));
+    const tagBox = box('verify-reject-tags');
+    tagBox.append(small('快捷问题标签（可多选）'));
+    const tags = new Set();
+    for (const tag of REJECT_TAGS) {
+      const input = el('input', { type: 'checkbox', value: tag });
+      input.onchange = () => { if (input.checked) tags.add(tag); else tags.delete(tag); };
+      tagBox.append(el('label', 'verify-reject-tag', input, el('span', '', tag)));
+    }
+    const area = el('textarea', { className: 'verify-reject-reason', rows: 2, placeholder: '必填：写明打回原因与修改意见…', 'aria-label': '打回原因' });
+    const err = el('p', 'verify-reject-error');
+    form.append(tagBox, area, err, box('verify-reject-actions',
+      el('button', { type: 'submit', className: 'button verify-reject-submit' }, '确认打回并入篮'),
+      btn('取消', () => dialog.close(), 'link'),
+    ));
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const comment = area.value.trim();
+      if (!comment) { err.textContent = '打回修改必须填写具体原因'; return; }
+      try {
+        await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: 'rejected', comment });
+        try {
+          await api('review_cart_add', {
+            key: data.key, kind: 'verify_reject', title: '验收修改意见：' + artifactTitle(data, artifact),
+            summary: comment, comment, tags: [...tags], artifact_id: artifact.id,
+          });
+          announceReviewCartChange();
+        } catch {}
+        dialog.close();
+        notice = '已打回「' + artifactTitle(data, artifact) + '」，并自动加入右上角变更篮';
+        await options.onRefresh?.();
+      } catch (e) { err.textContent = e.message; }
+    };
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.append(form);
+    document.body.append(dialog);
+    dialog.showModal();
+    area.focus();
   }
 
   function pageStrip() {
@@ -318,7 +364,7 @@ export function overviewView(data, options = {}) {
     inputB.oninput = () => { coldSubdir = inputB.value; previewB.value = coldStartInstruction('adopt'); previewB.textContent = previewB.value; };
     pathB.append(
       el('h3', '', '路径 B · 接入已有存量项目（源码 / Axure HTML / 历史文档）'),
-      small('一键复制调用 project_adopt_scan 的 5 分钟轻量建档指令；可填相对子目录。'),
+      small('一键复制 5 分钟轻量扫描并建立现状档案的指令；可填相对子目录。'),
       inputB,
       box('overview-cold-actions', btn('复制存量接入指令', () => void copyCold(previewB.value, '已复制存量项目接入指令'), 'button secondary overview-coldstart-copy-b')),
       previewB,
@@ -343,8 +389,11 @@ export function overviewView(data, options = {}) {
   }
 
   render();
-  Promise.all((data.docs || []).map((doc) => api('studio-doc-diff', { key: data.key, path: doc.path }).catch(() => null)))
-    .then((items) => { diffs = items.filter((item) => item?.has_diff); if (diffs.length) render(); })
+  api('review_cart_read', { key: data.key })
+    .then((cart) => {
+      diffs = (cart.items || []).filter((item) => item.kind === 'prd_diff' && item.diff).map((item) => item.diff);
+      if (diffs.length) render();
+    })
     .catch(() => {});
   return { element, dispose() { closeLightbox(); } };
 }

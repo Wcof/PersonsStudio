@@ -56,6 +56,24 @@ async fn run() -> StudioResult<()> {
         [command] if command == "studio-data" => {
             println!("{}", pm_studio::studio::project(&root)?);
         }
+        [command] if command == "studio-project-summary" => {
+            println!(
+                "{}",
+                format_json(&pm_studio::studio::project_summary(&root)?, pretty)?
+            );
+        }
+        [command] if command == "studio-doc-diffs" => {
+            println!(
+                "{}",
+                format_json(&pm_studio::studio::doc_diffs(&root)?, pretty)?
+            );
+        }
+        [command] if command == "studio-docs-meta" => {
+            println!(
+                "{}",
+                format_json(&pm_studio::studio::docs_meta(&root)?, pretty)?
+            );
+        }
         [command, flag, input] if command == "workbench-data" && flag == "--input" => {
             let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
             println!(

@@ -574,7 +574,7 @@ test('v5.0 WP0.5: 工作台首页无示例假数据，wb-grid 在 1440×900 与 
     await page.locator('.wb-grid').waitFor();
     assert.equal(await page.locator('.wb-mock, .wb-bars, .wb-bar').count(), 0);
     const gridText = await page.locator('.wb-grid').innerText();
-    for (const fake of ['今日安排', '每周节奏', '示例数据']) assert.equal(gridText.includes(fake), false);
+    for (const fake of ['今日安排', '本周节奏', '示例数据']) assert.equal(gridText.includes(fake), false);
     const layout = await page.evaluate(() => {
       const grid = document.querySelector('.wb-grid');
       const rect = grid.getBoundingClientRect();

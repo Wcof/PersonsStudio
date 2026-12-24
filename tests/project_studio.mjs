@@ -168,7 +168,8 @@ test('v4.6 WP6: cold-start overview shows dual-path guidance and generates host 
   await card.waitFor();
   assert.match(await card.innerText(), /路径 A/);
   assert.match(await card.innerText(), /路径 B/);
-  assert.match(await card.innerText(), /project_adopt_scan/);
+  assert.match(await card.innerText(), /5 分钟轻量扫描并建立现状档案/);
+  assert.equal((await card.innerText()).includes('project_adopt_scan'), false);
   await card.locator('.overview-coldstart-new .overview-cold-input').fill('做一个团队请假应用');
   assert.match(await card.locator('.overview-coldstart-new .overview-coldstart-instruction').inputValue(), /团队请假应用/);
   assert.match(await card.locator('.overview-coldstart-new .overview-coldstart-instruction').inputValue(), /从 0 到 1/);
@@ -467,7 +468,62 @@ test('v5.0 WP0.3: business-flow 模板的全部 mermaid 块都被 parseMermaid �
   }
   assert.deepEqual([...kinds].sort(), ['flowchart', 'state']);
   const flowText = fs.readFileSync(path.join(repo, 'src/studio/flows_view.mjs'), 'utf8');
-  assert.equal(flowText.includes('sequenceDiagram'), false);
+  assert.ok(flowText.includes('sequenceDiagram'));
+});
+
+test('v5.0 WP1: sequenceDiagram 的 parseMermaid 与 layoutMermaid 支持参与者、箭头、Note 与分组', () => {
+  const source = [
+    'sequenceDiagram',
+    '  participant U as 用户',
+    '  actor S as 系统',
+    '  U->>S: 提交申请',
+    '  S-->>U: 返回结果',
+    '  Note over S: 校验资料',
+    '  loop 重试',
+    '    U->S: 再次提交',
+    '  end',
+  ].join('\n');
+  const parsed = parseMermaid(source);
+  assert.equal(parsed.supported, true);
+  assert.equal(parsed.kind, 'sequence');
+  assert.deepEqual(parsed.participants.map((item) => item.label), ['用户', '系统']);
+  assert.equal(parsed.participants[1].actor, true);
+  assert.equal(parsed.messages.length, 3);
+  assert.equal(parsed.notes.length, 1);
+  assert.equal(parsed.groups.length, 1);
+  const layout = layoutMermaid(source);
+  assert.equal(layout.nodeCount, 2);
+  assert.equal(layout.edgeCount, 3);
+  assert.equal(layout.backEdgeCount, 0);
+  assert.ok(layout.width > 0 && layout.height > 0);
+  assert.equal(parseMermaid('sequenceDiagram\n  participant U as 用户').supported, false);
+});
+
+test('v5.0 WP1: 单一 activeView、overview 快捷打回与全站 handoffPrompt 的契约守卫', () => {
+  const app = fs.readFileSync(path.join(repo, 'src/studio/app.mjs'), 'utf8');
+  assert.match(app, /  activeView = null,/);
+  assert.match(app, /function disposeActiveView\(\) \{\n  activeView\?\.dispose\?\.\(\);/);
+  assert.equal(app.includes('prdViewInstance'), false);
+  const overview = fs.readFileSync(path.join(repo, 'src/studio/overview_view.mjs'), 'utf8');
+  assert.match(overview, /const REJECT_TAGS = \['布局\/间距不对'/);
+  assert.match(overview, /function openRejectDialog\(artifact\)/);
+  assert.match(overview, /kind: 'verify_reject'/);
+  assert.match(overview, /tags: \[\.\.\.tags\]/);
+  assert.equal(overview.includes(`comment: approve ? '概览页一键通过' : '需要修改'`), false);
+  assert.match(handoffPrompt('req-x', '目标', { handoffFile: '.pm-studio/handoffs/h.md' }), /req-x.*\.pm-studio\/handoffs\/h\.md.*完整评审变更单/);
+  const workbench = fs.readFileSync(path.join(repo, 'src/studio/workbench.mjs'), 'utf8');
+  assert.equal(workbench.includes('action=claim'), false);
+  assert.equal(workbench.includes('run_id=<你的 run id>'), false);
+});
+
+test('v5.0 WP1: runCoreInput 默认 30s 超时与 32MiB maxBuffer 均有终止与槽位释放守卫', () => {
+  const source = fs.readFileSync(path.join(repo, 'src/studio/projects.mjs'), 'utf8');
+  assert.match(source, /CORE_INPUT_LIMITS = \{ timeout: 30000, maxBuffer: 32 \* 1024 \* 1024 \}/);
+  assert.match(source, /export function runCoreInput\(args, input, timeout = CORE_INPUT_LIMITS.timeout\)/);
+  assert.match(source, /child\.kill\('SIGKILL'\)/);
+  assert.match(source, /clearTimeout\(timer\)/);
+  assert.match(source, /running\.delete\(child\)/);
+  assert.match(source, /bytes > CORE_INPUT_LIMITS\.maxBuffer/);
 });
 
 test('v4.5 WP1: review cart projections add, read, pack handoff and reset doc baseline', async (t) => {

@@ -31,8 +31,10 @@ export function flowsView(data, options = {}) {
     render();
     const all = [];
     try {
+      const meta = await api('studio-docs-meta', { key: data.key });
       for (const doc of candidates) {
-        const result = await api('doc_read', { key: data.key, path: doc.path, mode: 'flows' });
+        const result = meta.flows?.[doc.path];
+        if (!result) continue;
         for (const item of result.diagrams || []) {
           all.push({ ...item, fileDigest: result.file_digest, uid: doc.path + '::' + item.id, docPath: doc.path, docTitle: doc.title || '流程文档' });
         }
@@ -109,7 +111,7 @@ export function flowsView(data, options = {}) {
       try {
         await api('review_cart_add', {
           key: data.key,
-          kind: 'prototype_note',
+          kind: 'flow_note',
           title: nodeLabel ? '流程节点意见：' + nodeLabel : '流程意见：' + current.title,
           summary: note,
           text: note,
@@ -128,6 +130,7 @@ export function flowsView(data, options = {}) {
     };
     dialog.append(form);
     root.append(dialog);
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
     dialog.showModal();
     textarea.focus();
   }
@@ -267,7 +270,7 @@ export function flowsView(data, options = {}) {
         try { await api('doc_create_scaffold', { key: data.key, template: 'business-flow' }); options.notify?.('已创建业务流程图骨架'); await options.onRefresh?.(); } catch (e) { options.notify?.(e.message); }
       }, 'button primary flow-create-scaffold'),
       btn('复制生成指令给 AI', async () => {
-        const text = '请阅读当前项目的 PRD 与原型，把主业务流程整理成 pm/artifacts/business-flow.md（doc_type: business-flow）。包含 ## 主业务流程图（Mermaid flowchart TD/LR 或跨端 subgraph Web端 / subgraph H5端 泳道）与 ## 异常与状态流转（Mermaid stateDiagram-v2），章节可注明 <!-- pm:stories=US01 --> 和 <!-- pm:boards=create.html,h5-checkin.html -->。完成后用 doc_read(mode:"flows") 自检。';
+        const text = '请阅读当前项目的 PRD 与原型，把主业务流程整理成 pm/artifacts/business-flow.md（doc_type: business-flow）。包含 ## 主业务流程图（Mermaid flowchart TD/LR 或跨端 subgraph Web端 / subgraph H5端 泳道）与 ## 异常与状态流转（Mermaid stateDiagram-v2 或 sequenceDiagram），章节可注明 <!-- pm:stories=US01 --> 和 <!-- pm:boards=create.html,h5-checkin.html -->。完成后用 doc_read(mode:"flows") 自检。';
         try { await navigator.clipboard.writeText(text); options.notify?.('已复制生成指令'); } catch { options.notify?.('复制失败，请手动复制'); }
       }, 'button secondary flow-copy-instruction'),
     ));

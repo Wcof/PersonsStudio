@@ -218,14 +218,12 @@ function verificationModel({ state, artifacts, data, designs, draw }) {
           map.set(rule.id, { ...(map.get(rule.id) || {}), ...rule, artifactId: artifact.id, rule_contract: artifact.rule_contract });
         }
       }
+      const meta = await api('studio-docs-meta', { key: data.key });
       for (const doc of data.docs || []) {
-        try {
-          const contract = await api('doc_read', { key: data.key, path: doc.path, mode: 'contract' });
-          for (const rule of contract.rules || []) {
-            map.set(rule.id, { ...(map.get(rule.id) || {}), ...rule, docPath: doc.path });
-          }
-        } catch {
-          /* 非 Markdown 规则契约的文档忽略 */
+        const contract = meta.contracts?.[doc.path];
+        if (!contract) continue;
+        for (const rule of contract.rules || []) {
+          map.set(rule.id, { ...(map.get(rule.id) || {}), ...rule, docPath: doc.path });
         }
       }
       state.rules = [...map.values()].sort((a, b) => String(a.id).localeCompare(String(b.id)));
@@ -668,7 +666,7 @@ function signoffActions({
     state.busy = true;
     try {
       await api('retro_record', { key: data.key, title: title.trim(), body: body.trim() });
-      state.notice = '已沉淀为可复用经验，可在知识库与 context_search 检索';
+      state.notice = '已沉淀为可复用经验，下一轮调研可直接命中';
       draw();
     } catch (e) {
       state.error = e.message;
@@ -1179,7 +1177,8 @@ export function verifyView(data, options = {}) {
       const idButton = btn(ruleChineseTitle(rule), () => {
         if (match) options.go('doc', match.doc.path, '', rule.id);
       }, 'link verify-rule-link');
-      const titleCell = box('verify-rule-title-cell', idButton, el('span', 'verify-tech-tag', `[${rule.id}]`));
+      const titleCell = box('verify-rule-title-cell', idButton);
+      titleCell.title = '规则编号：[' + rule.id + ']';
       const snippet = box('verify-prd-snippet', el('span', 'verify-snippet-label', 'PRD 原句'), el('p', '', prdSnippet(rule)));
       const { docCell, protoCell, target } = ruleLinks(rule, match, artifact);
       const reportCell = artifact
@@ -1262,7 +1261,7 @@ export function verifyView(data, options = {}) {
       'form',
       'verify-retro-form stack',
       el('h3', '', '沉淀为可复用经验'),
-      small('提交后写入项目知识库（context_search 可检索），供下一轮向内调研直接命中。'),
+      small('提交后写入项目知识库，供下一轮向内调研直接命中。'),
       title,
       body,
       el('button', { className: 'button', type: 'submit' }, '沉淀为可复用经验'),

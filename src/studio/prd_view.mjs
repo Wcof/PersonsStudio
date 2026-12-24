@@ -1405,11 +1405,14 @@ export function prdView(data, doc, options = {}) {
         undo.disabled = true;
         undo.title = '该轮次中途被人工修改（interrupted），不能整轮撤回';
       }
+      const batchTag = el('span', 'verify-tech-tag', '');
+      batchTag.title = '审阅批次：' + cp.group_id;
+      batchTag.setAttribute('aria-label', '审阅批次');
       element.append(
         el(
           'div',
           'prd-review-bar',
-          el('strong', '', 'AI 审阅 · ', el('span', 'verify-tech-tag', cp.group_id), ` · ${cp.steps?.length || 1} 步修改`),
+          el('strong', '', 'AI 审阅 · ', batchTag, ` · ${cp.steps?.length || 1} 步修改`),
           cp.interrupted ? small('该轮次中途被人类修改，已保护人类改动，整轮撤回不可用。') : small('可采纳清除审阅态，或整轮撤回本轮 AI 改动。'),
           box('prd-review-actions', accept, undo),
         ),

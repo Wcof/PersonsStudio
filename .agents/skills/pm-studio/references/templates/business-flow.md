@@ -31,4 +31,4 @@ stateDiagram-v2
   执行中 --> 已取消: 取消
 ```
 
-<!-- 可选：离线渲染支持 flowchart TD/LR（跨端泳道用 subgraph Web端 / subgraph H5端）与 stateDiagram-v2。章节可注明 pm:stories=US01、pm:boards=create.html,h5-checkin.html 绑定元信息。 -->
+<!-- 可选：跨端泳道用 subgraph Web端 / subgraph H5端；异常也可用 sequenceDiagram。章节可注明 pm:stories=US01、pm:boards=create.html,h5-checkin.html 绑定元信息。 -->

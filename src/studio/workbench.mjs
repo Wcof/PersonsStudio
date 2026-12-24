@@ -1,7 +1,7 @@
 import { el, box, btn, small, chip, date, icon, label } from './elements.mjs';
 import { brand, globalTabs } from './topnav.mjs';
 import { createPluginFrame, enabledPluginViews, pluginPermissionLabel } from './plugin_host.mjs';
-import { showHandoffBar } from './handoff_bar.mjs';
+import { handoffPrompt, showHandoffBar } from './handoff_bar.mjs';
 
 const pluginName = (home, id) =>
   home?.plugins?.find((plugin) => plugin.id === id)?.name || id;
@@ -128,7 +128,7 @@ function taskItem(home, item, handlers) {
           '复制认领提示',
           () =>
             handlers.onCopy?.(
-              `请用 pm-studio workbench_requests 认领派单：action=claim，id=${request.id}，actor=<你的名字>，run_id=<你的 run id>`,
+              handoffPrompt(request.id, item.title || request.prompt || '派单'),
               '已复制认领提示',
             ),
           'link',
@@ -348,7 +348,7 @@ function dispatchBar(home, handlers) {
     'section',
     'wb-dispatch',
     el('h2', '', '向 Agent 派单'),
-    small('一句话发起：提交后进入 Agent 任务列表，由外部宿主按 workbench_requests 认领执行。'),
+    small('一句话发起：提交后进入 Agent 任务列表，由外部宿主接单处理。'),
     form,
   );
 }

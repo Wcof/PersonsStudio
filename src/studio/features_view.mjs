@@ -211,7 +211,7 @@ export function featuresView(data, options = {}) {
 
   async function addCart(payload) {
     try {
-      await api('review_cart_add', { key: data.key, kind: 'prototype_note', ...payload });
+      await api('review_cart_add', { key: data.key, kind: 'feature_note', ...payload });
       window.dispatchEvent(new Event('pm-review-cart-changed'));
       options.notify?.('已加入评审变更篮');
     } catch (e) {
@@ -284,6 +284,7 @@ export function featuresView(data, options = {}) {
       });
       options.notify?.('已保存');
       await loadModel(false);
+      await options.onRefresh?.();
     } catch (e) {
       options.notify?.(e.message);
       await loadModel(false);
@@ -536,6 +537,7 @@ export function featuresView(data, options = {}) {
         await api('doc_edit', { key: data.key, ...change });
         options.notify?.('已新增' + form.label);
         await loadModel(false);
+        await options.onRefresh?.();
       },
     });
   }

@@ -12,6 +12,7 @@ import { render } from './canvas/export.mjs';
 import { acquireCanvas, configureCanvasHost, releaseCanvas, stopCanvasHost } from './plugin_host.mjs';
 import { evidenceAsset } from './evidence_asset.mjs';
 import { createPluginEnabledCache } from './plugin_cache.mjs';
+import { handoffPrompt } from './handoff_bar.mjs';
 
 const run = promisify(execFile);
 const pluginEnabledCache = createPluginEnabledCache(() => workbenchData());
@@ -170,27 +171,46 @@ function coreEnv() {
     ...(process.env.PM_STUDIO_HOME ? { PM_STUDIO_HOME: process.env.PM_STUDIO_HOME } : {}),
   };
 }
+export const CORE_INPUT_LIMITS = { timeout: 30000, maxBuffer: 32 * 1024 * 1024 };
 /** 通过 stdin 传 JSON 给核心（doc_edit 可达 512 KiB，避免命令行参数上限）。 */
-function runCoreInput(args, input) {
+export function runCoreInput(args, input, timeout = CORE_INPUT_LIMITS.timeout) {
   return new Promise((resolve, reject) => {
     if (running.size >= 6) return reject(Error('有多个操作在进行，请稍后重试'));
     const child = spawn(program, args, { env: coreEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
     running.add(child);
     const out = [];
     const err = [];
-    child.stdout.on('data', (chunk) => out.push(chunk));
-    child.stderr.on('data', (chunk) => err.push(chunk));
-    child.on('error', (error) => {
+    let settled = false;
+    let bytes = 0;
+    let timer;
+    const finish = (failure, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       running.delete(child);
-      reject(error);
+      if (failure) reject(failure);
+      else resolve(value);
+    };
+    timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(Error('工作台核心程序响应超时，请刷新后重试'));
+    }, timeout);
+    child.stdout.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > CORE_INPUT_LIMITS.maxBuffer) {
+        child.kill('SIGKILL');
+        finish(Error('项目返回的数据量过大，请检查项目记录大小'));
+      } else out.push(chunk);
     });
+    child.stderr.on('data', (chunk) => err.push(chunk));
+    child.on('error', (error) => finish(error));
     child.on('close', (code) => {
-      running.delete(child);
+      if (settled) return;
       if (code === 0) {
         try {
-          resolve(JSON.parse(Buffer.concat(out).toString('utf8')));
+          finish(null, JSON.parse(Buffer.concat(out).toString('utf8')));
         } catch {
-          reject(Error('工作台核心程序未返回有效结果，请重新启动 PM Studio'));
+          finish(Error('工作台核心程序未返回有效结果，请重新启动 PM Studio'));
         }
         return;
       }
@@ -200,7 +220,7 @@ function runCoreInput(args, input) {
       } catch {
         /* fallthrough */
       }
-      reject(Error(parsed?.message || parsed?.code || '文档操作失败'));
+      finish(Error(parsed?.message || parsed?.code || '文档操作失败'));
     });
     child.stdin.end(JSON.stringify(input));
   });
@@ -208,11 +228,13 @@ function runCoreInput(args, input) {
 
 // ─────────────────────────── 评审变更篮（B 面本地侧车） ───────────────────────────
 // 仅记录 PM 的意图引用，不进 artifacts、不改 M4 验收状态、不触发修订。打包时生成结构化交接单。
-const reviewCartKinds = new Set(['prd_comment', 'decision_choice', 'prototype_note', 'verify_reject']);
+const reviewCartKinds = new Set(['prd_comment', 'decision_choice', 'prototype_note', 'verify_reject', 'feature_note', 'flow_note']);
 const reviewCartGroups = [
   ['decisions', '已拍板决策'],
   ['prd', 'PRD 改动与批注'],
   ['prototype', '原型标注'],
+  ['feature', '功能清单意见'],
+  ['flow', '业务流程意见'],
   ['verify', '验收修改意见'],
   ['research', '待补研问题'],
 ];
@@ -251,6 +273,8 @@ function reviewCartGroup(item) {
   }
   if (item.kind === 'prd_comment' || item.kind === 'prd_diff') return 'prd';
   if (item.kind === 'prototype_note') return 'prototype';
+  if (item.kind === 'feature_note') return 'feature';
+  if (item.kind === 'flow_note') return 'flow';
   if (item.kind === 'verify_reject') return 'verify';
   return 'other';
 }
@@ -269,6 +293,8 @@ function normalizeReviewCartItem(input) {
     decision_choice: '已拍板决策',
     prd_comment: 'PRD 批注',
     prototype_note: '原型标注',
+    feature_note: '功能清单意见',
+    flow_note: '业务流程意见',
     verify_reject: '验收修改意见',
   }[kind];
   const summary = String(raw.summary || raw.text || raw.comment || raw.note || '').trim().slice(0, 2000);
@@ -283,29 +309,29 @@ function normalizeReviewCartItem(input) {
 async function docDiff(root, docPath) {
   return runCoreInput(['--root', root, 'studio-doc-diff', '--input', '-'], { path: docPath });
 }
+async function docDiffs(root) {
+  const result = await runCore(['--root', root, 'studio-doc-diffs']);
+  return Array.isArray(result?.diffs) ? result.diffs : [];
+}
 async function reviewCartView(root, record) {
   const state = loadReviewCart(root);
   const diffs = [];
-  for (const doc of record.docs || []) {
-    try {
-      const diff = await docDiff(root, doc.path);
-      if (diff.has_diff) {
-        const changed = diff.changed_sections.length;
-        diffs.push({
-          id: `prd_diff:${doc.path}`,
-          kind: 'prd_diff',
-          synthetic: true,
-          title: doc.title || path.basename(doc.path),
-          summary: `${changed} 个章节待同步 · +${diff.added_lines} −${diff.removed_lines} 行`,
-          doc_path: doc.path,
-          anchor: diff.changed_sections[0]?.anchor || '',
-          diff,
-          created_at: 0,
-        });
-      }
-    } catch {
-      // 单文档的 diff 读取失败不阻塞变更篮其它条目。
-    }
+  const docsByPath = new Map((record.docs || []).map((doc) => [doc.path, doc]));
+  for (const diff of await docDiffs(root).catch(() => [])) {
+    if (!diff.has_diff) continue;
+    const doc = docsByPath.get(diff.path) || { path: diff.path, title: '' };
+    const changed = diff.changed_sections.length;
+    diffs.push({
+      id: `prd_diff:${doc.path}`,
+      kind: 'prd_diff',
+      synthetic: true,
+      title: doc.title || path.basename(doc.path),
+      summary: `${changed} 个章节待同步 · +${diff.added_lines} −${diff.removed_lines} 行`,
+      doc_path: doc.path,
+      anchor: diff.changed_sections[0]?.anchor || '',
+      diff,
+      created_at: 0,
+    });
   }
   const all = [...diffs, ...state.items];
   return {
@@ -400,7 +426,7 @@ async function packReviewCart(root, record, input) {
   const packedStoredIds = new Set(selected.filter((item) => !item.synthetic).map((item) => item.id));
   state.items = state.items.filter((item) => !packedStoredIds.has(item.id));
   saveReviewCart(root, state);
-  const prompt = `请调用 pm-studio 的 workbench_requests 工具认领并处理派单 ${request.id}，并读取 ${handoffRel} 的完整评审变更单；完成后回写结果。`;
+  const prompt = handoffPrompt(request.id, `评审变更篮 ${selected.length} 项`, { handoffFile: handoffRel });
   return { request, handoff_file: handoffRel, prompt };
 }
 
@@ -602,22 +628,16 @@ function summary(key) {
   if (!entry.read)
     entry.read = (async () => {
       while (readers.size >= 3) await Promise.race(readers);
-      const job = core(entry.path);
+      const job = runCore(['--root', entry.path, 'studio-project-summary']);
       const slot = job.catch(() => null);
       readers.add(slot);
       try {
         const data = await job;
         entry.dataRoot = data.dataRoot;
-        entry.shots = coverShots(data);
-        const activity = data.events.filter((e) => e.purpose === 'usage').map((e) => e.time);
+        entry.shots = data.cover_candidates || [];
         return {
-          status: projectStatus(data),
-          updated: Math.max(
-            entry.updated,
-            data.tasks[0]?.updated || 0,
-            data.docs[0]?.updated || 0,
-            ...activity,
-          ),
+          status: projectStatus(data.status_data),
+          updated: Math.max(entry.updated, data.updated || 0),
         };
       } finally {
         readers.delete(slot);
@@ -757,6 +777,8 @@ const fields = {
   source_asset_upload: ['key', 'record_id', 'id', 'filename', 'name', 'data', 'data_base64'],
   source_asset_remove: ['key', 'record_id', 'id', 'asset', 'path'],
   'studio-doc-diff': ['key', 'path'],
+  'studio-doc-diffs': ['key'],
+  'studio-docs-meta': ['key'],
   'studio-doc-baseline-reset': ['key', 'path'],
   review_cart_read: ['key'],
   review_cart_add: ['key', 'item', 'kind', 'title', 'summary', 'detail', 'source', 'doc_path', 'anchor', 'text', 'comment', 'note', 'board', 'page', 'rule_id', 'ref', 'rationale', 'decision', 'choice', 'mode', 'action', 'tags', 'target', 'path', 'file', 'selector', 'label', 'research', 'created_at', 'options', 'meta', 'reason', 'status', 'artifact', 'artifact_id', 'rule', 'ruleId', 'severity', 'record_id', 'source_ref', 'directory', 'artifact_title', 'question', 'description'],
@@ -881,6 +903,9 @@ export async function request(method, input, initial) {
     pluginEnabledCache.update(result);
     return result;
   }
+  if (method === 'studio-doc-diffs') return docDiffs(current(input.key).root);
+  if (method === 'studio-docs-meta')
+    return runCore(['--root', current(input.key).root, 'studio-docs-meta']);
   if (Object.hasOwn(studioCommands, method)) return studioCommand(method, input);
   if (method.startsWith('review_cart_')) return cartRequest(method, input);
   if (method === 'workbench_action') return runWorkbenchAction(input);

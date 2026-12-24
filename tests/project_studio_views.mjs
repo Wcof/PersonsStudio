@@ -300,7 +300,8 @@ test(
     });
     await page.reload();
     await page.locator('.prd-review-bar').waitFor();
-    assert.match(await page.locator('.prd-review-bar').innerText(), /g-review/);
+    assert.equal((await page.locator('.prd-review-bar').innerText()).includes('g-review'), false);
+    assert.match(await page.locator('.prd-review-bar .verify-tech-tag').getAttribute('title'), /g-review/);
     await page.getByRole('button', { name: '整轮撤回', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.prd-section[data-anchor="R02"]')?.textContent.includes('取消需提前 1 小时'));
     assert.match(await page.locator('.prd-section[data-anchor="R01"]').innerText(), /新的预约时段说明/);
@@ -352,7 +353,8 @@ test(
     await page.locator('.verify-view .verify-matrix').waitFor();
     const row = page.locator('.verify-rule-row[data-rule="R01"]');
     await row.waitFor();
-    assert.match(await row.innerText(), /\[R01\]/);
+    assert.equal((await row.innerText()).includes('[R01]'), false);
+    assert.match(await row.locator('.verify-rule-title-cell').getAttribute('title'), /\[R01\]/);
     assert.match(await row.innerText(), /锁定 30 分钟/);
     await row.locator('.verify-rule-link').click();
     await page.locator('.prd-section[data-anchor="R01"].prd-jump-target').waitFor();
@@ -748,6 +750,18 @@ test(
       '    完成 --> [*]',
       '```',
       '',
+      '```mermaid',
+      'sequenceDiagram',
+      '    participant U as 用户',
+      '    actor S as 系统',
+      '    U->>S: 提交申请',
+      '    S-->>U: 返回结果',
+      '    Note over S: 校验资料',
+      '    loop 重试',
+      '      U->>S: 再次提交',
+      '    end',
+      '```',
+      '',
       '### 未支持图',
       '```mermaid',
       'gantt',
@@ -850,6 +864,12 @@ test(
     assert.equal(await stateCard.locator('.mermaid-start').count(), 1);
     assert.equal(await stateCard.locator('.mermaid-end').count(), 1);
     assert.match(await stateCard.locator('.mermaid-node[data-node="待处理"]').textContent(), /待处理/);
+    const sequenceCard = page.locator('.mermaid-card').filter({ has: page.locator('.mermaid-kind', { hasText: '时序图' }) });
+    await sequenceCard.locator('.mermaid-svg').waitFor();
+    assert.equal(await sequenceCard.locator('.actor').count(), 2);
+    assert.match(await sequenceCard.locator('.actor').first().textContent(), /用户/);
+    assert.equal(await sequenceCard.locator('.mermaid-edge').count(), 3);
+    assert.equal(await sequenceCard.locator('.sequence-note').count(), 1);
     const fallback = page.locator('.mermaid-card').filter({ hasText: '未支持的 Mermaid 图类型，已显示源码' });
     assert.equal(await fallback.locator('.mermaid-svg').count(), 0);
     assert.match(await fallback.locator('.mermaid-source').innerText(), /gantt/);
@@ -1449,6 +1469,10 @@ test('v4.9 清单 Tab：空态骨架 → Scrum/功能表双视角 → 端筛选 
   await page.locator('.fv-platform-chip[data-platform="全部"]').click();
   assert.equal(await page.locator('.fv-table tbody tr').count(), 3);
   await page.getByRole('button', { name: '按用户故事（Scrum）', exact: true }).click();
+  await page.locator('.fv-feature-row[data-feature="F01"] .fv-add-cart').click();
+  const featureCart = await post('review_cart_read', { key: loaded.key });
+  assert.ok(featureCart.items.some((item) => item.kind === 'feature_note'));
+  assert.ok(featureCart.groups.some((group) => group.key === 'feature' && group.label === '功能清单意见' && group.items.length >= 1));
 
   const statusCell = page.locator('.fv-feature-row[data-feature="F01"] [data-edit-field="status"]');
   assert.equal(await statusCell.innerText(), '待开始');
@@ -1459,6 +1483,14 @@ test('v4.9 清单 Tab：空态骨架 → Scrum/功能表双视角 → 端筛选 
   await page.waitForFunction(() => document.querySelector('.fv-feature-row[data-feature="F01"] [data-edit-field="status"]')?.textContent === '进行中');
   const fc = fs.readFileSync(path.join(root, 'pm/artifacts/feature-list.md'), 'utf8');
   assert.match(fc.split('\n').find((line) => line.includes('| F01 ') && line.includes('待') || line.includes('| F01 |')), /进行中/);
+  // 原地保存后不刷新页面立即切「文档」：data.docs 已同步，不是旧的正文。
+  await page.getByRole('button', { name: '文档', exact: true }).click();
+  await page.locator('.prd-view').waitFor();
+  await page.locator('.prd-doc-select').selectOption('pm/artifacts/feature-list.md');
+  await page.waitForFunction(() => document.querySelector('.prd-view')?.innerText.includes('进行中'));
+  assert.match(await page.locator('.prd-view').innerText(), /进行中/);
+  await page.getByRole('button', { name: '清单', exact: true }).click();
+  await page.locator('.fv-feature-row[data-feature="F01"]').waitFor();
 
   await page.getByRole('button', { name: '新增功能 / 子功能', exact: true }).click();
   let dialog = page.locator('dialog.fv-dialog');
@@ -1579,8 +1611,11 @@ stateDiagram-v2
   await dialog.locator('textarea').fill('这个节点需要补上异常分支');
   await dialog.getByRole('button', { name: '提交到变更篮' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  await page.locator('dialog.flow-annotation-dialog').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('dialog.flow-annotation-dialog').count(), 0, '关闭的批注 dialog 必须从 DOM 移除');
   const cart = await post('review_cart_read', { key: loaded.key });
-  assert.ok(cart.items.some((item) => String(item.title).includes('流程节点意见') && item.summary.includes('异常分支')));
+  assert.ok(cart.items.some((item) => item.kind === 'flow_note' && String(item.title).includes('流程节点意见') && item.summary.includes('异常分支')));
+  assert.ok(cart.groups.some((group) => group.key === 'flow' && group.label === '业务流程意见' && group.items.length === 1));
 
   const details = page.locator('.flow-source-details');
   await details.locator('summary').click();
@@ -1627,4 +1662,56 @@ test('v4.9 390×844 移动端 7 Tab 零溢出：primary-nav 可横滑且 scrollW
   assert.equal(metrics.overflowX, 'auto');
   assert.equal(metrics.flexWrap, 'nowrap');
   assert.ok(metrics.navScroll >= metrics.navClient, '7 个 Tab 在 390 下不溢出');
+});
+
+test('v5.0 WP1: L1 默认可见人类文案不含内部工具名、隐藏路径与工程词', { timeout: 120000 }, async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, 'L1 净度');
+  fs.mkdirSync(path.join(root, 'pm/artifacts'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'pm/artifacts/prd.md'),
+    '# 预约规则\n\n## [R01] 预约时段\n- **status**: decided\n- **source_refs**: rec-user\n- **actor**: 用户\n- **precondition**: 已登录\n- **decision**: 可预约 9:00-18:00\n- **effect**: 选定时间段\n- **failure**: 未选时间不能提交\n',
+  );
+  const loaded = await post('open', { path: root });
+
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(12000);
+  const banned = ['project_adopt_scan', 'workbench_requests', 'context_search', 'Prompt Token', '.pm-studio/handoffs/', 'action=claim'];
+  const visibleText = (selector) => page.locator(selector).evaluate((element) => {
+    const clone = element.cloneNode(true);
+    clone.querySelectorAll('details, textarea, code, script, style').forEach((node) => node.remove());
+    return clone.textContent || '';
+  });
+  const assertClean = async (selector, label) => {
+    const text = await visibleText(selector);
+    for (const word of banned) assert.equal(text.includes(word), false, `${label} 不得默认可见 ${word}`);
+  };
+
+  await page.goto(studio);
+  await page.getByRole('heading', { name: '工作台' }).waitFor();
+  await assertClean('#app', '工作台首页');
+
+  const added = await post('review_cart_add', { key: loaded.key, kind: 'prototype_note', title: '标注', summary: '需要补状态' });
+  const packed = await post('review_cart_pack', { key: loaded.key, ids: [added.items.find((item) => item.kind === 'prototype_note').id] });
+  assert.ok(packed.prompt);
+
+  await page.goto(studio + '#/p/' + loaded.key + '/overview');
+  await page.locator('.overview-view').waitFor();
+  await assertClean('.overview-view', '概览');
+
+  await page.getByRole('button', { name: '文档', exact: true }).click();
+  await page.locator('.prd-view').waitFor();
+  await assertClean('.prd-view', 'PRD');
+  assert.equal((await page.locator('.prd-view .verify-tech-tag').allInnerTexts()).join('').includes('R01'), false);
+
+  await page.getByRole('button', { name: '验收', exact: true }).click();
+  await page.locator('.verify-view').waitFor();
+  await assertClean('.verify-view', '验收');
+
+  await page.locator('.review-cart-button').click();
+  await page.locator('.review-cart-drawer').waitFor();
+  await assertClean('.review-cart-drawer', '变更篮');
 });

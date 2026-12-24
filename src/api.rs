@@ -15,6 +15,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::OnceLock;
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -489,8 +490,36 @@ fn apply_schema_contracts(name: &str, input: &mut Value) {
     }
 }
 
+static RAW_TOOLS_CACHE: OnceLock<Vec<Tool>> = OnceLock::new();
+static TOOLS_CACHE: OnceLock<Vec<Tool>> = OnceLock::new();
+static KNOWN_TOOL_NAMES: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+
+/// 静态工具名查表：首次初始化后零分配，不再为一次判断重建整份 schema。
+pub fn is_known_tool(name: &str) -> bool {
+    KNOWN_TOOL_NAMES
+        .get_or_init(|| {
+            tools()
+                .map(|tools| {
+                    tools
+                        .into_iter()
+                        .map(|tool| tool.name.to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .contains(name)
+}
+
 /// 返回与实际反序列化入口一致的 MCP schemas（紧凑展示，合法性不折损）。
 pub fn tools() -> StudioResult<Vec<Tool>> {
+    if let Some(cached) = TOOLS_CACHE.get() {
+        return Ok(cached.clone());
+    }
+    let built = build_tools()?;
+    Ok(TOOLS_CACHE.get_or_init(|| built).clone())
+}
+
+fn build_tools() -> StudioResult<Vec<Tool>> {
     raw_tools()?
         .into_iter()
         .map(|tool| {
@@ -590,6 +619,14 @@ fn expand_full_schema_refs(
 }
 
 fn raw_tools() -> StudioResult<Vec<Tool>> {
+    if let Some(cached) = RAW_TOOLS_CACHE.get() {
+        return Ok(cached.clone());
+    }
+    let built = build_raw_tools()?;
+    Ok(RAW_TOOLS_CACHE.get_or_init(|| built).clone())
+}
+
+fn build_raw_tools() -> StudioResult<Vec<Tool>> {
     let schema = serde_json::to_value(schemars::schema_for!(Request))?;
     let variants = schema["oneOf"]
         .as_array()
@@ -997,7 +1034,7 @@ pub fn resolve_tool_call(arguments: &Value) -> StudioResult<(String, Value)> {
             "直接传入目标工具名",
         ));
     }
-    if !tools()?.iter().any(|tool| tool.name == input.name.as_str()) {
+    if !is_known_tool(input.name.as_str()) {
         return Err(StudioError::new(
             "INVALID_INPUT",
             format!("未知工具：{}", input.name),
@@ -1231,9 +1268,10 @@ fn project_open_summary(workspace: &Workspace) -> StudioResult<Value> {
         if path.to_ascii_lowercase().ends_with(".md") && docs.len() < 12 {
             docs.push(path.clone());
         }
-        if path.to_ascii_lowercase().ends_with(".md")
-            && let Ok(text) = workspace.read(&path)
-        {
+        let small_markdown = path.to_ascii_lowercase().ends_with(".md")
+            && std::fs::metadata(workspace.root().join(&path))
+                .is_ok_and(|meta| meta.len() <= 512 * 1024);
+        if small_markdown && let Ok(text) = workspace.read(&path) {
             if features_summary.is_none()
                 && let Some(mut stats) = crate::doc::feature_list_summary(&text)
             {
@@ -1320,9 +1358,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
     }
     let request: Request = serde_json::from_value(json!({"tool":name,"arguments":arguments}))
         .map_err(|error| {
-            let valid_tool = tools()
-                .map(|tools| tools.iter().any(|tool| tool.name == name))
-                .unwrap_or(false);
+            let valid_tool = is_known_tool(name);
             if valid_tool {
                 StudioError::new(
                     "INVALID_INPUT",
@@ -1692,7 +1728,7 @@ fn dispatch_tool_call(
             "直接传入目标工具名",
         ));
     }
-    if !tools()?.iter().any(|tool| tool.name == input.name.as_str()) {
+    if !is_known_tool(input.name.as_str()) {
         return Err(StudioError::new(
             "INVALID_INPUT",
             format!("未知工具：{}", input.name),
@@ -1714,4 +1750,41 @@ fn dispatch_tool_call(
         object.insert("_trace".into(), serde_json::to_value(trace)?);
     }
     execute(root, &input.name, arguments)
+}
+
+#[cfg(test)]
+mod wp1_tool_cache_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn v50_wp1_tools_are_cached_and_is_known_tool_uses_static_set() {
+        let cold = Instant::now();
+        let first = tools().unwrap();
+        let cold_elapsed = cold.elapsed();
+        assert_eq!(first.len(), 54);
+        assert!(TOOLS_CACHE.get().is_some());
+        assert!(RAW_TOOLS_CACHE.get().is_some());
+        for tool in &first {
+            assert!(is_known_tool(tool.name.as_ref()), "{}", tool.name);
+        }
+        assert!(!is_known_tool("definitely_not_a_registered_tool"));
+        let warm = Instant::now();
+        for _ in 0..100 {
+            assert!(tools().unwrap().len() == first.len());
+        }
+        let warm_elapsed = warm.elapsed();
+        let lookup = Instant::now();
+        for _ in 0..1000 {
+            assert!(is_known_tool("doc_read"));
+        }
+        let lookup_elapsed = lookup.elapsed();
+        let rebuild = Instant::now();
+        let _ = build_raw_tools().unwrap();
+        let rebuild_elapsed = rebuild.elapsed();
+        eprintln!(
+            "WP1_TOOL_CACHE cold={:?} warm_x100={:?} lookup_x1000={:?} rebuild_raw={:?}",
+            cold_elapsed, warm_elapsed, lookup_elapsed, rebuild_elapsed
+        );
+    }
 }

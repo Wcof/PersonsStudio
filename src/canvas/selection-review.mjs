@@ -1,6 +1,10 @@
 export function selectionReview({ $, button, current, el, embedded, refresh, request, save, stage, status, studio, state }) {
   let selectionBubbleRestoreTimer = 0;
   let requestDialogTargets = null;
+  const wakePrompt = (id, summary = '') => {
+    const target = String(summary || '按派单说明处理').replace(/\s+/g, ' ').trim().slice(0, 160);
+    return `请调用 pm-studio 的 workbench_requests 工具认领并处理派单 ${id}（目标：${target}），完成后回写结果。`;
+  };
   function requestTargets() {
     const targets = [];
     const seen = new Set();
@@ -202,12 +206,13 @@ export function selectionReview({ $, button, current, el, embedded, refresh, req
       const name = state.multiSelection.length > 1
         ? humanElementName(state.multiSelection[0]) + ' 等 ' + state.multiSelection.length + ' 个元素'
         : humanElementName(state.inspector || state.multiSelection[0] || {});
-      const phrase = '请按 PM Studio 画布选区指令 ' + created.id + ' 修改「' + (current()?.title || '当前画板') + '」中的「' + name + '」区域';
-      try { await navigator.clipboard.writeText(phrase); } catch { /* 无剪贴板权限时仍显示口令 */ }
+      const phrase = wakePrompt(created.id, '修改「' + (current()?.title || '当前画板') + '」中的「' + name + '」区域');
+      let copied = false;
+      try { await navigator.clipboard.writeText(phrase); copied = true; } catch { /* 无剪贴板权限时明确提示手动复制 */ }
       $('selection-bubble-error').textContent = '';
       input.value = '';
       state.expandBubble(false);
-      status('已派发 ' + created.id + '，已复制口令：' + phrase);
+      status(copied ? '已派发 ' + created.id + '，已复制口令：' + phrase : '已派发 ' + created.id + '，请手动复制口令：' + phrase, !copied);
       await refresh(true);
       updateSelectionBubble();
     } catch (error) {
@@ -239,6 +244,9 @@ export function selectionReview({ $, button, current, el, embedded, refresh, req
     if (embedded && studio) {
       window.parent.postMessage({ type: 'pm-studio-review-cart', payload }, studio);
       $('selection-bubble-error').textContent = '';
+      $('selection-bubble-input').value = '';
+      state.expandBubble(false);
+      updateSelectionBubble();
       status('已加入评审变更篮');
     } else {
       $('selection-bubble-error').textContent = '请在 Studio 的原型页中使用变更篮';
@@ -272,7 +280,7 @@ export function selectionReview({ $, button, current, el, embedded, refresh, req
         row.append(button('取消指令', () => requestAction('request-cancel', item.id)));
         if (item.status === 'claimed') row.append(button('释放重试', () => requestAction('request-release', item.id)));
         row.append(button('复制指令', async () => {
-          try { await navigator.clipboard.writeText(item.prompt || ''); status('已复制指令'); }
+          try { await navigator.clipboard.writeText(wakePrompt(item.id, item.prompt || '')); status('已复制指令'); }
           catch { status('复制指令失败，请手动选择文本', true); }
         }));
         box.append(row);

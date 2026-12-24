@@ -253,7 +253,7 @@ pub fn execute(
         invocation.request_id.as_deref(),
     );
     event.tool = Some(
-        if api::tools()?.iter().any(|tool| tool.name == name) {
+        if api::is_known_tool(name) {
             name
         } else {
             "unknown_tool"

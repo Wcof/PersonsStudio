@@ -6431,3 +6431,128 @@ fn v49_workbench_claim_canvas_returns_current_file_hash_target_context_and_stale
     assert_eq!(stale["stale"], json!(true));
     assert_ne!(stale["current_file_hash"], claimed["current_file_hash"]);
 }
+
+#[test]
+fn v50_wp1_batch_cli_summary_diffs_and_docs_meta_cover_all_docs() {
+    let project = Project::new();
+    let root = project.root();
+    let artifacts = root.join("product/pm/artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    fs::write(
+        artifacts.join("flow.md"),
+        "# 流程\n\n```mermaid\nsequenceDiagram\n用户->>系统: 提交\n```\n",
+    )
+    .unwrap();
+    fs::write(
+        artifacts.join("prd.md"),
+        "# PRD\n\n## [R01] 规则\n- **status**: decided\n- **decision**: 可提交\n",
+    )
+    .unwrap();
+
+    let summary_output = Command::new(env!("CARGO_BIN_EXE_pm-studio"))
+        .args(["--root", root.to_str().unwrap(), "studio-project-summary"])
+        .output()
+        .unwrap();
+    assert!(summary_output.status.success());
+    let summary: Value = serde_json::from_slice(&summary_output.stdout).unwrap();
+    let mut keys = summary
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["cover_candidates", "dataRoot", "status_data", "updated"]
+    );
+    assert_eq!(summary["dataRoot"], json!("product/pm"));
+    assert!(summary["status_data"]["tasks"].is_array());
+    assert!(summary["status_data"]["warnings"].is_array());
+    assert!(summary["status_data"]["artifacts"].is_array());
+    assert!(summary["status_data"].get("docs").is_none());
+    assert!(!summary.to_string().contains("可提交"));
+    assert!(summary["cover_candidates"].is_array());
+
+    let meta_output = Command::new(env!("CARGO_BIN_EXE_pm-studio"))
+        .args(["--root", root.to_str().unwrap(), "studio-docs-meta"])
+        .output()
+        .unwrap();
+    assert!(meta_output.status.success());
+    let meta: Value = serde_json::from_slice(&meta_output.stdout).unwrap();
+    assert_eq!(
+        meta["flows"]["product/pm/artifacts/flow.md"]["diagrams"][0]["diagram_type"],
+        "sequence"
+    );
+    assert!(meta["contracts"]["product/pm/artifacts/prd.md"].is_object());
+    assert_eq!(
+        meta["flows"]["product/pm/artifacts/prd.md"]["diagrams"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let first = Command::new(env!("CARGO_BIN_EXE_pm-studio"))
+        .args(["--root", root.to_str().unwrap(), "studio-doc-diffs"])
+        .output()
+        .unwrap();
+    assert!(first.status.success());
+    let first: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first["diffs"].as_array().unwrap().len(), 2);
+    assert!(
+        first["diffs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["has_diff"] == false)
+    );
+
+    fs::write(
+        artifacts.join("prd.md"),
+        "# PRD\n\n## [R01] 规则\n- **status**: decided\n- **decision**: 可以继续\n",
+    )
+    .unwrap();
+    let second = Command::new(env!("CARGO_BIN_EXE_pm-studio"))
+        .args(["--root", root.to_str().unwrap(), "studio-doc-diffs"])
+        .output()
+        .unwrap();
+    assert!(second.status.success());
+    let second: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert!(
+        second["diffs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["has_diff"] == true)
+    );
+}
+
+#[test]
+fn v50_wp1_project_open_summary_skips_oversized_markdown_scan() {
+    let project = Project::new();
+    let root = project.root();
+    let artifacts = root.join("product/pm/artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    fs::write(
+        artifacts.join("small.md"),
+        "# 小文档\n\n```mermaid\nflowchart LR\nA-->B\n```\n",
+    )
+    .unwrap();
+    let unit = "# 巨大\n\n```mermaid\nflowchart LR\nA-->B\n```\n";
+    let mut huge = String::from(unit);
+    while huge.len() <= 512 * 1024 {
+        huge.push_str(unit);
+    }
+    assert!(huge.len() > 512 * 1024);
+    fs::write(artifacts.join("huge.md"), &huge).unwrap();
+
+    let snapshot = project.call("project_open", json!({}));
+    let summary = &snapshot["summary"];
+    assert_eq!(
+        summary["flows"]["docs"],
+        json!(["product/pm/artifacts/small.md"])
+    );
+    assert_eq!(summary["flows"]["total_diagrams"], 1);
+    assert!(!summary["flows"]["docs"].to_string().contains("huge.md"));
+}

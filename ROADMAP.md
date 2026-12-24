@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-当前源码与本机调试构建为 4.9.0：新增 Scrum 用户故事 × 多端功能清单与 business-flow 单源模板，`doc_read(mode:"features"/"slice"/"flows")` 与 `project_open` 紧凑 features/flows 摘要，B 面独立「清单」「流程」Tab 与画布选区「✨ 让 AI 改这里」直改气泡，`workbench_requests(claim)` 的 canvas 派单返回 `current_file_hash`/`stale`/`target_context`；全量 54 工具 0 悬空 `$ref`、0 枚举损坏，核心 11 紧凑 JSON 9,138 B、全量 54 30,807 B；`SKILL.md` 4,485 B + `workflow.md` 10,514 B。2026-12-24 已按 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md) 完成 Phase 0 干净基线与 WP0 P0 硬伤止血（决策卡模板解析、PRD 画板绑定别名、business-flow 图契约、fast Hook 语义快照、首页假数据移除），下一步从 WP1 开始。
+当前源码与本机调试构建为 4.9.0：新增 Scrum 用户故事 × 多端功能清单与 business-flow 单源模板，`doc_read(mode:"features"/"slice"/"flows")` 与 `project_open` 紧凑 features/flows 摘要，B 面独立「清单」「流程」Tab 与画布选区「✨ 让 AI 改这里」直改气泡，`workbench_requests(claim)` 的 canvas 派单返回 `current_file_hash`/`stale`/`target_context`；全量 54 工具 0 悬空 `$ref`、0 枚举损坏，核心 11 紧凑 JSON 9,138 B、全量 54 30,807 B；`SKILL.md` 4,485 B + `workflow.md` 10,514 B。2026-12-24 已按 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md) 完成 Phase 0 干净基线、WP0 P0 硬伤止血与 WP1 B 面性能止血/生命周期闭环/L1 净度净化（含离线 sequenceDiagram），下一步从 WP2 开始。
 
 用 `./target/debug/pm-studio studio` 打开工作台，从「项目」进入已安装的项目。人的待办、Agent 任务和派单分别记录进度。工作台通过插件提供概览、调研、清单、流程、文档、原型和验收入口，执行记录在「引擎 / 调试」。详见 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。
 
@@ -39,7 +39,8 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
-- 2026-12-24 12:35 PM Studio v5.0 WP0 P0 硬伤止血：`parseDecisionOptions` 支持 `方案 A（推荐）：` 括号标注并移除 `options[0]` 静默兜底；`prd_template_diagnostics_for` 同 id 清单去重覆盖、大小写统一与按页别名匹配；`business-flow.md` 与 `flows_view.mjs` 收口 `flowchart`/`stateDiagram-v2`；`hook.mjs` fast 模式按 `{status, revision, stage}` 语义快照只查本轮新建/变化 `full_delivery` 任务并在静默轮原子写回；`workbench.mjs` 删除 `mockPanel()` 假数据并调匀 `wb-grid`。新增 5 项回归用例，全部验证通过。
+- 2026-12-24 13:30 PM Studio v5.0 WP1 B 面性能止血、生命周期闭环与 L1 净度净化：`api::tools/raw_tools` OnceLock 缓存与 `is_known_tool` 静态查表、`project_open_summary` 跳过 >512KiB 文档、`runCoreInput` 30s 超时/32MiB 缓冲守卫；新增 `studio-project-summary`/`studio-doc-diffs`/`studio-docs-meta` 批量 IPC；统一 `activeView` dispose 生命周期，修 flow dialog 泄漏与 features 文档同步，overview 快捷标签打回，`feature_note`/`flow_note` 分组，统一 `handoffPrompt` 与选区气泡，清理 L1 术语并新增离线 `sequenceDiagram`。
+- 2026-12-24 12:35 PM Studio v5.0 WP0 P0 硬伤止血：`parseDecisionOptions` 支持 `方案 A（推荐）：` 括号标注并移除 `options[0]` 静默兜底；`prd_template_diagnostics_for` 同 id 清单去重覆盖、大小写统一与按页别名匹配；`business-flow.md` 与 `flows_view.mjs` 收口 `flowchart`/`stateDiagram-v2`；`hook.mjs` fast 模式按 `{status, revision, stage}` 语义快照只查本轮新建/变化 `full_delivery` 任务并在静默轮原子写回；`workbench.mjs` 删除 `mockPanel()` 假数据并调匀 `wb-grid`。新增 8 项回归用例，全部验证通过。
 - 2026-12-23 20:00 完成同基线质量整改：静态 Critical / Error / Warning 清零，普通存量债务清零；验收页按 M4 当前状态区分原稿或来源变更与验收证据变更，补齐真实登记、原文修改、复验与证据变化的回归。审计报告见本机 `.tmp/quality-fix/final-audit.md`。
 - 2026-12-23 13:55 校准 [架构与工作流](docs/pm-studio-architecture.html#architecture)、术语、工作台入口及实施清单，明确文档与画布的写入职责、评审变更篮与选区派单、交付检查与人工签收的依据。随包任务协议与中英文使用说明已同步签收过期条件。仓库和随包安装说明已补充 4.2.0 最低版本、工具目录探测和画布资源来源。
 - 2026-12-23 13:15 工程文件按源码、随包 Skill 与本机状态分开管理，评测输出归入 `.tmp/evals/`。文档正文、可同步规则与编辑历史经 M1 事务提交，清单与流程保存核对打开时的文件摘要。
@@ -64,6 +65,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-24 13:30 v5.0 WP1 同基线验证：Rust 格式化、检查、Clippy 与 `cargo test --locked -- --test-threads=1` 退出码 0，161 项通过；Python V1 35 项通过；Node/Chrome 113 项通过；RQG `verify --profile quality-guard-profile` ACCEPT，静态 0 / 0 / 0 / 729；`api::tools()` 缓存热调用约 11.7µs/次，较重建 raw_tools 10.09ms 下降约 860 倍；5 文档打开概览+变更篮/验收/流程子进程 20 → 4 次。
 - 2026-12-24 12:35 v5.0 WP0 同基线验证：Rust 格式化、检查、Clippy 与 `cargo test --locked -- --test-threads=1` 退出码 0，158 项通过；Python V1 `unittest` 35 项通过；Node/Chrome 108 项通过（`--test-concurrency=2`，默认并发首轮 2 项既有 canvas/PRD 时序超时，逐项复跑通过）；RQG `verify --profile quality-guard-profile` ACCEPT，静态 0 / 0 / 0 / 725。
 - 2026-12-23 20:00 同基线 RQG `verify --profile quality-guard-profile` 通过（ACCEPT，退出码 0），364 个受保护文件完整，静态 Critical / Error / Warning 为 0 / 0 / 0，普通债务增量为 0。Rust 串行 153 项、Node 与 Chrome 105 项通过。
 - 2026-12-23 14:31 同基线运行 RQG 审计和 `verify`，364 个受保护文件完整。`verify` 返回 `REJECT`（退出码 1），完整工作区有 9 项严重、38 项错误、55 项警告。50 项语义审查中有 6 项阻断。对照 `setup.mjs` 和旧版本拒绝测试核对两处安装说明。解析 11 份文档，304 个本地链接与 27 个锚点均有效。Skill 入口与任务协议合计 14,999 字节，符合 15,000 字节上限。Chrome 与 CLI 对照签收、修改正文、重新登记三个阶段，复现总签收文案与 M4 当前版本不一致。架构页在 1440×900 和 390×844 下通过 7 个模块、2 种研究策略和 6 个场景的交互检查。日志见本机 `.tmp/engineering-review/architecture-review.log`。

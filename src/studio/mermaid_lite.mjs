@@ -195,6 +195,117 @@ function parseStateDiagram(source) {
   return { kind: 'state', direction: 'TD', nodes, edges, groups: [] };
 }
 
+export function parseSequenceDiagram(source) {
+  const text = String(source ?? '').replace(/\r\n/g, '\n').trim();
+  if (!/^sequenceDiagram\b/i.test(text)) return null;
+  const participants = [];
+  const byId = new Map();
+  const messages = [];
+  const notes = [];
+  const groups = [];
+  const stack = [];
+  const ensure = (id, label = '', actor = false) => {
+    let person = byId.get(id);
+    if (!person) {
+      person = { id, label: cleanLabel(label) || id, actor };
+      byId.set(id, person);
+      participants.push(person);
+    } else if (label) person.label = cleanLabel(label) || person.label;
+    if (actor) person.actor = true;
+    return id;
+  };
+  for (const rawLine of text.split('\n').slice(1)) {
+    const line = rawLine.replace(/\s*%%.*$/, '').trim();
+    if (!line) continue;
+    const declared = /^(participant|actor)\s+(\S+)(?:\s+as\s+(.+))?$/i.exec(line);
+    if (declared) { ensure(declared[2], declared[3] || declared[2], declared[1].toLowerCase() === 'actor'); continue; }
+    const note = /^note\s+(over|left of|right of)\s+([^:]+?)\s*:\s*(.*)$/i.exec(line);
+    if (note) {
+      const ids = note[2].split(',').map((value) => ensure(value.trim())).filter(Boolean);
+      notes.push({ position: note[1].toLowerCase(), ids, text: cleanLabel(note[3]) });
+      continue;
+    }
+    const groupStart = /^(loop|alt|opt|par|break|critical|rect)\b\s*(.*)$/i.exec(line);
+    if (groupStart) { stack.push({ type: groupStart[1].toLowerCase(), label: cleanLabel(groupStart[2]), start: messages.length }); continue; }
+    if (/^(else|and)\b/i.test(line)) continue;
+    if (/^end\b/i.test(line)) {
+      const top = stack.pop();
+      if (top) groups.push({ ...top, end: messages.length });
+      continue;
+    }
+    if (/^(autonumber|hide|show|title|box|activation|deactivate|activate)\b/i.test(line)) continue;
+    const message = /^(.+?)\s*(-->>|->>|-->|->)\s*(.+?)\s*:\s*(.*)$/.exec(line);
+    if (message) {
+      const from = ensure(message[1].trim());
+      const to = ensure(message[3].trim());
+      messages.push({ from, to, arrow: message[2], text: cleanLabel(message[4]) });
+    }
+  }
+  return { kind: 'sequence', participants, messages, notes, groups };
+}
+
+function sequenceSize(parsed) {
+  const count = Math.max(1, parsed.participants.length);
+  const columns = Math.max(120, Math.min(240, Math.floor(1000 / count)));
+  const width = Math.max(520, 80 + columns * count);
+  const height = Math.max(220, 130 + parsed.messages.length * 46 + parsed.notes.length * 22);
+  return { width, height, columns };
+}
+
+function sequenceX(parsed, index) {
+  const { columns } = sequenceSize(parsed);
+  return 40 + columns * index + columns / 2;
+}
+
+/** 轻量离线时序图：participant/actor、消息箭头、Note 与基础分组；纯 SVG DOM。 */
+export function drawSequence(parsed) {
+  const { width, height, columns } = sequenceSize(parsed);
+  const svg = svgEl('svg', { class: 'mermaid-svg mermaid-sequence', width, height, viewBox: `0 0 ${width} ${height}`, role: 'img' });
+  const marker = `seq-arrow-${++markerSeq}`;
+  const defs = svgEl('defs');
+  const arrow = svgEl('marker', { id: marker, markerWidth: 8, markerHeight: 8, refX: 7, refY: 4, orient: 'auto', markerUnits: 'strokeWidth' });
+  arrow.append(svgEl('path', { d: 'M0,0 L8,4 L0,8 z', fill: '#64748b' }));
+  defs.append(arrow);
+  svg.append(defs);
+  for (const [index, person] of parsed.participants.entries()) {
+    const x = sequenceX(parsed, index);
+    const group = svgEl('g', { class: 'actor' + (person.actor ? ' actor-person' : '') });
+    group.dataset.id = person.id;
+    group.append(svgEl('title', {}, person.label));
+    group.append(svgEl('rect', { class: 'actor-box', x: x - columns / 2 + 8, y: 12, width: columns - 16, height: 36, rx: 8 }));
+    group.append(svgEl('text', { class: 'mermaid-label', x, y: 35, 'text-anchor': 'middle' }, person.label));
+    group.append(svgEl('line', { class: 'actor-life', x1: x, y1: 48, x2: x, y2: height - 16, stroke: '#94a3b8', 'stroke-dasharray': '4 4' }));
+    svg.append(group);
+  }
+  const firstY = 96;
+  for (const [index, message] of parsed.messages.entries()) {
+    const y = firstY + index * 46;
+    const from = parsed.participants.findIndex((person) => person.id === message.from);
+    const to = parsed.participants.findIndex((person) => person.id === message.to);
+    if (from < 0 || to < 0) continue;
+    const x1 = sequenceX(parsed, from), x2 = sequenceX(parsed, to);
+    const edge = svgEl('line', { class: 'mermaid-edge' + (message.arrow.includes('--') ? ' mermaid-edge-dotted' : ''), x1, y1: y, x2, y2: y, stroke: '#64748b', 'marker-end': `url(#${marker})` });
+    if (message.arrow.includes('--')) edge.setAttribute('stroke-dasharray', '5 4');
+    svg.append(edge);
+    svg.append(svgEl('text', { class: 'mermaid-edge-label', x: (x1 + x2) / 2, y: y - 8, 'text-anchor': 'middle' }, message.text));
+  }
+  let noteY = firstY + parsed.messages.length * 46;
+  for (const note of parsed.notes) {
+    const index = Math.max(0, parsed.participants.findIndex((person) => note.ids.includes(person.id)));
+    const x = sequenceX(parsed, index);
+    svg.append(svgEl('rect', { class: 'sequence-note', x: x - columns / 2 + 12, y: noteY - 14, width: columns - 24, height: 30, rx: 4 }));
+    svg.append(svgEl('text', { class: 'mermaid-label', x, y: noteY + 6, 'text-anchor': 'middle' }, note.text));
+    noteY += 22;
+  }
+  for (const group of parsed.groups) {
+    const startY = firstY + group.start * 46 - 24;
+    const endY = firstY + Math.max(group.start + 1, group.end) * 46 - 14;
+    svg.insertBefore(svgEl('rect', { class: 'sequence-group', x: 8, y: startY, width: width - 16, height: endY - startY, rx: 6, stroke: '#94a3b8', 'stroke-dasharray': '5 4', fill: 'none' }), svg.children[1] || null);
+    svg.append(svgEl('text', { class: 'mermaid-edge-label sequence-group-label', x: 16, y: startY + 16 }, group.type + (group.label ? ' ' + group.label : '')));
+  }
+  return svg;
+}
+
 export function parseMermaid(source) {
   const text = String(source ?? '').replace(/\r\n/g, '\n').trim();
   if (!text) return { supported: false, reason: '未支持的 Mermaid 图类型，已显示源码', kind: 'empty' };
@@ -202,6 +313,8 @@ export function parseMermaid(source) {
   if (flow) return flow.edges.length ? { supported: true, ...flow } : { supported: false, reason: '未解析到有效边，已显示源码', kind: flow.kind };
   const state = parseStateDiagram(text);
   if (state) return state.edges.length ? { supported: true, ...state } : { supported: false, reason: '未解析到有效边，已显示源码', kind: state.kind };
+  const sequence = parseSequenceDiagram(text);
+  if (sequence) return sequence.messages.length ? { supported: true, ...sequence } : { supported: false, reason: '未解析到有效消息，已显示源码', kind: sequence.kind };
   const type = text.split('\n')[0].trim().split(/\s+/)[0] || 'Mermaid';
   return { supported: false, kind: type, reason: '未支持的 Mermaid 图类型，已显示源码' };
 }
@@ -519,7 +632,7 @@ export function renderMermaid(source) {
   const head = document.createElement('div');
   head.className = 'mermaid-head';
   const kind = parsed.supported
-    ? parsed.kind === 'state' ? '状态机' : '流程图'
+    ? parsed.kind === 'state' ? '状态机' : parsed.kind === 'sequence' ? '时序图' : '流程图'
     : 'Mermaid';
   const badge = document.createElement('span');
   badge.className = 'mermaid-kind';
@@ -545,7 +658,7 @@ export function renderMermaid(source) {
   const scroll = document.createElement('div');
   scroll.className = 'mermaid-scroll';
   try {
-    scroll.append(drawGraph(parsed));
+    scroll.append(parsed.kind === 'sequence' ? drawSequence(parsed) : drawGraph(parsed));
   } catch {
     const note = document.createElement('p');
     note.className = 'mermaid-fallback-note';
@@ -570,6 +683,10 @@ export function renderMermaid(source) {
 export function layoutMermaid(source) {
   const parsed = parseMermaid(source);
   if (!parsed.supported) return null;
+  if (parsed.kind === 'sequence') {
+    const size = sequenceSize(parsed);
+    return { nodeCount: parsed.participants.length, edgeCount: parsed.messages.length, backEdgeCount: 0, width: size.width, height: size.height, levels: parsed.participants.length };
+  }
   const layout = layeredLayout(parsed);
   return {
     nodeCount: layout.nodes.length,

@@ -100,7 +100,8 @@ export function createReviewCart(data, options = {}) {
       const packed = box('review-cart-packed');
       packed.append(
         el('strong', '', '交接单已生成'),
-        el('p', '', `详细 Diff 已写入 ${state.packed.handoff_file}，AI 可按需读取以节省 Prompt Token。`),
+        el('p', '', '已打包为结构化交接单，复制下方口令发给 AI 即可按清单逐项处理。'),
+        el('details', 'review-cart-handoff-path', el('summary', '', '查看交接单位置'), el('code', '', state.packed.handoff_file)),
         el('textarea', { className: 'review-cart-prompt', readOnly: true, rows: 3, 'aria-label': '一键复制交接指令' }, state.packed.prompt || ''),
         btn('一键复制交接指令', copyPrompt, 'button review-cart-copy'),
       );
@@ -131,7 +132,7 @@ export function createReviewCart(data, options = {}) {
         row.append(check, copy, btn('删除', () => removeItem(item.id), 'link review-cart-remove', null, `删除 ${item.title || ''}`));
         if (item.kind === 'prd_diff' && item.diff) {
           const details = el('details', 'review-cart-diff');
-          details.append(el('summary', '', `展开精确 Diff（+${item.diff.added_lines} −${item.diff.removed_lines} 行）`));
+          details.append(el('summary', '', `展开改动对照（+${item.diff.added_lines} −${item.diff.removed_lines} 行）`));
           const pre = el('pre', 'review-cart-diff-pre');
           pre.textContent = (item.diff.changed_sections || []).map((section) => {
             const hunks = (section.hunks || []).map((hunk) => `- 前：\n${hunk.before}\n+ 后：\n${hunk.after}`).join('\n');
@@ -147,7 +148,7 @@ export function createReviewCart(data, options = {}) {
     const footer = box('review-cart-footer');
     footer.append(
       btn('打包同步给 AI（生成交接单）', pack, 'button review-cart-pack'),
-      small('打包后自动推进文档基线并清空已打包条目；交接单包含定位、Diff 与决策理由。'),
+      small('打包后自动推进文档基线并清空已打包条目；交接单包含定位、改动对照与决策理由。'),
     );
     if (state.packed) footer.append(small('已打包条目已从变更篮清空。'));
     panel.append(footer);

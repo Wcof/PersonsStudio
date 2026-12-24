@@ -739,7 +739,7 @@ test('v4.9 画布选区气泡：选中浮出 → 展开 → 派发并复制口�
   await page.locator('#selection-bubble-dispatch').click();
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('已派发'));
   const phrase = await page.evaluate(() => navigator.clipboard.readText());
-  assert.match(phrase, /^请按 PM Studio 画布选区指令 req-/);
+  assert.match(phrase, /^请调用 pm-studio 的 workbench_requests 工具认领并处理派单 req-/);
   assert.ok(phrase.includes('修改') && phrase.includes('区域'));
 
   const canvasDir = path.join(dir, '.pm-studio/canvas');
@@ -764,4 +764,32 @@ test('v4.9 画布选区气泡：选中浮出 → 展开 → 派发并复制口�
   await clickInFrame(page, fr, '#avatar');
   await page.keyboard.up('Shift');
   await page.waitForFunction(() => document.querySelector('#selection-bubble-toggle')?.textContent.includes('✨ 让 AI 改这 2 处'));
+});
+
+test('v5.0 WP1: 画布选区气泡剪贴板失败提示手动复制，指令列表复制完整带 id 唤醒口令', { timeout: 120000 }, async (t) => {
+  const dir = setup(t);
+  const { page, canvas } = await startCanvasUi(t, dir);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.locator('.board').first().dblclick();
+  await page.waitForTimeout(800);
+  const fr = await waitPageFrame(page, 'index.html');
+  await clickInFrame(page, fr, '.app-name');
+  await page.locator('#selection-bubble').waitFor({ state: 'visible' });
+  await page.locator('#selection-bubble-toggle').click();
+  await page.locator('#selection-bubble-input').fill('改个标题');
+  await page.evaluate(() => {
+    window.__wp1Clipboard = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = () => Promise.reject(new Error('blocked'));
+  });
+  await page.locator('#selection-bubble-dispatch').click();
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('请手动复制口令'));
+  const failedText = await page.locator('#status').innerText();
+  assert.equal(failedText.includes('已复制口令'), false);
+  const state = await (await fetch(canvas + 'state')).json();
+  assert.equal(state.requests.length, 1);
+  await page.evaluate(() => { navigator.clipboard.writeText = window.__wp1Clipboard; });
+  await page.getByRole('button', { name: '复制指令' }).first().click();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.ok(copied.includes(state.requests[0].id));
+  assert.match(copied, /^请调用 pm-studio 的 workbench_requests 工具认领并处理派单/);
 });
