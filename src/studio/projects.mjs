@@ -9,7 +9,7 @@ import { digest, designSnapshot, ensure } from './canvas/catalog.mjs';
 import { projectStatus } from './status.mjs';
 import { discover, installation } from './discovery.mjs';
 import { render } from './canvas/export.mjs';
-import { acquireCanvas, configureCanvasHost, releaseCanvas, stopCanvasHost } from './plugin_host.mjs';
+import { acquireCanvas, configureCanvasHost, releaseCanvas, stopCanvasHost } from './canvas_host.mjs';
 import { evidenceAsset } from './evidence_asset.mjs';
 import { createPluginEnabledCache } from './plugin_cache.mjs';
 import { handoffPrompt } from './handoff_bar.mjs';

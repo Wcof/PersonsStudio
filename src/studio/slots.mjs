@@ -1,7 +1,7 @@
 // 项目页通用插槽宿主：顶栏导航、第三方 project-tab 沙箱 iframe 与 sidebar-panel 全部由
 // workbench_plugins 返回的已启用插件 contributes 动态装配，不在 app.mjs 硬编码。
 import { el, btn } from './elements.mjs';
-import { enabledPluginViews, createPluginFrame } from './plugin_host.mjs';
+import { enabledPluginViews, createPluginFrame } from './plugin_frame.mjs';
 
 // 仅插件目录尚未读回时的首帧降级（与内置默认权限一致）；数据到达后立即由真实 contributes 替换。
 export const FALLBACK_PROJECT_TABS = [

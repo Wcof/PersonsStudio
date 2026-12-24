@@ -248,7 +248,7 @@ function sequenceSize(parsed) {
   const count = Math.max(1, parsed.participants.length);
   const columns = Math.max(120, Math.min(240, Math.floor(1000 / count)));
   const width = Math.max(520, 80 + columns * count);
-  const height = Math.max(220, 130 + parsed.messages.length * 46 + parsed.notes.length * 22);
+  const height = Math.max(220, 130 + parsed.messages.length * 46 + parsed.notes.length * 36);
   return { width, height, columns };
 }
 
@@ -295,7 +295,7 @@ export function drawSequence(parsed) {
     const x = sequenceX(parsed, index);
     svg.append(svgEl('rect', { class: 'sequence-note', x: x - columns / 2 + 12, y: noteY - 14, width: columns - 24, height: 30, rx: 4 }));
     svg.append(svgEl('text', { class: 'mermaid-label', x, y: noteY + 6, 'text-anchor': 'middle' }, note.text));
-    noteY += 22;
+    noteY += 36;
   }
   for (const group of parsed.groups) {
     const startY = firstY + group.start * 46 - 24;

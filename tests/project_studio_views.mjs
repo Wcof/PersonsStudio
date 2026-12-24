@@ -301,7 +301,8 @@ test(
     await page.reload();
     await page.locator('.prd-review-bar').waitFor();
     assert.equal((await page.locator('.prd-review-bar').innerText()).includes('g-review'), false);
-    assert.match(await page.locator('.prd-review-bar .verify-tech-tag').getAttribute('title'), /g-review/);
+    assert.equal(await page.locator('.prd-review-bar .verify-tech-tag').count(), 0);
+    assert.match(await page.locator('.prd-review-bar strong').getAttribute('title'), /g-review/);
     await page.getByRole('button', { name: '整轮撤回', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.prd-section[data-anchor="R02"]')?.textContent.includes('取消需提前 1 小时'));
     assert.match(await page.locator('.prd-section[data-anchor="R01"]').innerText(), /新的预约时段说明/);

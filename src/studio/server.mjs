@@ -7,9 +7,14 @@ import { spawn } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { request, setup, screenshot, sourceAsset, stop, thumbnail, pluginViewRoot, registerRoots } from "./projects.mjs";
 
+const cssParts = [
+  "studio_tokens.css",
+  "studio_workbench.css",
+  "studio_prd.css",
+  "studio_verify.css",
+];
 const assets = {
   "/": "text/html",
-  "/studio.css": "text/css",
   "/offline.mjs": "text/javascript",
   "/status.mjs": "text/javascript",
   "/library.mjs": "text/javascript",
@@ -20,11 +25,17 @@ const assets = {
   "/view.mjs": "text/javascript",
   "/client.mjs": "text/javascript",
   "/elements.mjs": "text/javascript",
-  "/plugin_host.mjs": "text/javascript",
+  "/plugin_frame.mjs": "text/javascript",
   "/slots.mjs": "text/javascript",
+  "/prd_model.mjs": "text/javascript",
+  "/prd_nav.mjs": "text/javascript",
+  "/prd_sections.mjs": "text/javascript",
   "/prd_view.mjs": "text/javascript",
   "/prd_editor.mjs": "text/javascript",
   "/discovery_view.mjs": "text/javascript",
+  "/verify_model.mjs": "text/javascript",
+  "/verify_signoff.mjs": "text/javascript",
+  "/verify_cards.mjs": "text/javascript",
   "/verify_view.mjs": "text/javascript",
   "/handoff_bar.mjs": "text/javascript",
   "/mermaid_lite.mjs": "text/javascript",
@@ -55,6 +66,10 @@ export async function start(binary, args, instance = {}) {
       return [route, fs.readFileSync(new URL(file, import.meta.url))];
     }),
   );
+  pages.set(
+    "/studio.css",
+    Buffer.concat(cssParts.map((file) => fs.readFileSync(new URL(file, import.meta.url)))),
+  );
   let origin;
   let roots = [];
   const httpd = http.createServer(async (req, res) => {
@@ -78,7 +93,12 @@ export async function start(binary, args, instance = {}) {
           origin,
         });
       if (req.method === "GET" && pages.has(route))
-        return reply(res, 200, pages.get(route), assets[route]);
+        return reply(
+          res,
+          200,
+          pages.get(route),
+          route === "/studio.css" ? "text/css" : assets[route],
+        );
       if (route === "/favicon.ico") return res.writeHead(204).end();
       if (req.method === "POST" && route === "/api/register_roots") {
         const supplied = req.headers["x-pm-studio-instance-token"];

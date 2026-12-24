@@ -1,6 +1,6 @@
 import { el, box, btn, small, chip, date, icon, label } from './elements.mjs';
 import { brand, globalTabs } from './topnav.mjs';
-import { createPluginFrame, enabledPluginViews, pluginPermissionLabel } from './plugin_host.mjs';
+import { createPluginFrame, enabledPluginViews, pluginPermissionLabel } from './plugin_frame.mjs';
 import { handoffPrompt, showHandoffBar } from './handoff_bar.mjs';
 
 const pluginName = (home, id) =>
