@@ -842,7 +842,10 @@ test('MCP drawing updates only changed boards and clears independent feedback', 
   await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'drawing-test', version: '1' } });
   mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const tools = await rpc('tools/list', {});
-  assert.ok(tools.result.tools.some((tool) => tool.name === 'design_generation'));
+  assert.equal(tools.result.tools.length, 10, 'WP2: MCP default Core profile exposes 10 tools');
+  assert.ok(!tools.result.tools.some((tool) => tool.name === 'design_generation'), 'WP2: design_generation moved out of Core 10');
+  const genSearch = await rpc('tools/call', { name: 'pm_tool_search', arguments: { query: 'design_generation' } });
+  assert.ok(JSON.parse(genSearch.result.content[0].text).tools.some((tool) => tool.name === 'design_generation'));
   async function draw(run_id, phase, files = [], targets = [], extra = {}) {
     const response = await rpc('tools/call', {
       name: 'design_generation',

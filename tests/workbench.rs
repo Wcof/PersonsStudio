@@ -136,16 +136,24 @@ fn protocol_builtin_plugins_and_human_todo_separation() {
     let tools = api::tools().unwrap();
     for name in [
         "workbench_home",
-        "workbench_plugins",
-        "workbench_plugin_install",
-        "workbench_todo_create",
-        "workbench_todo_update",
+        "workbench_plugin_manage",
+        "workbench_plugin_use",
+        "workbench_todo",
+        "workbench_inbox",
         "workbench_protocol",
     ] {
         assert!(
             tools.iter().any(|tool| tool.name == name),
-            "缺少工具 {name}"
+            "缺少标准工具 {name}"
         );
+    }
+    for legacy in [
+        "workbench_plugins",
+        "workbench_plugin_install",
+        "workbench_todo_create",
+        "workbench_todo_update",
+    ] {
+        assert!(api::is_known_tool(legacy), "缺少历史兼容别名 {legacy}");
     }
     let protocol = action(bench.home.path(), "workbench_protocol", json!({}));
     assert_eq!(protocol["protocol"], 1);

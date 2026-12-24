@@ -18,7 +18,7 @@ pub enum ChangeKind {
     NewFeature,
 }
 
-/// 影响域查询的所有字段可选，但至少要给出目标页面、规则或变更类型之一。
+/// 影响域查询的所有字段可选，但至少要给出目标页面、规则、变更类型或变更文件之一。
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeImpactInput {
@@ -30,6 +30,9 @@ pub struct ChangeImpactInput {
     pub doc_path: Option<String>,
     #[serde(default)]
     pub change_kind: Option<ChangeKind>,
+    /// 可选：按已变更文件路径计算知识记录与产物影响（兼容旧 impact 工具）。
+    #[serde(default)]
+    pub changed_files: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -220,12 +223,27 @@ fn section_value(section: &Value, kind: &str, board: Option<&str>) -> Value {
 
 /// 确定性只读分析：不调用模型、不写文件、不执行项目内代码。
 pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult<Value> {
-    if input.target_pages.is_empty() && input.rule_ids.is_empty() && input.change_kind.is_none() {
+    if input.target_pages.is_empty()
+        && input.rule_ids.is_empty()
+        && input.change_kind.is_none()
+        && input.changed_files.is_empty()
+    {
         return Err(StudioError::new(
             "INVALID_INPUT",
-            "至少提供 target_pages、rule_ids 或 change_kind 之一",
+            "至少提供 target_pages、rule_ids、change_kind 或 changed_files 之一",
             "调用 change_impact 时传入 target_pages，例如 [\"create\"]",
         ));
+    }
+    if !input.changed_files.is_empty()
+        && input.target_pages.is_empty()
+        && input.rule_ids.is_empty()
+        && input.change_kind.is_none()
+    {
+        let mut knowledge_impact = crate::delivery::impact(workspace, input.changed_files.clone())?;
+        if let Some(obj) = knowledge_impact.as_object_mut() {
+            obj.insert("changed_files".into(), json!(input.changed_files));
+        }
+        return Ok(knowledge_impact);
     }
     if input.target_pages.len() > 32 || input.rule_ids.len() > 32 {
         return Err(StudioError::new(
@@ -653,7 +671,7 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
             value
         })
         .collect();
-    Ok(json!({
+    let mut result = json!({
         "target_pages": target_pages,
         "change_kind": input.change_kind,
         "change_tier": tier,
@@ -669,5 +687,10 @@ pub fn analyze(workspace: &Workspace, input: &ChangeImpactInput) -> StudioResult
         "fragile_selectors": fragile_selectors,
         "warnings": warnings,
         "doc_paths": documents,
-    }))
+    });
+    if !input.changed_files.is_empty() {
+        result["knowledge_impact"] =
+            crate::delivery::impact(workspace, input.changed_files.clone())?;
+    }
+    Ok(result)
 }

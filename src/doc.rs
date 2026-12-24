@@ -2769,6 +2769,12 @@ pub struct DocEditInput {
     /// false 跳过文档变更后的 .rules.json 静默同步；默认自动同步。
     #[serde(default)]
     pub sync_contract: Option<bool>,
+    /// action=compile_contract 时：true 把确定性投影写入 rule_contract_path。
+    #[serde(default)]
+    pub write: Option<bool>,
+    /// action=compile_contract 时指定输出路径（默认同目录 <stem>.rules.json）。
+    #[serde(default)]
+    pub rule_contract_path: Option<String>,
 }
 
 fn require_anchor(input: &DocEditInput) -> StudioResult<&str> {
@@ -3741,6 +3747,16 @@ fn doc_edit_locked(
 }
 
 pub fn doc_edit(root: &Path, input: &DocEditInput) -> StudioResult<Value> {
+    if input.action == "compile_contract" {
+        return doc_compile_contract(
+            root,
+            &DocCompileContractInput {
+                path: input.path.clone(),
+                write: input.write,
+                rule_contract_path: input.rule_contract_path.clone(),
+            },
+        );
+    }
     doc_edit_impl(root, input, false)
 }
 

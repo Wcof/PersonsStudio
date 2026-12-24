@@ -1,11 +1,11 @@
 # PM Studio 任务协议
 
-共享 **54** 个 CLI/MCP 工具：MCP 默认 11 核心，其余用 `pm_tool_search`（`names`≤12 或 `include_schema:true` 返完整 Schema+examples）查书、`pm_tool_call` 调用。先看 `project_open.gate_mode`：fast 走 §0，strict 走完整门禁。按需读 `canvas.md`/`verification.md`/`design-reuse.md`/`workbench.md`；并发锁/历史/拆页排障读 `canvas-advanced.md`。
+共享 **41** 个标准 CLI/MCP 工具（MCP 默认 **10 核心**，54 历史名全部兼容别名）；其余用 `pm_tool_search` 查书、`pm_tool_call` 调用（`include_deprecated:true` 列旧别名）。**过程自由、结果负责**：不限思考顺序与编辑工具，`task_*` 为长程可选账本；正式交付首选**无重任务快捷结果闭环**（`artifact_register` + `verify-browser.mjs` + `design_measure` + `artifact_check` + B 面人工签收）。按需读 `canvas.md`/`verification.md`/`design-reuse.md`/`workbench.md`；排障读 `canvas-advanced.md`。
 
 ## 0. 双速分流（gate_mode）
 
-- **fast（默认）**：直接写静态多页 HTML + CSS（可选 `canvas.json`），**一页一 `.html`**，主结构静态（不靠 JS `innerHTML`）；不强制 `task_start`/调研/Playwright。局部改先 `change_impact`/`design_snapshot`；有 `--pm-locked` 或需整轮撤回/实时光标才 `design_edit`。B 面：`workbench_requests` list→claim→改→complete。
-- **strict**：完整四阶段、真实调研、浏览器实测、`artifact_check` 与 `task_finish` 门禁。`studio-set-gate-mode` 仅本地 CLI（M1 `commit()` 写项目配置），不是 MCP 工具；用户明确要求正式评审/验收时，即使 fast 也按 strict。
+- **fast（默认）**：直接写静态多页 HTML + CSS（可选 `canvas.json`），一页一 `.html`，主结构静态；不强制 task/调研/Playwright。局部改先 `change_impact`/`design_snapshot`。B 面：`workbench_requests` list→claim→改→complete。
+- **strict**：真实调研、浏览器实测、`artifact_check` 与人工签收门禁（`task_*` 可选作长程追踪）。`studio-set-gate-mode` 仅本地 CLI；正式评审/验收按 strict。
 
 ## 1. 开局、接续与存量建档
 
@@ -49,4 +49,4 @@
 ## 6. 完成门禁与持续维护
 
 - 全部阶段、验收与检查通过后 `task_finish`；`StageResult.acceptance` 逐条引契约原文并附 `evidence_refs`。未加载原生 Hook 时运行 `node "<产品目录>/.pm-studio/runtime/hook.mjs" --root "<产品目录>" --binary "<程序绝对路径>" --host cli --task "<任务 ID>"`，仅退出 0 且 `passed:true` 才可称通过；`fast` 不触发强门禁，显式 `--task` 仍完整检查。
-- 决定变更 `supersedes`+`impact`；规格对照 `alignment_check`；断链/冲突 `knowledge_health`；V1 导入 `import_discover`/`import_prepare`；Demo 转项目 `project_promote`；跨库沉淀 `experience_prepare`/`experience_apply`；缺工具上报 `capability_match`。
+- 决定变更 `supersedes`+`change_impact(changed_files:...)`；规格对照 `alignment_check`；断链/冲突 `knowledge_health`；V1 导入 `v1_import`；Demo 转项目 `project_promote`；跨库沉淀 `experience_prepare`；缺工具上报 `capability_match`。

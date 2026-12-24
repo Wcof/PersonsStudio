@@ -140,12 +140,18 @@ pub struct FinishInput {
 pub struct ChangesInput {
     pub operation_id: String,
     pub expected_revision: String,
+    #[serde(default)]
     pub reason: String,
+    #[serde(default)]
     pub records: Vec<KnowledgeRecord>,
+    #[serde(default)]
     pub artifacts: Vec<FileChange>,
     /// true 时直接走 M1 事务原子提交，不残留 prepared 文件；默认 false 保持两步兼容。
     #[serde(default)]
     pub auto_apply: Option<bool>,
+    /// 可选：传入已准备操作 ID 时直接提交该预览（兼容旧 changes_apply 工具）。
+    #[serde(default)]
+    pub apply_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -191,8 +197,121 @@ pub struct ToolSearchInput {
     pub category: Option<String>,
     #[serde(default)]
     pub include_schema: Option<bool>,
+    /// true 时一并列出已退居隐藏别名的 18 个历史兼容工具名。
+    #[serde(default)]
+    pub include_deprecated: Option<bool>,
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+/// 合并后的个人待办操作：action 为 create | update。
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchTodoInput {
+    /// create | update
+    pub action: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub plugin: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+}
+
+/// 合并后的工作台收件箱操作：action 为 add | read | unread | archive | unarchive。
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchInboxInput {
+    /// add | read | unread | archive | unarchive
+    pub action: String,
+    /// 通知操作时的 key（plugin:id）。
+    #[serde(default)]
+    pub id: Option<String>,
+    /// 新增消息标题。
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
+}
+
+/// 合并后的 V1 导入入口：action 为 discover | prepare。
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct V1ImportInput {
+    /// discover | prepare
+    pub action: String,
+    #[serde(default)]
+    pub rules_file: Option<String>,
+    #[serde(default)]
+    pub artifact_root: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub captured_at: Option<String>,
+}
+
+/// 合并后的工作台插件管理：action 为 list | install | set_enabled | remove。
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchPluginManageInput {
+    /// list | install | set_enabled | remove
+    pub action: String,
+    /// action=install 时的本地插件目录绝对路径。
+    #[serde(default)]
+    pub source: Option<String>,
+    /// action=set_enabled/remove 时的插件 ID。
+    #[serde(default)]
+    pub id: Option<String>,
+    /// action=set_enabled 时的目标状态。
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// 合并后的工作台插件使用：action 为 call | tools | skill_read。
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchPluginUseInput {
+    /// call | tools | skill_read
+    pub action: String,
+    /// 插件 ID。
+    pub plugin: String,
+    /// action=call 时的工具名。
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// action=call 时的参数对象。
+    #[serde(default)]
+    pub input: Option<serde_json::Map<String, Value>>,
+    /// action=tools 时 true 刷新缓存。
+    #[serde(default)]
+    pub refresh: Option<bool>,
+    /// action=skill_read 时的 skill ID。
+    #[serde(default)]
+    pub skill: Option<String>,
+    /// action=skill_read 时的参考文件相对路径。
+    #[serde(default)]
+    pub reference: Option<String>,
 }
 
 /// 目录按名调用入口：name 为目标共享工具名，arguments 为原工具参数。
@@ -204,7 +323,7 @@ pub struct ToolCallInput {
     pub arguments: Option<Value>,
 }
 
-/// MCP tools/list 的暴露档位：默认只直出核心 11 个，full 暴露全部 54 个。
+/// MCP tools/list 的暴露档位：默认只直出核心 10 个，full 暴露全部 41 个标准工具。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpProfile {
     Core,
@@ -230,8 +349,8 @@ impl McpProfile {
     }
 }
 
-/// 首屏直出的 11 个高频核心工具（顺序即 tools/list 顺序）。
-pub const CORE_TOOL_NAMES: [&str; 11] = [
+/// 首屏直出的 10 个高频核心工具（顺序即 tools/list 顺序）。
+pub const CORE_TOOL_NAMES: [&str; 10] = [
     "project_open",
     "change_impact",
     "workbench_requests",
@@ -240,12 +359,40 @@ pub const CORE_TOOL_NAMES: [&str; 11] = [
     "design_snapshot",
     "design_read",
     "design_edit",
-    "design_generation",
     "pm_tool_search",
     "pm_tool_call",
 ];
 
-/// Schema 与分发从同一个请求枚举生成，避免两份接口定义漂移。
+/// 退居隐藏兼容别名的 18 个历史工具名（`tools/call` 与 `pm_tool_call` 100% 继续受理）。
+pub const DEPRECATED_ALIASES: [(&str, &str); 18] = [
+    ("design_requests", "workbench_requests"),
+    ("impact", "change_impact"),
+    ("doc_compile_contract", "doc_edit"),
+    ("changes_apply", "changes_prepare"),
+    ("experience_apply", "experience_prepare"),
+    ("workbench_todo_create", "workbench_todo"),
+    ("workbench_todo_update", "workbench_todo"),
+    ("workbench_message_add", "workbench_inbox"),
+    ("workbench_notification_action", "workbench_inbox"),
+    ("import_discover", "v1_import"),
+    ("import_prepare", "v1_import"),
+    ("workbench_plugins", "workbench_plugin_manage"),
+    ("workbench_plugin_install", "workbench_plugin_manage"),
+    ("workbench_plugin_set_enabled", "workbench_plugin_manage"),
+    ("workbench_plugin_remove", "workbench_plugin_manage"),
+    ("workbench_plugin_call", "workbench_plugin_use"),
+    ("workbench_plugin_tools", "workbench_plugin_use"),
+    ("workbench_plugin_skill_read", "workbench_plugin_use"),
+];
+
+pub fn deprecated_alias_target(name: &str) -> Option<&'static str> {
+    DEPRECATED_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == name)
+        .map(|(_, target)| *target)
+}
+
+/// Schema 与分发从同一个请求枚举生成（41 个标准工具），避免两份接口定义漂移。
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "tool",
@@ -264,20 +411,14 @@ pub enum Request {
     DesignGeneration(crate::design::GenerationInput),
     /// Playwright 实测原型视口、溢出、几何与版式问题。
     DesignMeasure(crate::design::DesignMeasureInput),
-    /// 画布指令队列：list/claim/renew/release/complete/reject/cancel。
-    DesignRequests(crate::design::DesignRequestsInput),
     /// 只读核对项目、任务与单次执行的运行诊断探针。
     RuntimeDiagnostics(crate::observability::DiagnosticsInput),
     /// 校验规格条款对应的代码位置与测试报告。
     AlignmentCheck(delivery::alignment::AlignmentInput),
     /// 为个人知识库准备经验沉淀计划。
     ExperiencePrepare(Mutation<memory::experience::ExperienceInput>),
-    /// 提交已准备的跨库经验沉淀计划。
-    ExperienceApply(IdInput),
-    /// 只读发现 V1 配置、产物与字段并生成导入批次。
-    ImportDiscover(crate::workspace::migration::discovery::DiscoverInput),
-    /// 读取 V1 文本并生成可审阅导入计划。
-    ImportPrepare(crate::workspace::migration::ImportInput),
+    /// 发现或准备 V1 材料导入（action: discover | prepare）。
+    V1Import(V1ImportInput),
     /// 核对意图与假设，将 Demo 工作区转为持续项目。
     ProjectPromote(Mutation<crate::workspace::migration::PromoteInput>),
     /// 打开本地工作区（首次传 initialize，已有项目传 null）。
@@ -304,19 +445,15 @@ pub enum Request {
     TaskStatus(Mutation<StatusInput>),
     /// 所有阶段、验收与产物检查通过后完成任务。
     TaskFinish(Mutation<FinishInput>),
-    /// 准备知识与产物变更并返回预览。
+    /// 准备或直接应用知识与产物变更（传 apply_id 提交已有预览）。
     ChangesPrepare(ChangesInput),
-    /// 应用已审阅的变更预览（input.id 为准备操作 ID）。
-    ChangesApply(Mutation<IdInput>),
     /// 为产物登记来源摘要与必跑检查。
     ArtifactRegister(Mutation<delivery::RegisterInput>),
     /// 校验文件并保存实际执行证据。
     ArtifactCheck(Mutation<CheckInput>),
     /// 查询产物状态与缺失检查（默认摘要，verbose=true 全量）。
     ArtifactStatus(ArtifactStatusInput),
-    /// 计算变更影响到的知识与产物。
-    Impact(ImpactInput),
-    /// 只读分析目标页面、PRD 章节、规则、上下游页与受影响验证用例，并推荐变更分级。
+    /// 只读分析目标页面、PRD 章节、规则、上下游页、用例与变更文件影响。
     ChangeImpact(crate::change_impact::ChangeImpactInput),
     /// 检查知识格式、断链、替代与冲突。
     KnowledgeHealth(Empty),
@@ -324,41 +461,25 @@ pub enum Request {
     CapabilityMatch(CapabilityInput),
     /// 读取工作台首页：消息、待办、任务、指标与插件。
     WorkbenchHome(crate::workbench::WorkbenchHomeInput),
-    /// 列出内置与已安装工作台插件及工具。
-    WorkbenchPlugins(crate::workbench::WorkbenchEmpty),
-    /// 安装本地工作台插件目录并校验清单。
-    WorkbenchPluginInstall(crate::workbench::WorkbenchPluginInstallInput),
-    /// 启用或禁用工作台插件。
-    WorkbenchPluginSetEnabled(crate::workbench::WorkbenchPluginToggleInput),
-    /// 移除第三方工作台插件（内置插件仅可禁用）。
-    WorkbenchPluginRemove(crate::workbench::WorkbenchPluginRemoveInput),
-    /// 调用进程插件声明的工具。
-    WorkbenchPluginCall(crate::workbench::WorkbenchPluginCallInput),
-    /// 懒启动并返回插件工具列表。
-    WorkbenchPluginTools(crate::workbench::WorkbenchPluginToolsInput),
-    /// 按需读取插件 SKILL.md 或 references 文件。
-    WorkbenchPluginSkillRead(crate::workbench::WorkbenchPluginSkillReadInput),
+    /// 管理工作台插件（action: list | install | set_enabled | remove）。
+    WorkbenchPluginManage(WorkbenchPluginManageInput),
+    /// 调用工作台插件能力（action: call | tools | skill_read）。
+    WorkbenchPluginUse(WorkbenchPluginUseInput),
     /// 统一工作台派单队列操作（list/create/claim/complete 等）。
     WorkbenchRequests(crate::workbench::requests::WorkbenchRequestsInput),
     /// 有界切片读取 PRD：outline/section/contract/comments/history。
     DocRead(crate::doc::DocReadInput),
-    /// 原子编辑 PRD：章节/规则/表格/批注/撤销/锁护栏。
+    /// 原子编辑 PRD：章节/规则/表格/批注/撤销/锁护栏/编译规则契约。
     DocEdit(Box<crate::doc::DocEditInput>),
-    /// 由 Markdown 确定性编译 rule_contract JSON。
-    DocCompileContract(crate::doc::DocCompileContractInput),
-    /// 创建人的待办（不改变 Agent 任务）。
-    WorkbenchTodoCreate(crate::workbench::WorkbenchTodoCreateInput),
-    /// 更新或完成人的待办。
-    WorkbenchTodoUpdate(crate::workbench::WorkbenchTodoUpdateInput),
-    /// 标记通知已读、未读或归档。
-    WorkbenchNotificationAction(crate::workbench::WorkbenchNotificationActionInput),
-    /// 向本地消息插件添加消息。
-    WorkbenchMessageAdd(crate::workbench::WorkbenchMessageAddInput),
+    /// 个人待办操作（action: create | update）。
+    WorkbenchTodo(WorkbenchTodoInput),
+    /// 工作台收件箱操作（action: add | read | unread | archive | unarchive）。
+    WorkbenchInbox(WorkbenchInboxInput),
     /// 读取工作台插件协议与快速接入说明。
     WorkbenchProtocol(crate::workbench::WorkbenchEmpty),
     /// 只读扫描存量项目结构地图（零写入、不执行脚本）。
     ProjectAdoptScan(crate::adoption::ProjectAdoptScanInput),
-    /// 按工具名、中文描述或分类搜索完整工具目录（默认只直出 11 个核心工具，其余按需查书）。
+    /// 按工具名、中文描述或分类搜索完整工具目录（默认只直出 10 个核心工具，其余按需查书）。
     PmToolSearch(ToolSearchInput),
     /// 按名调用目录中的任意共享工具（arguments 为原工具参数，可自动透传 _trace）。
     PmToolCall(ToolCallInput),
@@ -384,6 +505,7 @@ const DOC_EDIT_ACTIONS: &[&str] = &[
     "redo",
     "undo_group",
     "accept_group",
+    "compile_contract",
 ];
 const WORKBENCH_REQUEST_ACTIONS: &[&str] = &[
     "list",
@@ -486,6 +608,25 @@ fn apply_schema_contracts(name: &str, input: &mut Value) {
         }
         "pm_tool_search" => set_property_enum(input, "category", TOOL_SEARCH_CATEGORIES),
         "method_read" => set_property_enum(input, "mode", METHOD_READ_MODES),
+        "workbench_todo" => set_property_enum(input, "action", &["create", "update"]),
+        "workbench_inbox" => {
+            set_property_enum(
+                input,
+                "action",
+                &["add", "read", "unread", "archive", "unarchive"],
+            );
+        }
+        "v1_import" => set_property_enum(input, "action", &["discover", "prepare"]),
+        "workbench_plugin_manage" => {
+            set_property_enum(
+                input,
+                "action",
+                &["list", "install", "set_enabled", "remove"],
+            );
+        }
+        "workbench_plugin_use" => {
+            set_property_enum(input, "action", &["call", "tools", "skill_read"]);
+        }
         _ => {}
     }
 }
@@ -494,8 +635,11 @@ static RAW_TOOLS_CACHE: OnceLock<Vec<Tool>> = OnceLock::new();
 static TOOLS_CACHE: OnceLock<Vec<Tool>> = OnceLock::new();
 static KNOWN_TOOL_NAMES: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
 
-/// 静态工具名查表：首次初始化后零分配，不再为一次判断重建整份 schema。
+/// 静态工具名查表：覆盖 41 个标准工具 + 18 个隐藏兼容别名（全部 54 个历史名 100% 受理）。
 pub fn is_known_tool(name: &str) -> bool {
+    if deprecated_alias_target(name).is_some() {
+        return true;
+    }
     KNOWN_TOOL_NAMES
         .get_or_init(|| {
             tools()
@@ -550,7 +694,6 @@ fn compact_tool_description(name: &str) -> Option<&'static str> {
         "design_snapshot" => "只读设计概览。",
         "design_read" => "只读 HTML 原稿元素与样式。",
         "design_edit" => "原子编辑画板与元素。",
-        "design_generation" => "报告多 Agent 绘制状态。",
         "pm_tool_search" => "搜索完整工具目录与 Schema。",
         "pm_tool_call" => "按名调用共享工具。",
         _ => return None,
@@ -699,8 +842,8 @@ fn strip_full_schema_noise(value: &mut Value) {
     }
 }
 
-/// 按 MCP 档位返回 tools/list：Core 只直出 11 个核心工具，Full 暴露全部 54 个。
-/// tools/call 不受档位限制，仍原生受理全部 54 个工具名。
+/// 按 MCP 档位返回 tools/list：Core 只直出 10 个核心工具，Full 暴露全部 41 个标准工具。
+/// tools/call 不受档位限制，仍原生受理全部 41 个标准工具 + 18 个历史兼容别名。
 pub fn mcp_tools(profile: McpProfile) -> StudioResult<Vec<Tool>> {
     let all = tools()?;
     match profile {
@@ -729,23 +872,15 @@ pub fn tool_category(name: &str) -> &'static str {
         | "task_status" | "task_finish" | "artifact_register" | "artifact_check"
         | "artifact_status" | "alignment_check" => "delivery",
         "context_search" | "context_read" | "method_search" | "method_read" | "changes_prepare"
-        | "changes_apply" | "impact" | "knowledge_health" | "capability_match"
-        | "experience_prepare" | "experience_apply" | "import_discover" | "import_prepare"
+        | "knowledge_health" | "capability_match" | "experience_prepare" | "v1_import"
         | "project_promote" | "project_adopt_scan" => "knowledge",
-        "design_measure" | "design_requests" | "doc_compile_contract" => "design",
+        "design_generation" | "design_measure" => "design",
         "runtime_diagnostics"
         | "workbench_home"
-        | "workbench_plugins"
-        | "workbench_plugin_install"
-        | "workbench_plugin_set_enabled"
-        | "workbench_plugin_remove"
-        | "workbench_plugin_call"
-        | "workbench_plugin_tools"
-        | "workbench_plugin_skill_read"
-        | "workbench_todo_create"
-        | "workbench_todo_update"
-        | "workbench_notification_action"
-        | "workbench_message_add"
+        | "workbench_plugin_manage"
+        | "workbench_plugin_use"
+        | "workbench_todo"
+        | "workbench_inbox"
         | "workbench_protocol" => "workbench",
         _ => "unknown",
     }
@@ -870,6 +1005,17 @@ pub fn tool_examples(name: &str) -> Vec<Value> {
             "artifacts": [{"path": "pm/artifacts/decision.md", "content": "# 结算规则\n\n已确认。"}],
             "auto_apply": true
         })],
+        "workbench_todo" => vec![
+            json!({"action": "create", "title": "核对结算边界", "priority": "high"}),
+            json!({"action": "update", "id": "todo-1", "status": "done"}),
+        ],
+        "workbench_inbox" => vec![
+            json!({"action": "add", "title": "新版本待评审", "summary": "请查看最新 PRD"}),
+            json!({"action": "read", "id": "local-messages:msg-1"}),
+        ],
+        "v1_import" => vec![json!({"action": "discover"})],
+        "workbench_plugin_manage" => vec![json!({"action": "list"})],
+        "workbench_plugin_use" => vec![json!({"action": "tools", "plugin": "local-todos"})],
         _ => Vec::new(),
     }
 }
@@ -949,45 +1095,72 @@ pub fn tool_search(input: &ToolSearchInput) -> StudioResult<Value> {
             .filter(|tool| selected(tool.name.as_ref()))
             .map(|tool| tool.name.to_string())
             .collect::<Vec<_>>();
-        let size = serde_json::to_vec(&json!({
+        let mut payload = json!({
             "profile":"core","total_tools":all.len(),"matched":names.len(),
             "categories":counts,"names":names.join(" ")
-        }))?
-        .len();
-        if size > 1500 {
+        });
+        if input.include_deprecated == Some(true) {
+            payload["deprecated_aliases"] = json!(
+                DEPRECATED_ALIASES
+                    .iter()
+                    .map(|(alias, target)| json!({"name": alias, "replaced_by": target}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let size = serde_json::to_vec(&payload)?.len();
+        if size > 1500 && input.include_deprecated != Some(true) {
             return Err(StudioError::new(
                 "SIZE_LIMIT",
                 format!("空查询清单超过 1.5 KB：{size}"),
                 "使用 category 过滤",
             ));
         }
-        return Ok(json!({
-            "profile":"core","total_tools":all.len(),"matched":names.len(),
-            "categories":counts,"names":names.join(" ")
-        }));
+        return Ok(payload);
     }
-    let terms = query.split_whitespace().collect::<Vec<_>>();
-    let mut matched = all
+    let raw = raw_tools()?;
+    let mut terms: Vec<String> = query.split_whitespace().map(str::to_owned).collect();
+    for term in crate::memory::search_terms(&query) {
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    let mut scored = all
         .iter()
         .filter(|tool| selected(tool.name.as_ref()))
-        .filter(|tool| {
-            let description = tool.description.as_deref().unwrap_or("").to_lowercase();
+        .filter_map(|tool| {
+            let full_desc = raw
+                .iter()
+                .find(|item| item.name == tool.name)
+                .and_then(|item| item.description.as_deref())
+                .unwrap_or(tool.description.as_deref().unwrap_or(""));
+            let keywords = tool_search_keywords(tool.name.as_ref());
             let haystack = format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 tool.name.to_lowercase(),
-                description,
+                full_desc.to_lowercase(),
+                keywords.to_lowercase(),
                 tool_category(tool.name.as_ref())
             );
-            terms.iter().any(|term| haystack.contains(term))
+            let score = terms
+                .iter()
+                .filter(|term| haystack.contains(term.as_str()))
+                .count();
+            if score == 0 {
+                None
+            } else {
+                Some((score, tool))
+            }
         })
         .collect::<Vec<_>>();
-    matched.sort_by(|left, right| {
+    scored.sort_by(|(lscore, left), (rscore, right)| {
         let left_exact = left.name.as_ref().eq_ignore_ascii_case(&query);
         let right_exact = right.name.as_ref().eq_ignore_ascii_case(&query);
         right_exact
             .cmp(&left_exact)
+            .then_with(|| rscore.cmp(lscore))
             .then_with(|| left.name.as_ref().cmp(right.name.as_ref()))
     });
+    let mut matched = scored.into_iter().map(|(_, tool)| tool).collect::<Vec<_>>();
     let total = matched.len();
     let limit = input.limit.unwrap_or(12).min(54);
     let exact = matched
@@ -1018,6 +1191,33 @@ pub fn tool_search(input: &ToolSearchInput) -> StudioResult<Value> {
         "profile":"core","total_tools":all.len(),"matched":total,
         "categories":counts,"tools":tools
     }))
+}
+
+fn tool_search_keywords(name: &str) -> &'static str {
+    match name {
+        "project_open" => "打开工作区 初始化 项目概览",
+        "change_impact" => "影响范围 影响分析 变更分级 规则 上下游",
+        "workbench_requests" => "派单队列 变更篮 认领 完成 驳回 画布指令",
+        "doc_read" => "读取 PRD 大纲 章节 切片 规则 批注 历史 功能 流程",
+        "doc_edit" => "编辑 PRD 改稿 规则契约 编译规则 批注 撤销 锁",
+        "design_snapshot" => "设计概览 画板 连线 资源 指纹",
+        "design_read" => "画板 元素树 选择器 样式 主题变量 原稿",
+        "design_edit" => "编辑画板 元素 修改 撤销 分组 布局",
+        "design_generation" => "多Agent 绘制状态 实时光标",
+        "design_measure" => "原型测量 版式检查 溢出 视口 几何 实测",
+        "workbench_todo" => "个人待办 创建待办 更新待办 完成待办",
+        "workbench_inbox" => "通知 消息 已读 未读 归档 收件箱",
+        "workbench_plugin_manage" => "插件管理 插件列表 安装插件 启用 禁用 移除 插件安装",
+        "workbench_plugin_use" => "调用插件 插件工具 技能文档 skill_read",
+        "v1_import" => "V1 导入 发现 迁移 旧材料",
+        "artifact_register" => "产物登记 用例 摘要 规则绑定",
+        "artifact_check" => "产物验收 检查报告 证据 实测",
+        "artifact_status" => "产物状态 验收状态 缺失检查",
+        "task_finish" => "任务完成 封板 门禁 结束",
+        "changes_prepare" => "变更准备 应用变更 原子提交",
+        "experience_prepare" => "经验沉淀 跨库 个人知识库",
+        _ => "",
+    }
 }
 
 /// 解包 pm_tool_call：返回真实工具名与透传后的参数。非法输入一律 INVALID_INPUT。
@@ -1205,6 +1405,20 @@ fn compact_schema_refs(value: &mut Value, defs: &serde_json::Map<String, Value>,
 }
 
 fn restore_compact_schema_hints(name: &str, value: &mut Value) {
+    if name == "project_open"
+        && let Some(obj) = value.as_object_mut()
+    {
+        if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut)
+            && let Some(init) = props.get_mut("initialize")
+        {
+            *init = json!({
+                "type": "object",
+                "description": "仅首次初始化时填写；已有项目传 null。完整字段可 pm_tool_search(names:[\"project_open\"], include_schema:true)"
+            });
+        }
+        obj.remove("$defs");
+        return;
+    }
     let Some(properties) = value.get_mut("properties").and_then(Value::as_object_mut) else {
         return;
     };
@@ -1356,6 +1570,29 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
     if let Some(object) = arguments.as_object_mut() {
         object.remove("_trace");
     }
+    if name == "experience_apply" {
+        let input: IdInput = serde_json::from_value(arguments).map_err(|error| {
+            StudioError::new(
+                "INVALID_INPUT",
+                error.to_string(),
+                "传入 {\"id\": \"<prepared_id>\"}",
+            )
+        })?;
+        return memory::experience::apply(root, &input.id);
+    }
+    if name == "design_requests" {
+        let input: crate::design::DesignRequestsInput =
+            serde_json::from_value(arguments).map_err(|error| {
+                StudioError::new(
+                    "INVALID_INPUT",
+                    error.to_string(),
+                    "核对 design_requests 参数或改用 workbench_requests(kind:\"canvas\")",
+                )
+            })?;
+        return crate::design::design_requests(root, input);
+    }
+    let (name, arguments) = resolve_deprecated_alias(name, arguments)?;
+    let name = name.as_str();
     let request: Request = serde_json::from_value(json!({"tool":name,"arguments":arguments}))
         .map_err(|error| {
             let valid_tool = is_known_tool(name);
@@ -1375,42 +1612,22 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         Request::WorkbenchHome(input) => {
             return crate::workbench::home(root, input);
         }
-        Request::WorkbenchPlugins(_) => return crate::workbench::plugins(),
-        Request::WorkbenchPluginInstall(input) => {
-            return crate::workbench::install_plugin(input);
+        Request::WorkbenchPluginManage(input) => {
+            return execute_workbench_plugin_manage(input);
         }
-        Request::WorkbenchPluginSetEnabled(input) => {
-            return crate::workbench::set_plugin_enabled(input);
-        }
-        Request::WorkbenchPluginRemove(input) => {
-            return crate::workbench::remove_plugin(input);
-        }
-        Request::WorkbenchPluginCall(input) => {
-            return crate::workbench::plugin_call(input);
-        }
-        Request::WorkbenchPluginTools(input) => {
-            return crate::workbench::plugin_tools(input);
-        }
-        Request::WorkbenchPluginSkillRead(input) => {
-            return crate::workbench::plugin_skill_read(input);
+        Request::WorkbenchPluginUse(input) => {
+            return execute_workbench_plugin_use(input);
         }
         Request::WorkbenchRequests(input) => {
             return crate::workbench::requests::handle(root, input);
         }
         Request::DocRead(input) => return crate::doc::doc_read(root, input),
         Request::DocEdit(input) => return crate::doc::doc_edit(root, input),
-        Request::DocCompileContract(input) => return crate::doc::doc_compile_contract(root, input),
-        Request::WorkbenchTodoCreate(input) => {
-            return crate::workbench::todo_create(input);
+        Request::WorkbenchTodo(input) => {
+            return execute_workbench_todo(input);
         }
-        Request::WorkbenchTodoUpdate(input) => {
-            return crate::workbench::todo_update(input);
-        }
-        Request::WorkbenchNotificationAction(input) => {
-            return crate::workbench::notification_action(input);
-        }
-        Request::WorkbenchMessageAdd(input) => {
-            return crate::workbench::message_add(input);
+        Request::WorkbenchInbox(input) => {
+            return execute_workbench_inbox(input);
         }
         Request::WorkbenchProtocol(_) => return Ok(crate::workbench::protocol()),
         Request::ProjectAdoptScan(input) => return crate::adoption::scan(root, input),
@@ -1465,7 +1682,6 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         }
         Request::DesignGeneration(input) => return crate::design::generation(root, input),
         Request::DesignMeasure(input) => return crate::design::measure(root, input),
-        Request::DesignRequests(input) => return crate::design::design_requests(root, input),
         Request::MethodSearch(input) => return capabilities::search(&input.query, input.limit),
         Request::MethodRead(input) => {
             return capabilities::read_sliced(
@@ -1492,7 +1708,6 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                 }
             };
         }
-        Request::ExperienceApply(input) => return memory::experience::apply(root, &input.id),
         _ => {}
     }
     // 纯读接口共享读锁：并发检索和浏览互不阻塞；写接口仍走独占写锁。
@@ -1516,10 +1731,55 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         Request::ExperiencePrepare(input) => {
             mutate(&mut workspace, name, input, memory::experience::prepare)
         }
-        Request::ImportPrepare(input) => crate::workspace::migration::prepare(&workspace, input),
-        Request::ImportDiscover(input) => {
-            crate::workspace::migration::discovery::discover(&workspace, input)
-        }
+        Request::V1Import(input) => match input.action.as_str() {
+            "discover" => crate::workspace::migration::discovery::discover(
+                &workspace,
+                crate::workspace::migration::discovery::DiscoverInput {
+                    rules_file: input.rules_file,
+                    artifact_root: input.artifact_root,
+                },
+            ),
+            "prepare" => {
+                let operation_id = input.operation_id.ok_or_else(|| {
+                    StudioError::new(
+                        "INVALID_INPUT",
+                        "prepare 需要 operation_id",
+                        "补充 operation_id",
+                    )
+                })?;
+                let expected_revision = input.expected_revision.ok_or_else(|| {
+                    StudioError::new(
+                        "INVALID_INPUT",
+                        "prepare 需要 expected_revision",
+                        "补充 expected_revision",
+                    )
+                })?;
+                let paths = input.paths.ok_or_else(|| {
+                    StudioError::new(
+                        "INVALID_INPUT",
+                        "prepare 需要 paths",
+                        "补充待导入文件路径数组",
+                    )
+                })?;
+                let captured_at = input.captured_at.ok_or_else(|| {
+                    StudioError::new("INVALID_INPUT", "prepare 需要 captured_at", "补充导入日期")
+                })?;
+                crate::workspace::migration::prepare(
+                    &workspace,
+                    crate::workspace::migration::ImportInput {
+                        operation_id,
+                        expected_revision,
+                        paths,
+                        captured_at,
+                    },
+                )
+            }
+            other => Err(StudioError::new(
+                "INVALID_INPUT",
+                format!("未知 v1_import action：{other}"),
+                "action 使用 discover 或 prepare",
+            )),
+        },
         Request::ProjectPromote(input) => mutate(
             &mut workspace,
             name,
@@ -1616,6 +1876,25 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             },
         ),
         Request::ChangesPrepare(input) => {
+            if let Some(apply_id) = input.apply_id {
+                return mutate(
+                    &mut workspace,
+                    "changes_apply",
+                    Mutation {
+                        operation_id: input.operation_id,
+                        expected_revision: input.expected_revision,
+                        input: IdInput { id: apply_id },
+                    },
+                    |workspace, input, operation| {
+                        crate::contracts::validate_id(&input.id)?;
+                        let mut change: ChangeSet = serde_json::from_str(
+                            &workspace.read(&format!(".pm-studio/prepared/{}.json", input.id))?,
+                        )?;
+                        change.operation_id = operation.into();
+                        Ok(serde_json::to_value(workspace.commit(change)?)?)
+                    },
+                );
+            }
             let structure_warnings = memory::record_structure_warnings(&input.records);
             let auto_apply = input.auto_apply.unwrap_or(false);
             let mut changes = memory::prepare_records(&workspace, input.records)?;
@@ -1657,19 +1936,6 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             }
             Ok(prepared)
         }
-        Request::ChangesApply(input) => mutate(
-            &mut workspace,
-            name,
-            input,
-            |workspace, input, operation| {
-                crate::contracts::validate_id(&input.id)?;
-                let mut change: ChangeSet = serde_json::from_str(
-                    &workspace.read(&format!(".pm-studio/prepared/{}.json", input.id))?,
-                )?;
-                change.operation_id = operation.into();
-                Ok(serde_json::to_value(workspace.commit(change)?)?)
-            },
-        ),
         Request::ArtifactRegister(input) => mutate(&mut workspace, name, input, delivery::register),
         Request::ArtifactCheck(input) => mutate(
             &mut workspace,
@@ -1682,7 +1948,6 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         Request::ArtifactStatus(input) => {
             delivery::status_with_options(&workspace, &input.id, input.verbose)
         }
-        Request::Impact(input) => delivery::impact(&workspace, input.changed),
         Request::ChangeImpact(input) => crate::change_impact::analyze(&workspace, &input),
         Request::KnowledgeHealth(_) => memory::health(&workspace),
         _ => Err(StudioError::new(
@@ -1752,6 +2017,247 @@ fn dispatch_tool_call(
     execute(root, &input.name, arguments)
 }
 
+/// 将 17 个可归并的历史别名（`experience_apply` 已在前置直转）透明映射至标准工具。
+fn resolve_deprecated_alias(name: &str, mut arguments: Value) -> StudioResult<(String, Value)> {
+    let Some(object) = arguments.as_object_mut() else {
+        return Ok((name.to_owned(), arguments));
+    };
+    match name {
+        "design_requests" => {
+            object.entry("kind").or_insert_with(|| json!("canvas"));
+            Ok(("workbench_requests".into(), arguments))
+        }
+        "impact" => {
+            if let Some(changed) = object.remove("changed") {
+                object.insert("changed_files".into(), changed);
+            }
+            Ok(("change_impact".into(), arguments))
+        }
+        "doc_compile_contract" => {
+            object.insert("action".into(), json!("compile_contract"));
+            Ok(("doc_edit".into(), arguments))
+        }
+        "changes_apply" => {
+            let apply_id = object
+                .remove("input")
+                .and_then(|v| v.get("id").cloned())
+                .ok_or_else(|| {
+                    StudioError::new(
+                        "INVALID_INPUT",
+                        "changes_apply 需要 input.id",
+                        "传入 {\"operation_id\":...,\"expected_revision\":...,\"input\":{\"id\":\"<prepared_id>\"}}",
+                    )
+                })?;
+            object.insert("apply_id".into(), apply_id);
+            Ok(("changes_prepare".into(), arguments))
+        }
+        "workbench_todo_create" => {
+            object.insert("action".into(), json!("create"));
+            Ok(("workbench_todo".into(), arguments))
+        }
+        "workbench_todo_update" => {
+            object.insert("action".into(), json!("update"));
+            Ok(("workbench_todo".into(), arguments))
+        }
+        "workbench_message_add" => {
+            object.insert("action".into(), json!("add"));
+            Ok(("workbench_inbox".into(), arguments))
+        }
+        "workbench_notification_action" => Ok(("workbench_inbox".into(), arguments)),
+        "import_discover" => {
+            object.insert("action".into(), json!("discover"));
+            Ok(("v1_import".into(), arguments))
+        }
+        "import_prepare" => {
+            object.insert("action".into(), json!("prepare"));
+            Ok(("v1_import".into(), arguments))
+        }
+        "workbench_plugins" => {
+            object.insert("action".into(), json!("list"));
+            Ok(("workbench_plugin_manage".into(), arguments))
+        }
+        "workbench_plugin_install" => {
+            object.insert("action".into(), json!("install"));
+            Ok(("workbench_plugin_manage".into(), arguments))
+        }
+        "workbench_plugin_set_enabled" => {
+            object.insert("action".into(), json!("set_enabled"));
+            Ok(("workbench_plugin_manage".into(), arguments))
+        }
+        "workbench_plugin_remove" => {
+            object.insert("action".into(), json!("remove"));
+            Ok(("workbench_plugin_manage".into(), arguments))
+        }
+        "workbench_plugin_call" => {
+            object.insert("action".into(), json!("call"));
+            Ok(("workbench_plugin_use".into(), arguments))
+        }
+        "workbench_plugin_tools" => {
+            object.insert("action".into(), json!("tools"));
+            Ok(("workbench_plugin_use".into(), arguments))
+        }
+        "workbench_plugin_skill_read" => {
+            object.insert("action".into(), json!("skill_read"));
+            Ok(("workbench_plugin_use".into(), arguments))
+        }
+        _ => Ok((name.to_owned(), arguments)),
+    }
+}
+
+fn execute_workbench_plugin_manage(input: &WorkbenchPluginManageInput) -> StudioResult<Value> {
+    match input.action.as_str() {
+        "list" => crate::workbench::plugins(),
+        "install" => {
+            let source = input.source.clone().ok_or_else(|| {
+                StudioError::new(
+                    "INVALID_INPUT",
+                    "install 需要 source",
+                    "传入插件目录绝对路径",
+                )
+            })?;
+            crate::workbench::install_plugin(&crate::workbench::WorkbenchPluginInstallInput {
+                source,
+            })
+        }
+        "set_enabled" => {
+            let id = input.id.clone().ok_or_else(|| {
+                StudioError::new("INVALID_INPUT", "set_enabled 需要 id", "传入插件 ID")
+            })?;
+            let enabled = input.enabled.ok_or_else(|| {
+                StudioError::new(
+                    "INVALID_INPUT",
+                    "set_enabled 需要 enabled",
+                    "传入 true 或 false",
+                )
+            })?;
+            crate::workbench::set_plugin_enabled(&crate::workbench::WorkbenchPluginToggleInput {
+                id,
+                enabled,
+            })
+        }
+        "remove" => {
+            let id = input.id.clone().ok_or_else(|| {
+                StudioError::new("INVALID_INPUT", "remove 需要 id", "传入插件 ID")
+            })?;
+            crate::workbench::remove_plugin(&crate::workbench::WorkbenchPluginRemoveInput { id })
+        }
+        other => Err(StudioError::new(
+            "INVALID_INPUT",
+            format!("未知 workbench_plugin_manage action：{other}"),
+            "action 使用 list、install、set_enabled 或 remove",
+        )),
+    }
+}
+
+fn execute_workbench_plugin_use(input: &WorkbenchPluginUseInput) -> StudioResult<Value> {
+    match input.action.as_str() {
+        "call" => {
+            let tool = input.tool.clone().ok_or_else(|| {
+                StudioError::new("INVALID_INPUT", "call 需要 tool", "传入插件工具名")
+            })?;
+            crate::workbench::plugin_call(&crate::workbench::WorkbenchPluginCallInput {
+                plugin: input.plugin.clone(),
+                tool,
+                input: input.input.clone(),
+            })
+        }
+        "tools" => crate::workbench::plugin_tools(&crate::workbench::WorkbenchPluginToolsInput {
+            plugin: input.plugin.clone(),
+            refresh: input.refresh,
+        }),
+        "skill_read" => {
+            let skill = input.skill.clone().ok_or_else(|| {
+                StudioError::new("INVALID_INPUT", "skill_read 需要 skill", "传入 skill ID")
+            })?;
+            crate::workbench::plugin_skill_read(&crate::workbench::WorkbenchPluginSkillReadInput {
+                plugin: input.plugin.clone(),
+                skill,
+                reference: input.reference.clone(),
+            })
+        }
+        other => Err(StudioError::new(
+            "INVALID_INPUT",
+            format!("未知 workbench_plugin_use action：{other}"),
+            "action 使用 call、tools 或 skill_read",
+        )),
+    }
+}
+
+fn execute_workbench_todo(input: &WorkbenchTodoInput) -> StudioResult<Value> {
+    match input.action.as_str() {
+        "create" => {
+            let title = input.title.clone().ok_or_else(|| {
+                StudioError::new("INVALID_INPUT", "create 需要 title", "传入待办标题")
+            })?;
+            crate::workbench::todo_create(&crate::workbench::WorkbenchTodoCreateInput {
+                title,
+                notes: input.notes.clone(),
+                due: input.due.clone(),
+                priority: input.priority.clone(),
+                source_ref: input.source_ref.clone(),
+                plugin: input.plugin.clone(),
+            })
+        }
+        "update" => {
+            let id = input.id.clone().ok_or_else(|| {
+                StudioError::new("INVALID_INPUT", "update 需要 id", "传入待办 ID")
+            })?;
+            crate::workbench::todo_update(&crate::workbench::WorkbenchTodoUpdateInput {
+                id,
+                plugin: input.plugin.clone(),
+                title: input.title.clone(),
+                notes: input.notes.clone(),
+                status: input.status.clone(),
+                due: input.due.clone(),
+                priority: input.priority.clone(),
+            })
+        }
+        other => Err(StudioError::new(
+            "INVALID_INPUT",
+            format!("未知 workbench_todo action：{other}"),
+            "action 使用 create 或 update",
+        )),
+    }
+}
+
+fn execute_workbench_inbox(input: &WorkbenchInboxInput) -> StudioResult<Value> {
+    match input.action.as_str() {
+        "add" => {
+            let title = input.title.clone().ok_or_else(|| {
+                StudioError::new("INVALID_INPUT", "add 需要 title", "传入消息标题")
+            })?;
+            crate::workbench::message_add(&crate::workbench::WorkbenchMessageAddInput {
+                title,
+                summary: input.summary.clone().unwrap_or_default(),
+                kind: input.kind.clone(),
+                severity: input.severity.clone(),
+                source: input.source.clone(),
+                link: input.link.clone(),
+            })
+        }
+        "read" | "unread" | "archive" | "unarchive" => {
+            let id = input.id.clone().ok_or_else(|| {
+                StudioError::new(
+                    "INVALID_INPUT",
+                    "通知操作需要 id",
+                    "传入通知 key（plugin:id）",
+                )
+            })?;
+            crate::workbench::notification_action(
+                &crate::workbench::WorkbenchNotificationActionInput {
+                    id,
+                    action: input.action.clone(),
+                },
+            )
+        }
+        other => Err(StudioError::new(
+            "INVALID_INPUT",
+            format!("未知 workbench_inbox action：{other}"),
+            "action 使用 add、read、unread、archive 或 unarchive",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod wp1_tool_cache_tests {
     use super::*;
@@ -1762,11 +2268,15 @@ mod wp1_tool_cache_tests {
         let cold = Instant::now();
         let first = tools().unwrap();
         let cold_elapsed = cold.elapsed();
-        assert_eq!(first.len(), 54);
+        assert_eq!(first.len(), 41);
         assert!(TOOLS_CACHE.get().is_some());
         assert!(RAW_TOOLS_CACHE.get().is_some());
         for tool in &first {
             assert!(is_known_tool(tool.name.as_ref()), "{}", tool.name);
+        }
+        for (alias, target) in DEPRECATED_ALIASES {
+            assert!(is_known_tool(alias), "alias {alias} must be accepted");
+            assert!(is_known_tool(target), "target {target} must exist");
         }
         assert!(!is_known_tool("definitely_not_a_registered_tool"));
         let warm = Instant::now();
@@ -1783,8 +2293,134 @@ mod wp1_tool_cache_tests {
         let _ = build_raw_tools().unwrap();
         let rebuild_elapsed = rebuild.elapsed();
         eprintln!(
-            "WP1_TOOL_CACHE cold={:?} warm_x100={:?} lookup_x1000={:?} rebuild_raw={:?}",
+            "WP2_TOOL_CACHE cold={:?} warm_x100={:?} lookup_x1000={:?} rebuild_raw={:?}",
             cold_elapsed, warm_elapsed, lookup_elapsed, rebuild_elapsed
         );
+    }
+
+    #[test]
+    fn v50_wp2_core_10_bytes_and_all_54_legacy_names_compatible() {
+        let core = mcp_tools(McpProfile::Core).unwrap();
+        assert_eq!(core.len(), 10);
+        let core_bytes = serde_json::to_vec(&core).unwrap().len();
+        eprintln!("WP2_CORE_BYTES={core_bytes}");
+        assert!(
+            core_bytes <= 7500,
+            "core schema bytes {core_bytes} exceeded 7500"
+        );
+        // project_open.initialize must be collapsed
+        let project_open = core
+            .iter()
+            .find(|t| t.name.as_ref() == "project_open")
+            .unwrap();
+        let init_schema = &project_open.input_schema["properties"]["initialize"];
+        assert_eq!(init_schema["type"], "object");
+        assert!(init_schema["properties"].is_null());
+        // doc_edit / design_edit core enums must stay intact
+        let doc_edit = core.iter().find(|t| t.name.as_ref() == "doc_edit").unwrap();
+        assert!(doc_edit.input_schema["properties"]["action"]["enum"].is_array());
+        let design_edit = core
+            .iter()
+            .find(|t| t.name.as_ref() == "design_edit")
+            .unwrap();
+        assert!(
+            design_edit.input_schema["properties"]["change"]["properties"]["action"]["enum"]
+                .is_array()
+        );
+        assert_eq!(
+            design_edit.input_schema["properties"]["change"]["required"],
+            json!(["action"])
+        );
+        // 0 dangling $ref across all 41 standard tools
+        for tool in tools().unwrap() {
+            let schema_val = Value::Object(tool.input_schema.as_ref().clone());
+            let refs = schema_references(&schema_val);
+            if let Some(defs) = schema_val.get("$defs").and_then(Value::as_object) {
+                for r in refs {
+                    assert!(defs.contains_key(&r), "dangling $ref {r} in {}", tool.name);
+                }
+            } else {
+                assert!(refs.is_empty(), "dangling $ref {:?} in {}", refs, tool.name);
+            }
+            for ex in tool_examples(tool.name.as_ref()) {
+                let parsed: Request =
+                    serde_json::from_value(json!({"tool": tool.name.as_ref(), "arguments": ex}))
+                        .unwrap_or_else(|e| panic!("example for {} failed: {e}", tool.name));
+                let _ = parsed;
+            }
+        }
+        // All 54 historical tool names must remain accepted
+        let legacy_54 = [
+            "design_snapshot",
+            "design_read",
+            "design_edit",
+            "design_generation",
+            "design_measure",
+            "design_requests",
+            "runtime_diagnostics",
+            "alignment_check",
+            "experience_prepare",
+            "experience_apply",
+            "import_discover",
+            "import_prepare",
+            "project_promote",
+            "project_open",
+            "context_search",
+            "context_read",
+            "method_search",
+            "method_read",
+            "task_start",
+            "task_resume",
+            "task_list",
+            "task_checkpoint",
+            "task_revise",
+            "task_status",
+            "task_finish",
+            "changes_prepare",
+            "changes_apply",
+            "artifact_register",
+            "artifact_check",
+            "artifact_status",
+            "impact",
+            "change_impact",
+            "knowledge_health",
+            "capability_match",
+            "workbench_home",
+            "workbench_plugins",
+            "workbench_plugin_install",
+            "workbench_plugin_set_enabled",
+            "workbench_plugin_remove",
+            "workbench_plugin_call",
+            "workbench_plugin_tools",
+            "workbench_plugin_skill_read",
+            "workbench_requests",
+            "doc_read",
+            "doc_edit",
+            "doc_compile_contract",
+            "workbench_todo_create",
+            "workbench_todo_update",
+            "workbench_notification_action",
+            "workbench_message_add",
+            "workbench_protocol",
+            "project_adopt_scan",
+            "pm_tool_search",
+            "pm_tool_call",
+        ];
+        assert_eq!(legacy_54.len(), 54);
+        for name in legacy_54 {
+            assert!(is_known_tool(name), "legacy tool {name} not recognized");
+        }
+        // include_deprecated lists all 18 aliases
+        let search = tool_search(&ToolSearchInput {
+            names: None,
+            query: None,
+            category: None,
+            include_schema: None,
+            include_deprecated: Some(true),
+            limit: None,
+        })
+        .unwrap();
+        assert_eq!(search["total_tools"], 41);
+        assert_eq!(search["deprecated_aliases"].as_array().unwrap().len(), 18);
     }
 }

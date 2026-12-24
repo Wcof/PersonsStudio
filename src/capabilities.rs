@@ -30,6 +30,30 @@ pub struct MethodReference {
     pub content: String,
 }
 
+/// 12 个核心交付方法：检索同分或近分时优先排序，不删除任何已有方法。
+pub const CORE_METHOD_IDS: [&str; 12] = [
+    "prototype-plan",
+    "spec-plan",
+    "engineering-spec",
+    "review-spec",
+    "stories",
+    "process-flow",
+    "state-model",
+    "information-architecture",
+    "task-orchestration",
+    "workspace-setup",
+    "implementation-alignment",
+    "delivery-risk-review",
+];
+
+pub fn method_tier(id: &str) -> &'static str {
+    if CORE_METHOD_IDS.contains(&id) {
+        "core"
+    } else {
+        "extended"
+    }
+}
+
 /// 方法随二进制分发，正文只在指定读取时返回。
 pub fn catalog() -> StudioResult<Vec<MethodDescriptor>> {
     Ok(serde_json::from_str(include_str!(concat!(
@@ -96,11 +120,21 @@ pub fn search(query: &str, limit: usize) -> StudioResult<serde_json::Value> {
             }
         })
         .collect::<Vec<_>>();
-    matches.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.id.cmp(&right.1.id)));
+    matches.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| {
+                let left_core = CORE_METHOD_IDS.contains(&left.1.id.as_str());
+                let right_core = CORE_METHOD_IDS.contains(&right.1.id.as_str());
+                right_core.cmp(&left_core)
+            })
+            .then_with(|| left.1.id.cmp(&right.1.id))
+    });
     let total = matches.len();
     matches.truncate(limit);
     Ok(
-        serde_json::json!({"methods":matches.into_iter().map(|(score,method)|serde_json::json!({"id":method.id,"version":method.version,"module":method.module,"description":method.description,"inputs":method.inputs,"outputs":method.outputs,"capabilities":method.capabilities,"score":score})).collect::<Vec<_>>(),"total":total}),
+        serde_json::json!({"methods":matches.into_iter().map(|(score,method)|serde_json::json!({"id":method.id,"version":method.version,"module":method.module,"tier":method_tier(&method.id),"description":method.description,"inputs":method.inputs,"outputs":method.outputs,"capabilities":method.capabilities,"score":score})).collect::<Vec<_>>(),"total":total}),
     )
 }
 

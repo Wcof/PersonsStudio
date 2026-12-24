@@ -6,12 +6,18 @@ license: MIT
 
 # PM Studio
 
-共享 CLI/MCP **54** 工具：MCP 默认 **11 核心**，其余用 `pm_tool_search` 查书、`pm_tool_call` 调用（`tools/call` 仍全 54 名）。
+共享 CLI/MCP **41** 标准工具（MCP 默认 **10 核心**，其余用 `pm_tool_search` 查书、`pm_tool_call` 调用；**54 历史工具名**全部通过兼容别名继续受理）。
+
+## 过程自由、结果负责
+
+- 不限制 AI 的思考顺序、调研手段或编辑方式（原生文件读写与 `doc_edit`/`design_edit` 均可，唯不可破坏人类锁与受管状态）。
+- `task_start`/`task_checkpoint` 是**长程跨会话的可选账本**，不是强制过程打卡。
+- **快捷结果闭环**：无需重任务，可直接对交付物执行 `artifact_register` + `verify-browser.mjs` + `design_measure` + `artifact_check` + B 面人工签收。
 
 ## 双速路由
 
-- **⚡ 快速模式（`gate_mode: "fast"`，默认）**：直接写静态多页 HTML + CSS（可附 `canvas.json`）；**一页一个 `.html`**，主结构静态 HTML，不靠 JS `innerHTML`。不强制 task、调研、Playwright。局部改先 `change_impact` / `design_snapshot`；有 `--pm-locked` 或整轮回滚/实时光标才 `design_edit`。B 面：`workbench_requests` list→claim→改→complete。
-- **🔒 严格交付模式（`gate_mode: "strict"` 或用户要求正式评审/验收）**：`pm_tool_search(names:[...], include_schema:true)` 批量查书（≤12），`pm_tool_call` 调 `task_*`/`artifact_*`/`design_measure`，走完整四阶段、真实调研、浏览器实测与 `task_finish` 门禁。`studio-set-gate-mode` 仅本地 CLI。
+- **⚡ 快速模式（`gate_mode: "fast"`，默认）**：直接写静态多页 HTML + CSS（可附 `canvas.json`）；一页一 `.html`，主结构静态。局部改先 `change_impact`/`design_snapshot`；有 `--pm-locked` 或需整轮回滚/实时光标才 `design_edit`。B 面：`workbench_requests` list→claim→改→complete。
+- **🔒 严格模式（`gate_mode: "strict"` 或正式评审/验收）**：批量 `pm_tool_search(names:[...], include_schema:true)` 查书（≤12），走真实调研、浏览器实测、`artifact_check` 与签收门禁（可选 `task_*` 长程追踪）。`studio-set-gate-mode` 仅本地 CLI。
 
 快速模式禁读 `references/workflow.md` / `verification.md` / `design-reuse.md`。
 
@@ -24,15 +30,15 @@ license: MIT
 ## 高速路径与防爆仓
 
 - 开局看 `project_open(initialize:null)` 的只读 `summary`：`docs`、`prototype_dirs`、`pending_requests`、`active_tasks`。
-- **L0→L1→L2**：多端先建 feature-list.md（故事6列+功能8列）与 business-flow.md；按端先 doc_read(mode:"features", platform) 再 doc_read(mode:"slice", story_id/feature_id)；doc_read(mode:"flows") 读流程图。
-- **严禁对大 PRD 用原生 read_file 整篇通读**。先 `doc_read(mode:"outline")`→`section`；按页直接 `doc_read(mode:"slice", board:"<file>.html")`（可 `boards` / `rule_ids` / `include_global:false`）；`mode:"contract"` 同支持过滤。
-- `doc_edit` 改稿成功自动静默同步 `.rules.json`（`sync_contract:false` 跳过）；`changes_prepare(auto_apply:true)` 一步 M1 原子提交。
-- 画布：`design_read`→`design_edit`（`schema_version` 默认 1 可省；`change.action` 必填）；批量/直接写文件用 `design_generation` 报 `begin/update/end/cancel`。
-- 查书：`pm_tool_search(names:[...], include_schema:true)` 拿未折叠完整 Schema 与紧凑 JSON `examples`。
-- `method_read` 大参考先 `mode:"outline"`→`mode:"section"`（`heading` 或 `line_range`）；超 16,000 字符默认截 12,000（`truncated:true`+outline），`digest` 仍按全文。
-- `artifact_register(refresh_digests:true)` 用 `upsert_verification_cases` / `remove_verification_case_ids` 增量改单条用例，不读大 manifest；同传全量 `verification_cases` 报 `INVALID_INPUT`。
-- workbench_requests(action:"claim") 认领 handoff 时内联 handoff_content（≤16 KiB）；认领 kind:"canvas" 派单返回 current_file_hash/stale/target_context → design_edit(scope:"file", file_hashes)。
-- `artifact_status` 默认摘要；选择器用 `#id` / `[data-testid]`；默认 1920×1080，单页设计 + 整体总览同交。
+- **L0→L1→L2**：多端先建 feature-list/business-flow；按端 `doc_read(mode:"features", platform)`→`slice(story_id/feature_id)`；`flows` 读图。
+- **禁对大 PRD 整篇 `read_file`**：先 `doc_read(mode:"outline")`→`section`；按页 `slice(board:"<file>.html")`；`contract` 同支持过滤。
+- `doc_edit` 默认静默同步 `.rules.json`；`changes_prepare(auto_apply:true)` 一步原子提交。
+- 画布：`design_read`→`design_edit`（`change.action` 必填）；批量写文件用 `design_generation` 报 `begin/update/end/cancel`。
+- 查书：`pm_tool_search(names:[...], include_schema:true)` 拿完整 Schema 与 `examples`。
+- `method_read` 大参考先 `outline`→`section`（超 16k 默认截 12k，`digest` 仍按全文）。
+- `artifact_register(refresh_digests:true)` 用 `upsert_verification_cases` / `remove_verification_case_ids` 增量改用例。
+- `workbench_requests(claim)` 内联 `handoff_content`（≤16 KiB）；`kind:"canvas"` 返 hash/stale/target_context→`design_edit(scope:"file", file_hashes)`。
+- `artifact_status` 默认摘要；选择器用 `#id`/`[data-testid]`；默认 1920×1080，单页+总览同交。
 
 ## 红线
 

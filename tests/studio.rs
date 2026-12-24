@@ -1635,7 +1635,7 @@ fn cli_and_real_stdio_mcp_share_schemas_and_errors() {
     let listed: Value =
         serde_json::from_str(&receiver.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
     let listed_tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed_tools.len(), 11, "默认 MCP 只直出 11 个核心工具");
+    assert_eq!(listed_tools.len(), 10, "默认 MCP 只直出 10 个核心工具");
     assert_eq!(
         listed_tools.len(),
         api::mcp_tools(api::McpProfile::Core).unwrap().len()
@@ -4330,7 +4330,7 @@ fn v42_visual_rejects_duplicate_state_screenshots_and_boilerplate_reviews() {
 #[test]
 fn v42_human_signoff_approved_rejected_and_stale_on_artifact_change() {
     let tools = api::tools().unwrap();
-    assert_eq!(tools.len(), 54);
+    assert_eq!(tools.len(), 41);
     assert!(!tools.iter().any(|tool| tool.name.contains("signoff")));
     assert!(
         !tools
@@ -4911,7 +4911,7 @@ fn v46_project_adopt_scan_detects_source_axure_and_pm_docs_without_execution() {
 #[test]
 fn v48_tools_schema_is_compact_and_preserves_54_tools_and_trace() {
     let tools = api::tools().unwrap();
-    assert_eq!(tools.len(), 54);
+    assert_eq!(tools.len(), 41);
     let compact = serde_json::to_string(&tools).unwrap();
     assert!(
         compact.len() <= 34_000,
@@ -5400,12 +5400,12 @@ fn v48_mcp_profiles_are_core_11_full_54_and_catalog_partition_is_exact() {
         .map(|name| name.to_string())
         .collect();
     assert_eq!(core_names, expected);
-    assert_eq!(core.len(), 11);
+    assert_eq!(core.len(), 10);
     let core_bytes = serde_json::to_string(&core).unwrap().len();
-    assert!(core_bytes <= 9_500, "core tools compact JSON: {core_bytes}");
+    assert!(core_bytes <= 7_500, "core tools compact JSON: {core_bytes}");
 
     let full = api::mcp_tools(api::McpProfile::Full).unwrap();
-    assert_eq!(full.len(), 54);
+    assert_eq!(full.len(), 41);
     let full_bytes = serde_json::to_string(&full).unwrap().len();
     assert!(
         full_bytes <= 34_000,
@@ -5426,7 +5426,7 @@ fn v48_mcp_profiles_are_core_11_full_54_and_catalog_partition_is_exact() {
             catalog.push(name);
         }
     }
-    assert_eq!(catalog.len(), 43);
+    assert_eq!(catalog.len(), 31);
     let mut union: Vec<String> = core_names
         .iter()
         .cloned()
@@ -5436,21 +5436,22 @@ fn v48_mcp_profiles_are_core_11_full_54_and_catalog_partition_is_exact() {
     union.dedup();
     assert_eq!(
         union.len(),
-        54,
-        "core 11 + catalog 43 must cover all 54 exactly"
+        41,
+        "core 10 + catalog 31 must cover all 41 standard tools exactly"
     );
 
     for (category, count) in [
         ("delivery", 11),
-        ("knowledge", 15),
-        ("design", 3),
-        ("workbench", 14),
+        ("knowledge", 11),
+        ("design", 2),
+        ("workbench", 7),
     ] {
         let result = api::tool_search(&api::ToolSearchInput {
             names: None,
             query: None,
             category: Some(category.into()),
             include_schema: None,
+            include_deprecated: None,
             limit: None,
         })
         .unwrap();
@@ -5471,9 +5472,9 @@ fn v48_tool_search_and_call_are_connected_without_double_journaling() {
     let root = project.root();
 
     let empty = api::execute(root, "pm_tool_search", json!({})).unwrap();
-    assert_eq!(empty["total_tools"], 54);
-    assert_eq!(empty["matched"], 54);
-    assert_eq!(empty["names"].as_str().unwrap().split(' ').count(), 54);
+    assert_eq!(empty["total_tools"], 41);
+    assert_eq!(empty["matched"], 41);
+    assert_eq!(empty["names"].as_str().unwrap().split(' ').count(), 41);
     assert!(empty.get("tools").is_none());
     assert!(serde_json::to_vec(&empty).unwrap().len() <= 1500);
 
@@ -5677,12 +5678,12 @@ fn v481_collect_dangling_refs(value: &Value, defs: &Value, missing: &mut Vec<Str
 #[test]
 fn v481_schema_health_is_zero_dangling_zero_enum_damage_and_within_budget() {
     let all = api::tools().unwrap();
-    assert_eq!(all.len(), 54);
+    assert_eq!(all.len(), 41);
     let core = api::mcp_tools(api::McpProfile::Core).unwrap();
-    assert_eq!(core.len(), 11);
+    assert_eq!(core.len(), 10);
     let all_bytes = serde_json::to_string(&all).unwrap().len();
     let core_bytes = serde_json::to_string(&core).unwrap().len();
-    assert!(core_bytes <= 9_500, "core compact JSON {core_bytes}");
+    assert!(core_bytes <= 7_500, "core compact JSON {core_bytes}");
     assert!(all_bytes <= 34_000, "full compact JSON {all_bytes}");
     for tools in [&all, &core] {
         for tool in tools {
@@ -5772,7 +5773,8 @@ fn v481_schema_health_is_zero_dangling_zero_enum_damage_and_within_budget() {
                 "undo",
                 "redo",
                 "undo_group",
-                "accept_group"
+                "accept_group",
+                "compile_contract"
             ]),
         ),
         (
@@ -5986,7 +5988,12 @@ fn v481_tool_search_names_returns_full_schema_and_all_examples_deserialize() {
                     "artifact_register",
                     "artifact_check",
                     "changes_prepare",
-                    "doc_read"
+                    "doc_read",
+                    "workbench_todo",
+                    "workbench_inbox",
+                    "v1_import",
+                    "workbench_plugin_manage",
+                    "workbench_plugin_use"
                 ]
                 .contains(&tool.name.as_ref())
             );

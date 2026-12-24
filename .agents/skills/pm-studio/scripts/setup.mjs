@@ -136,17 +136,17 @@ function addHooks(target, generated) {
   }
 }
 
-const coreToolNames = ['project_open', 'change_impact', 'workbench_requests', 'doc_read', 'doc_edit', 'design_snapshot', 'design_read', 'design_edit', 'design_generation', 'pm_tool_search', 'pm_tool_call'];
+const coreToolNames = ['project_open', 'change_impact', 'workbench_requests', 'doc_read', 'doc_edit', 'design_snapshot', 'design_read', 'design_edit', 'pm_tool_search', 'pm_tool_call'];
 
-/** 先核对必需工具，再比较 CLI 全量 54 个工具名。 */
+/** 先核对必需工具，再比较 CLI 全量 41 个标准工具名。 */
 function toolNames(tools, channel) {
   if (!Array.isArray(tools) || tools.some(tool => typeof tool?.name !== 'string' || !tool.name.trim())) throw new Error(channel + ' 工具目录无效');
   const names = new Set(tools.map(tool => tool.name));
   if (names.size !== tools.length) throw new Error(channel + ' 工具名重复');
-  for (const name of ['project_open', 'method_search', 'method_read', 'artifact_check', 'task_finish', 'runtime_diagnostics', 'design_snapshot', 'design_generation', 'design_measure', 'workbench_home', 'workbench_plugins', 'workbench_protocol', 'workbench_plugin_tools', 'workbench_plugin_skill_read', 'workbench_requests', 'doc_read', 'doc_edit', 'doc_compile_contract', 'pm_tool_search', 'pm_tool_call']) {
+  for (const name of ['project_open', 'method_search', 'method_read', 'artifact_check', 'task_finish', 'runtime_diagnostics', 'design_snapshot', 'design_generation', 'design_measure', 'workbench_home', 'workbench_plugin_manage', 'workbench_plugin_use', 'workbench_todo', 'workbench_inbox', 'workbench_protocol', 'workbench_requests', 'v1_import', 'doc_read', 'doc_edit', 'pm_tool_search', 'pm_tool_call']) {
     if (!names.has(name)) throw new Error(channel + ' 缺少工具 ' + name);
   }
-  if (names.size !== 54) throw new Error(channel + ' 工具目录应为 54 个工具，实际 ' + names.size);
+  if (names.size !== 41) throw new Error(channel + ' 标准工具目录应为 41 个工具，实际 ' + names.size);
   return names;
 }
 
@@ -185,11 +185,11 @@ async function probeMcp(binary, root, cliNames) {
     await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pm-studio-setup', version: '1' } });
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
     const listed = await request('tools/list', {});
-    if (!Array.isArray(listed.tools) || listed.tools.length !== coreToolNames.length) throw new Error(`MCP 默认工具目录应为 11 个核心工具，实际 ${listed.tools?.length}`);
+    if (!Array.isArray(listed.tools) || listed.tools.length !== coreToolNames.length) throw new Error(`MCP 默认工具目录应为 10 个核心工具，实际 ${listed.tools?.length}`);
     const listedNames = new Set(listed.tools.map(tool => tool?.name));
-    if (listedNames.size !== coreToolNames.length || coreToolNames.some(name => !listedNames.has(name))) throw new Error('MCP 默认工具目录与 11 个核心工具集合不一致');
+    if (listedNames.size !== coreToolNames.length || coreToolNames.some(name => !listedNames.has(name))) throw new Error('MCP 默认工具目录与 10 个核心工具集合不一致');
     const coreBytes = Buffer.byteLength(JSON.stringify(listed.tools));
-    if (coreBytes > 9500) throw new Error(`MCP 默认工具目录紧凑 JSON 超过 9,500 B：${coreBytes}`);
+    if (coreBytes > 7500) throw new Error(`MCP 默认工具目录紧凑 JSON 超过 7,500 B：${coreBytes}`);
     const search = await request('tools/call', { name: 'pm_tool_search', arguments: { query: 'task_finish' } });
     if (search.isError) throw new Error('pm_tool_search 真实探活失败');
     let found;
@@ -201,6 +201,13 @@ async function probeMcp(binary, root, cliNames) {
     try { listedInventory = JSON.parse(inventory.content?.[0]?.text ?? ''); } catch { throw new Error('pm_tool_search 空查询返回不是有效 JSON'); }
     const inventoryNames = new Set(String(listedInventory.names ?? '').split(/\s+/).filter(Boolean));
     if (inventoryNames.size !== cliNames.size || [...cliNames].some(name => !inventoryNames.has(name))) throw new Error('CLI 与 MCP 工具目录不一致');
+    // 关键历史别名探活：确保兼容层未断开。
+    const deprecated = await request('tools/call', { name: 'pm_tool_search', arguments: { include_deprecated: true } });
+    if (deprecated.isError) throw new Error('pm_tool_search include_deprecated 探活失败');
+    const depBody = JSON.parse(deprecated.content?.[0]?.text ?? '{}');
+    if (!Array.isArray(depBody.deprecated_aliases) || depBody.deprecated_aliases.length < 18) throw new Error('隐藏兼容别名清单不完整');
+    const legacyPlugins = await request('tools/call', { name: 'workbench_plugins', arguments: {} });
+    if (legacyPlugins.isError) throw new Error('历史别名 workbench_plugins 探活失败');
     for (const [name, arguments_] of [['project_open', {}], ['method_search', { query: 'workspace', limit: 1 }], ['method_read', { id: 'workspace-setup' }], ['method_read', { id: 'prototype-plan', reference: 'canvas.md' }], ['method_read', { id: 'prototype-plan', reference: 'design-reuse.md' }], ['workbench_protocol', {}]]) {
       const response = await request('tools/call', { name, arguments: arguments_ });
       if (response.isError) throw new Error(`MCP 工具调用失败：${name}`);

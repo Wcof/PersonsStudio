@@ -128,8 +128,8 @@ fn v41_in_place_upgrade_preserves_business_data_and_reclaims_dead_setup_lock() {
         report["version"],
         format!("pm-studio {}", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(report["verification"]["tool_count"], 54);
-    assert_eq!(report["verification"]["mcp_core_tool_count"], 11);
+    assert_eq!(report["verification"]["tool_count"], 41);
+    assert_eq!(report["verification"]["mcp_core_tool_count"], 10);
     assert_eq!(report["verification"]["cli"], "passed");
     assert_eq!(report["verification"]["mcp"], "passed");
     assert_eq!(
