@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-当前源码与本机调试构建为 4.9.0：新增 Scrum 用户故事 × 多端功能清单与 business-flow 单源模板，`doc_read(mode:"features"/"slice"/"flows")` 与 `project_open` 紧凑 features/flows 摘要，B 面独立「清单」「流程」Tab 与画布选区「✨ 让 AI 改这里」直改气泡，`workbench_requests(claim)` 的 canvas 派单返回 `current_file_hash`/`stale`/`target_context`；全量 54 工具 0 悬空 `$ref`、0 枚举损坏，核心 11 紧凑 JSON 9,138 B、全量 54 30,807 B；`SKILL.md` 4,485 B + `workflow.md` 10,514 B。2026-12-24 已按 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md) 完成 Phase 0 干净基线、WP0 P0 硬伤止血与 WP1 B 面性能止血/生命周期闭环/L1 净度净化（含离线 sequenceDiagram），下一步从 WP2 开始。
+当前源码与本机调试构建为 4.9.0（已完成 v5.0.0 全部架构解耦与治理工作包 WP0→WP4）：MCP 默认直出 **10 核心工具**（紧凑 JSON **7,471 B** ≤ 7,500 B），标准 Catalog **41 工具** + **18 隐藏兼容别名**（全部 54 个历史工具名 100% 受理），0 悬空 `$ref`、0 枚举损坏；`pm_tool_search` 升级为完整描述 + 中文同义词分词排序（15/15 Top-1 命中）；`SKILL.md` 4,351 B + `workflow.md` 10,499 B = **14,850 B**（≤ 15,000 B），确立“过程自由、结果强校验”；巨型模块 `src/api` / `src/doc` / `src/workbench` 拆目录并下沉带 PID 锁的 `review_cart.rs`；Studio 前后端硬隔离（浏览器资产 0 处 `node:*` 导入）并拆分 `prd_view` / `verify_view` / `studio.css`；新增常驻 `studio-worker` IPC（`studio-project-summary` **4.9×**、`studio-review-cart read` **19.4×**）；上线 `scripts/check_architecture_guard.mjs` 架构守卫。详见 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md)。
 
 用 `./target/debug/pm-studio studio` 打开工作台，从「项目」进入已安装的项目。人的待办、Agent 任务和派单分别记录进度。工作台通过插件提供概览、调研、清单、流程、文档、原型和验收入口，执行记录在「引擎 / 调试」。详见 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。
 

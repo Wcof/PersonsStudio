@@ -4,6 +4,15 @@ PM Studio 4.9.0 是标准产品经理工作台：在现有 Agent 宿主中研讨
 
 [安装与接入](INSTALL.md) · [3.0 工作台设计](docs/pm-studio-v3-design.md) · [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md) · [内置画布](.agents/skills/pm-studio/references/canvas.md) · [方法目录](methods/README.md) · [2.0 完整设计](docs/pm-studio-v2-design.md) · [A 面与 B 面架构](docs/pm-studio-architecture.html#architecture) · [当前进度](ROADMAP.md) · [English](README.en.md)
 
+## 5.0 架构解耦、过程自由结果强校验与工具面平衡治理
+
+按 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md) 完成 WP0→WP4：
+
+- **工具面平衡精简**：MCP 默认直出 **10 个核心工具**（紧凑 JSON **7,471 B**），标准 Catalog **41 个工具** + **18 个隐藏兼容别名**（全部 54 个历史工具名 100% 受理），12 个核心方法标 `core` tier 优先排序；`pm_tool_search` 支持中文分词与同义词（15/15 Top-1 命中）。
+- **过程自由、结果强校验**：`task_*` 明确为长程跨会话可选账本，允许无重任务直接走结果校验闭环，同时保持浏览器实测、规则一致、证据诚实、人类锁与独立签收门禁不降级。
+- **模块化拆分与性能**：拆分 `src/api/`、`src/doc/`、`src/workbench/`、`prd_view`、`verify_view`、`studio.css`；`review-cart` 下沉至 Rust PID 带锁存储；Studio 前后端硬隔离（浏览器资产 0 处 `node:*` 导入）；引入常驻 `studio-worker`（`studio-project-summary` **4.9×**、`studio-review-cart read` **19.4×** 提速）。
+- **架构守卫**：新增 `node scripts/check_architecture_guard.mjs` 强制校验文件体量棘轮、Runtime 硬隔离与 L1 净度；根目录 V1 资产（`skills/`、`hooks/post_generation.py`、`修改说明.md`）保持只读迁移基线状态。
+
 ## 4.9.0 Scrum 用户故事 × 多端功能清单、独立流程视图与画布选区直改
 
 按 [4.9.0 实施方案](docs/pm-studio-v4-9-stories-features-flows-and-canvas-pick-plan.md) 完成 WP0→WP5：

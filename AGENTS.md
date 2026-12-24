@@ -36,7 +36,15 @@
 
 ## V1 迁移基线
 
-以下规则用于尚在迁移中的 V1 方法和检查。迁移一项能力时同步调用方、测试和文档，正式路径通过验收后退役该项旧入口。历史基线的业务过程位于各 Skill 的 `SKILL.md`，回归命令见 [CI 工作流](.github/workflows/ci.yml)。
+以下规则用于尚在迁移中的 V1 方法和检查。`skills/`、`hooks/post_generation.py` 与 `修改说明.md` 等根目录 V1 资产保持**只读迁移基线**状态（不删除、不破坏既有 Python 35 项回归测试）。迁移一项能力时同步调用方、测试和文档，正式路径通过验收后退役该项旧入口。历史基线的业务过程位于各 Skill 的 `SKILL.md`，回归命令见 [CI 工作流](.github/workflows/ci.yml)。
+
+## 5.0 架构解耦与守卫规范
+
+1. **四层单向依赖**：`L0 领域真值核心`（`workspace / workflow / knowledge / delivery / memory / capabilities / design / doc / workbench`）← `L1 应用编排与门面`（`src/api/* / src/studio.rs / src/studio_worker.rs`）← `L2 传输与宿主适配`（`src/mcp.rs / src/main.rs / src/studio/server.mjs / core_client.mjs / hook.mjs`）← `L3 表现与交互层`（`src/studio/*.mjs / src/canvas/* / CSS`）。
+2. **Runtime 硬隔离**：浏览器下发资产（`src/studio/server.mjs` 的 `assets` 表）严禁导入任何 `node:*` 模块；`plugin_frame.mjs` 与 `canvas_host.mjs` 永久物理分离。
+3. **文件体量红线与棘轮白名单**：Rust 领域模块 ≤ 800 行、Rust 门面/入口 ≤ 600 行、JS ≤ 700 行、CSS ≤ 900 行；存量超标文件登记于 `scripts/check_architecture_guard.mjs` 棘轮白名单（只允许减少，禁止突破上限）。
+4. **过程自由、结果强校验**：`task_*` 为长程跨会话可选账本，允许无重任务直接走结果校验闭环；结果侧红线（浏览器实测、规则一致、证据诚实、人类锁与独立 `human_signoff`）不降级。
+5. **三方契约联动与 L1 净度**：官方模板 ↔ B 面解析器 ↔ A 面门禁由同一份真实模板驱动测试；L1 默认界面禁止裸露 MCP 工具名、内部路径与工程术语；交付前执行 `node scripts/check_architecture_guard.mjs`。
 
 仅在维护 V1 迁移基线时沿用原有 PMContext 分片约定。持久化内容只含结构化结果，已冻结分片的局部冲突通过 `/pm-conflict-resolver` 处理。历史约定见 [宿主与 Skill 边界](docs/adr/0009-harness-skill-boundary.md)。
 

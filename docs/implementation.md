@@ -2,16 +2,18 @@
 
 用户于 2026-12-03 确认 D2 并授权开发、项目改名和 GitHub 仓库改名。2.0 开发基线为 `4e87e95cf15355561a84b108ea9ebae860437ee7`。开发采用 Repository Quality Guard 0.22.6 的 normal 模式，默认 Profile。
 
-## 4.9 架构与写入职责
+## 5.0（过渡包版本 4.9.0）架构与写入职责
 
-[架构图](pm-studio-architecture.html#architecture) 展示宿主与工作台共用项目的过程。[领域术语](../CONTEXT.md) 区分 A 面的读取范围与 B 面的展示层级。工作台通过 `src/workbench.rs` 的插件声明和 `src/studio/slots.mjs` 渲染项目入口。`src/studio/projects.mjs` 将界面请求交给本地核心。
+[架构图](pm-studio-architecture.html#architecture) 展示宿主与工作台共用项目的过程。[领域术语](../CONTEXT.md) 区分 A 面的读取范围与 B 面的展示层级。工作台通过 `src/workbench/` 的插件声明和 `src/studio/slots.mjs` 渲染项目入口。`src/studio/projects.mjs` 经 `src/studio/core_client.mjs` 将界面请求交给常驻 `src/studio_worker.rs`。
 
 | 操作 | 实现入口 | 校验与结果 |
 | --- | --- | --- |
-| 编辑文档、清单与流程 | `src/doc.rs`、`src/workspace.rs` | M1 核对版本，提交正文、可同步规则与编辑历史。清单和流程按打开编辑器时的摘要校验。 |
+| 编辑文档、清单与流程 | `src/doc/`、`src/workspace.rs` | M1 核对版本，提交正文、可同步规则与编辑历史。清单和流程按打开编辑器时的摘要校验。 |
 | 修改画布 | `src/design.rs`、`src/canvas/project.mjs` | M7 画布事务检查修订和指纹或文件摘要。宿主在快速模式直接写静态页面的范围见 [任务协议](../.agents/skills/pm-studio/references/workflow.md)。 |
-| 移交评审意见 | `src/studio/review_cart.mjs`、`src/canvas/studio.mjs`、`src/workbench/requests.rs` | 批量打包和选区直派都进入派单队列。宿主认领画布派单时核对文件摘要和过期标记。 |
+| 移交评审意见 | `src/studio/review_cart.mjs`、`src/workbench/review_cart.rs`、`src/canvas/studio.mjs`、`src/workbench/requests.rs` | 变更篮由 Rust 带 PID 锁持久化与打包；批量打包和选区直派都进入派单队列。宿主认领画布派单时核对文件摘要和过期标记。 |
 | 核对交付 | `src/delivery.rs`、`src/delivery/verification.rs`、`src/delivery/signoff.rs` | M4 核对产物和证据。人工签收通过 M1 写入 `signoffs/`，按登记的产物摘要判定是否过期。M2 独立检查任务完成条件。 |
+
+> 根目录 V1 历史资产（`skills/`、`hooks/post_generation.py`、`修改说明.md`）保持只读迁移基线状态，保留既有 Python 35 项回归测试。架构守卫由 `node scripts/check_architecture_guard.mjs` 执行。
 
 ### 人工签收和当前文件的版本
 
