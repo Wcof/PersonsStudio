@@ -555,3 +555,53 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+test('v5.0 WP0.5: 工作台首页无示例假数据，wb-grid 在 1440×900 与 390×844 自然铺满无横向溢出', { timeout: 60000 }, async (t) => {
+  const { studio, home, root } = await start(t);
+  install(root, '商城');
+  write(path.join(home, 'recent.json'), { version: 1, paths: [root] });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(studio);
+    await page.getByRole('heading', { name: '工作台' }).waitFor();
+    await page.locator('.wb-grid').waitFor();
+    assert.equal(await page.locator('.wb-mock, .wb-bars, .wb-bar').count(), 0);
+    const gridText = await page.locator('.wb-grid').innerText();
+    for (const fake of ['今日安排', '每周节奏', '示例数据']) assert.equal(gridText.includes(fake), false);
+    const layout = await page.evaluate(() => {
+      const grid = document.querySelector('.wb-grid');
+      const rect = grid.getBoundingClientRect();
+      const rows = new Map();
+      for (const child of grid.children) {
+        if (!child.getClientRects().length) continue;
+        const r = child.getBoundingClientRect();
+        const key = Math.round(r.top);
+        const prev = rows.get(key) || { left: r.left, right: r.right };
+        prev.left = Math.min(prev.left, r.left);
+        prev.right = Math.max(prev.right, r.right);
+        rows.set(key, prev);
+      }
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        gridLeft: rect.left,
+        gridRight: rect.right,
+        rows: [...rows.values()],
+      };
+    });
+    assert.ok(layout.scrollWidth <= layout.innerWidth, `${viewport.width}: ${layout.scrollWidth} > ${layout.innerWidth}`);
+    assert.ok(layout.rows.length >= 3);
+    for (const row of layout.rows) {
+      assert.ok(Math.abs(row.right - layout.gridRight) <= 1.5, `${viewport.width}: row right ${row.right} vs ${layout.gridRight}`);
+      assert.ok(Math.abs(row.left - layout.gridLeft) <= 1.5, `${viewport.width}: row left ${row.left} vs ${layout.gridLeft}`);
+    }
+  }
+  assert.deepEqual(errors, []);
+});

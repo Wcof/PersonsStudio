@@ -140,10 +140,14 @@ pub(crate) fn prd_template_diagnostics_for(
     if !matches!(template.as_str(), "prd-feature" | "prd-full") {
         return Ok(Vec::new());
     }
-    let bindings: BTreeSet<String> = crate::doc::board_bindings(text)
-        .into_iter()
-        .map(|value| value.rsplit('/').next().unwrap_or(&value).to_owned())
-        .collect();
+    let mut bindings = BTreeSet::new();
+    for value in crate::doc::board_bindings(text) {
+        let normalized = value.trim_start_matches("./").to_ascii_lowercase();
+        if let Some(base) = normalized.rsplit('/').next() {
+            bindings.insert(base.to_owned());
+        }
+        bindings.insert(normalized);
+    }
     let mut missing = BTreeSet::new();
     let mut prototypes = Vec::new();
     for file in workspace.files(&workspace.data_path("manifests"))? {
@@ -162,31 +166,33 @@ pub(crate) fn prd_template_diagnostics_for(
             prototypes.push(manifest);
         }
     }
-    if let Some(extra) = extra {
+    if let Some(extra) = extra
+        && extra.kind == ArtifactKind::Prototype
+    {
+        prototypes.retain(|manifest| manifest.id != extra.id);
         prototypes.push(extra.clone());
     }
     for manifest in prototypes {
-        let mut candidates = BTreeSet::new();
-        for (page, page_path) in &manifest.prototype_pages {
-            candidates.insert(
-                page_path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(page_path)
-                    .to_ascii_lowercase(),
-            );
-            candidates.insert(format!("{}.html", page.to_ascii_lowercase()));
-        }
-        if candidates.is_empty()
-            && let Some(plan) = manifest.prototype_plan.as_ref()
-        {
-            for page in &plan.pages {
-                candidates.insert(format!("{}.html", page.id.to_ascii_lowercase()));
+        if manifest.prototype_pages.is_empty() {
+            if let Some(plan) = manifest.prototype_plan.as_ref() {
+                for page in &plan.pages {
+                    let candidate = format!("{}.html", page.id.to_ascii_lowercase());
+                    if !bindings.contains(&candidate) {
+                        missing.insert(candidate);
+                    }
+                }
             }
+            continue;
         }
-        for candidate in candidates {
-            if !bindings.contains(&candidate) {
-                missing.insert(candidate);
+        for (page, page_path) in &manifest.prototype_pages {
+            let canonical = page_path.rsplit('/').next().unwrap_or(page_path);
+            let normalized = page_path.trim_start_matches("./").to_ascii_lowercase();
+            let alias = format!("{}.html", page.to_ascii_lowercase());
+            let matched = bindings.contains(&normalized)
+                || bindings.contains(&canonical.to_ascii_lowercase())
+                || bindings.contains(&alias);
+            if !matched {
+                missing.insert(canonical.to_owned());
             }
         }
     }

@@ -1564,84 +1564,6 @@ textarea {
   flex-direction: column;
   gap: 12px;
 }
-.wb-mock {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-.wb-mock-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid #e8ecf4;
-  border-radius: 10px;
-  background: #fafbfe;
-  min-width: 0;
-}
-.wb-mock-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.wb-mock-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 13px;
-}
-.wb-mock-list li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.wb-mock-time {
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-.wb-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  height: 78px;
-  padding-top: 6px;
-}
-.wb-bar {
-  flex: 1;
-  border-radius: 5px 5px 2px 2px;
-  background: #dfe5ff;
-  min-height: 8px;
-}
-.wb-bar.b4,
-.wb-bar.b5 {
-  background: #9aa7ee;
-}
-.wb-bar.b1 {
-  height: 38%;
-}
-.wb-bar.b2 {
-  height: 62%;
-}
-.wb-bar.b3 {
-  height: 46%;
-}
-.wb-bar.b4 {
-  height: 78%;
-}
-.wb-bar.b5 {
-  height: 58%;
-}
-.wb-bar.b6 {
-  height: 32%;
-}
-.wb-bar.b7 {
-  height: 22%;
-}
 .wb-project-row {
   display: flex;
   align-items: center;
@@ -1719,9 +1641,6 @@ textarea {
   .wb-todo-form,
   .wb-install {
     flex-wrap: wrap;
-  }
-  .wb-mock {
-    grid-template-columns: 1fr;
   }
 }
 /* 任务记录与执行流程 */

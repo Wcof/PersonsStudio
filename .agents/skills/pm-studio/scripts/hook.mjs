@@ -65,8 +65,9 @@ function countPendingRequests(root) {
   }
 }
 
-function findActiveFullDeliveryTasks(root) {
-  const ids = [];
+/** 只读语义快照：状态/修订/阶段是唯一判据，mtime 不参与，避免无关读取引发误判。 */
+function snapshotFullDeliveryTasks(root) {
+  const snapshot = {};
   try {
     const directory = path.join(root, '.pm-studio/runs');
     for (const name of fs.readdirSync(directory)) {
@@ -76,12 +77,18 @@ function findActiveFullDeliveryTasks(root) {
         const stat = fs.lstatSync(file);
         if (!stat.isFile() || stat.size > 4 * 1024 * 1024) continue;
         const task = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (task?.status === 'running' && (task.contract?.change_tier ?? 'full_delivery') === 'full_delivery')
-          ids.push(typeof task.id === 'string' ? task.id : name.slice(0, -5));
+        if (!task || (task.contract?.change_tier ?? 'full_delivery') !== 'full_delivery') continue;
+        const id = typeof task.id === 'string' ? task.id : name.slice(0, -5);
+        snapshot[id] = { status: task.status, revision: task.revision, stage: task.stage };
       } catch { /* 非 JSON 或损坏文件静默跳过 */ }
     }
   } catch { /* 还没有运行目录 */ }
-  return ids;
+  return snapshot;
+}
+
+function changedFullDeliveryTaskIds(snapshot, baseline) {
+  const previous = baseline && typeof baseline === 'object' && !Array.isArray(baseline) ? baseline : {};
+  return Object.keys(snapshot).filter((id) => JSON.stringify(snapshot[id]) !== JSON.stringify(previous[id]));
 }
 
 function readState(file) {
@@ -223,19 +230,23 @@ async function main() {
     const pendingCount = countPendingRequests(root);
     const previousPending = Number.isSafeInteger(state?.pending_count) ? state.pending_count : 0;
     if (gateMode === 'fast') {
-      const activeFull = findActiveFullDeliveryTasks(root);
-      // L0 零打扰：非首轮、模式未变、无新增变更篮、无活跃 full_delivery —— 0 子进程、{} 退出。
-      if (state && state.mode === 'fast' && pendingCount <= previousPending && activeFull.length === 0) {
-        // 待处理从 1 清空到 0 时静默原子写回；否则下一次再新增为 1 会因旧 pending_count=1 被误判为未增长。
-        if (pendingCount < previousPending) save(file, { ...state, pending_count: pendingCount });
+      const fullTasks = snapshotFullDeliveryTasks(root);
+      const previousFullTasks = state?.mode === 'fast' && state.full_tasks && typeof state.full_tasks === 'object' ? state.full_tasks : {};
+      const changedRunning = changedFullDeliveryTaskIds(fullTasks, previousFullTasks).filter((id) => fullTasks[id].status === 'running');
+      // L0 零打扰：非首轮、模式未变、无新增变更篮、无本轮新增/变更的 running full_delivery —— 0 子进程、{} 退出。
+      if (state && state.mode === 'fast' && pendingCount <= previousPending && changedRunning.length === 0) {
+        // 静默路径也必须把本轮真实起点写回（快照或待处理数有变化时），保证下一轮 Stop 的对比基准正确。
+        if (pendingCount !== previousPending || JSON.stringify(fullTasks) !== JSON.stringify(previousFullTasks))
+          save(file, { ...state, pending_count: pendingCount, full_tasks: fullTasks });
         console.log('{}');
         return;
       }
       // L1 轻指针：首轮 / 模式切换 / 新增待处理派单；不调用 inspect 扫历史任务。
-      save(file, { mode: 'fast', announced: true, pending_count: pendingCount, tasks: null, failures: 0, fingerprint: '' });
+      save(file, { mode: 'fast', announced: true, pending_count: pendingCount, tasks: null, full_tasks: fullTasks, failures: 0, fingerprint: '' });
       observe('success', 'none', 0);
       let line = `[PM Studio · 快速迭代模式] 原型/PRD/产品迭代路由见 ${path.join(root, '.agents/skills/pm-studio/SKILL.md')}；日常改图直写静态多页 HTML 或用 design_edit，不强制重流程。`;
       if (pendingCount > 0) line += ` 工作台有 ${pendingCount} 条待处理变更篮派单，如需处理请调 workbench_requests(action:"list")。`;
+      if (changedRunning.length) line += ` 本轮新增或变更的 full_delivery 任务：${changedRunning.join('、')}；请按合同推进，完成后任务仍需通过 task_finish 与产物校验。`;
       console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: line } }));
       return;
     }
@@ -253,12 +264,14 @@ async function main() {
   }
 
   if (gateMode === 'fast') {
-    // 只检查本轮仍活跃的 full_delivery 任务；历史已完成任务绝不再拦截日常改图。
-    const active = findActiveFullDeliveryTasks(root);
-    if (!active.length) { console.log('{}'); return; }
-    stopState = { file, baseline: state ?? { mode: 'fast', announced: true, pending_count: 0, tasks: null, failures: 0, fingerprint: '' } };
+    // 只检查本轮新建或 status/revision/stage 发生变化的 full_delivery 任务；历史遗留未触碰的记录不再阻断。
+    const fullTasks = snapshotFullDeliveryTasks(root);
+    const previousFullTasks = state?.mode === 'fast' && state.full_tasks && typeof state.full_tasks === 'object' ? state.full_tasks : {};
+    const changed = changedFullDeliveryTaskIds(fullTasks, previousFullTasks);
+    if (!changed.length) { console.log('{}'); return; }
+    stopState = { file, baseline: state ?? { mode: 'fast', announced: true, pending_count: 0, tasks: null, full_tasks: previousFullTasks, failures: 0, fingerprint: '' } };
     if (!Number.isSafeInteger(stopState.baseline.failures) || stopState.baseline.failures < 0) stopState.baseline.failures = 0;
-    const current = inspect(active);
+    const current = inspect(changed);
     const issues = Object.values(current).flatMap(task => task.issues);
     if (!issues.length) { observe('success', 'allow'); console.log('{}'); return; }
     reportStopFailure(summarizeIssues(issues), 'CHECK_FAILED', issues.length);

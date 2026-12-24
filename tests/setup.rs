@@ -1742,3 +1742,116 @@ fn v481_fast_pending_count_decrease_is_silently_saved_and_next_increase_reannoun
         .to_owned();
     assert!(again.contains("1 条待处理变更篮派单"));
 }
+
+fn hook_state_json(root: &Path) -> Value {
+    let mut states = fs::read_dir(root.join(".pm-studio/runtime/hook-state"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.path()).unwrap()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(states.len(), 1);
+    states.remove(0)
+}
+
+#[test]
+fn v50_wp04_fast_hook_legacy_running_task_is_silent_and_snapshot_refreshed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    mutate(
+        root,
+        "task_start",
+        json!({"id":"legacy-running","contract":{"goal":"旧遗留任务","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
+    );
+    let task: Value = serde_json::from_slice(
+        &fs::read(root.join(".pm-studio/runs/legacy-running.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(task["status"], "running");
+    assert!(task["contract"].get("change_tier").is_none());
+
+    // 首轮轻提示记录本轮起点快照，并在提示中列出新增的 running full_delivery 任务 ID。
+    let first = hook(root, "codex", "UserPromptSubmit");
+    let line = first["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(line.contains("legacy-running"));
+    let state = hook_state_json(root);
+    assert_eq!(state["full_tasks"]["legacy-running"]["status"], "running");
+    assert_eq!(state["full_tasks"]["legacy-running"]["revision"], 1);
+    assert_eq!(
+        state["full_tasks"]["legacy-running"]["stage"],
+        task["stage"]
+    );
+
+    // 之后连续两轮 UserPromptSubmit 静默，快照仍是同一份本轮起点。
+    assert_eq!(hook(root, "codex", "UserPromptSubmit"), json!({}));
+    assert_eq!(hook(root, "codex", "UserPromptSubmit"), json!({}));
+    assert_eq!(
+        hook_state_json(root)["full_tasks"]["legacy-running"]["status"],
+        "running"
+    );
+    // 历史遗留、本轮未触碰的 running 任务不再阻断 Stop。
+    assert_eq!(hook(root, "codex", "Stop"), json!({}));
+}
+
+#[test]
+fn v50_wp04_fast_hook_blocks_new_running_full_delivery_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    assert!(hook(root, "codex", "UserPromptSubmit")["hookSpecificOutput"].is_object());
+    mutate(
+        root,
+        "task_start",
+        json!({"id":"fresh-running","contract":{"goal":"本轮新任务","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
+    );
+    let blocked = hook(root, "codex", "Stop");
+    assert_eq!(blocked["decision"], "block");
+    let reason = blocked["reason"].as_str().unwrap();
+    assert!(reason.contains("fresh-running"));
+    assert!(reason.contains("尚未完成"));
+}
+
+#[test]
+fn v50_wp04_fast_hook_blocks_completed_task_with_invalid_artifact_this_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    assert!(hook(root, "codex", "UserPromptSubmit")["hookSpecificOutput"].is_object());
+    mutate(
+        root,
+        "task_start",
+        json!({"id":"stale-done","contract":{"goal":"本轮完成但产物失效","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":["spec"],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
+    );
+    let task_path = root.join(".pm-studio/runs/stale-done.json");
+    let mut task: Value = serde_json::from_slice(&fs::read(&task_path).unwrap()).unwrap();
+    task["status"] = json!("completed");
+    task["revision"] = json!(task["revision"].as_u64().unwrap() + 1);
+    fs::write(&task_path, serde_json::to_vec(&task).unwrap()).unwrap();
+    let blocked = hook(root, "codex", "Stop");
+    assert_eq!(blocked["decision"], "block");
+    let reason = blocked["reason"].as_str().unwrap();
+    assert!(reason.contains("spec"));
+    assert!(reason.contains("ARTIFACT_UNREGISTERED"));
+}
+
+#[test]
+fn v50_wp04_fast_hook_allows_waiting_input_after_new_task_this_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(setup(root).status.success());
+    assert!(hook(root, "codex", "UserPromptSubmit")["hookSpecificOutput"].is_object());
+    mutate(
+        root,
+        "task_start",
+        json!({"id":"waiting-task","contract":{"goal":"本轮等待任务","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
+    );
+    mutate(
+        root,
+        "task_status",
+        json!({"id":"waiting-task","task_revision":1,"status":"waiting_input","reason":"等待用户确认范围"}),
+    );
+    assert_eq!(hook(root, "codex", "Stop"), json!({}));
+}

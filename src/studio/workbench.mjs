@@ -304,44 +304,6 @@ function pluginsPanel(home, handlers) {
   ];
 }
 
-function mockPanel() {
-  return card(
-    '自定义区域',
-    '示例',
-    'span-5',
-    small('以下为示例数据，用于展示后续插件卡片与个人自定义区域；接入后由协议约束规范。'),
-    el(
-      'div',
-      'wb-mock',
-      el(
-        'div',
-        'wb-mock-box',
-        box('wb-mock-head', el('strong', '', '今日安排'), chip('示例')),
-        el(
-          'ul',
-          'wb-mock-list',
-          el('li', '', el('span', 'wb-mock-time', '09:30'), '需求评审'),
-          el('li', '', el('span', 'wb-mock-time', '14:00'), '用户访谈'),
-          el('li', '', el('span', 'wb-mock-time', '16:30'), '交付复核'),
-        ),
-      ),
-      el(
-        'div',
-        'wb-mock-box',
-        box('wb-mock-head', el('strong', '', '本周节奏'), chip('示例')),
-        el(
-          'div',
-          'wb-bars',
-          ...[38, 62, 46, 78, 58, 32, 22].map((_, index) =>
-            el('span', 'wb-bar b' + (index + 1)),
-          ),
-        ),
-        small('示例数据，后续由日程/统计插件提供'),
-      ),
-    ),
-  );
-}
-
 function dispatchBar(home, handlers) {
   const project = el(
     'select',
@@ -613,7 +575,7 @@ export function workbenchView(home, handlers) {
   const projectCard = card(
     '项目',
     projects.length,
-    'span-7',
+    'span-12',
     box(
       'heading',
       small('保留原有项目、任务、文档与原型能力。'),
@@ -667,7 +629,6 @@ export function workbenchView(home, handlers) {
         todoCard,
         taskCard,
         projectCard,
-        mockPanel(),
         metricsMore,
         pluginsFold,
       ),

@@ -1548,3 +1548,90 @@ fn document_rejects_invalid_history_and_stale_rows_before_overwriting() {
     .unwrap();
     assert_eq!(ws.commit(request).unwrap_err().code, "PATH_REJECTED");
 }
+
+#[test]
+fn v50_wp02_prd_template_board_alias_matching_and_extra_dedup() {
+    let project = DocProject::new();
+    let template = PRD.replacen(
+        "doc_id: prd-auth-v1",
+        "doc_id: prd-auth-v1\ntemplate: prd-feature",
+        1,
+    );
+    let bound = template.replacen(
+        "## 背景\n",
+        "## 背景\n\n<!-- pm:board=Index.html -->\n\n<!-- pm:board=detail.html -->\n",
+        1,
+    );
+    project.write("pm/artifacts/prd-template.md", &bound);
+    let pages = json!({
+        "home": "pm/artifacts/proto/index.html",
+        "detail": "pm/artifacts/proto/detail.html"
+    });
+    project.write(
+        "pm/manifests/proto.json",
+        &json!({"schema_version":3,"id":"proto","kind":"prototype","path":"pm/artifacts/proto/index.html",
+            "input_digests":{}, "artifact_digest":"0".repeat(64), "required_checks":[], "reports":[],
+            "prototype_pages": pages})
+        .to_string(),
+    );
+    let workspace = Workspace::open(project.root()).unwrap();
+    let board_missing = |diagnostics: Vec<Value>| -> Vec<String> {
+        diagnostics
+            .iter()
+            .filter(|item| item["code"] == "PRD_BOARD_UNBOUND")
+            .filter_map(|item| item["file"].as_str().map(str::to_owned))
+            .collect()
+    };
+
+    // ① 大小写不敏感的别名：Index.html 命中 page_path 的 basename index.html。
+    let diagnostics =
+        pm_studio::delivery::prd_template_diagnostics(&workspace, "pm/artifacts/prd-template.md")
+            .unwrap();
+    assert!(
+        diagnostics.is_empty(),
+        "{}",
+        serde_json::Value::Array(diagnostics)
+    );
+
+    // ② 删掉 Index.html 注释，只报真实文件名 index.html，不报 page 别名 home.html。
+    let unbound = bound.replacen("<!-- pm:board=Index.html -->\n\n", "", 1);
+    project.write("pm/artifacts/prd-template.md", &unbound);
+    let diagnostics =
+        pm_studio::delivery::prd_template_diagnostics(&workspace, "pm/artifacts/prd-template.md")
+            .unwrap();
+    let missing = board_missing(diagnostics);
+    assert_eq!(missing, vec!["index.html".to_owned()]);
+    assert!(!missing.iter().any(|item| item == "home.html"));
+
+    // ③ 磁盘旧清单仍含已删除的 legacy.html，同 id extra 重登记后不再报它缺失。
+    project.write(
+        "pm/manifests/proto.json",
+        &json!({"schema_version":3,"id":"proto","kind":"prototype","path":"pm/artifacts/proto/index.html",
+            "input_digests":{}, "artifact_digest":"0".repeat(64), "required_checks":[], "reports":[],
+            "prototype_pages": {"legacy":"pm/artifacts/proto/legacy.html","home":"pm/artifacts/proto/index.html","detail":"pm/artifacts/proto/detail.html"}})
+        .to_string(),
+    );
+    project.write("pm/artifacts/prd-template.md", &bound);
+    let stale =
+        pm_studio::delivery::prd_template_diagnostics(&workspace, "pm/artifacts/prd-template.md")
+            .unwrap();
+    assert_eq!(board_missing(stale), vec!["legacy.html".to_owned()]);
+
+    let extra: pm_studio::delivery::ArtifactManifest = serde_json::from_value(json!({
+        "schema_version":3, "id":"proto", "kind":"prototype", "path":"pm/artifacts/proto/index.html",
+        "input_digests":{}, "artifact_digest":"0".repeat(64), "required_checks":[], "reports":[],
+        "prototype_pages": pages
+    }))
+    .unwrap();
+    let refreshed = pm_studio::delivery::prd_template_diagnostics_with_extra(
+        &workspace,
+        "pm/artifacts/prd-template.md",
+        &extra,
+    )
+    .unwrap();
+    assert!(
+        refreshed.is_empty(),
+        "{}",
+        serde_json::Value::Array(refreshed)
+    );
+}

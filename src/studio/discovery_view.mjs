@@ -218,16 +218,18 @@ export function parseDecisionOptions(record) {
   const options = [];
   for (const raw of lines) {
     const line = raw.replace(/^[\s>*#-]+/, '').trim();
-    const match = /^(?:方案\s*)?([A-D])\s*[：:、.\）)]\s*(.+)$/.exec(line);
-    if (match && match[2].trim().length > 1) {
+    const match = /^(?:方案\s*)?([A-D])(?:\s*[（(]([^）)]*)[）)])?\s*[：:、.\）)]\s*(.+)$/.exec(line);
+    if (match && match[3].trim().length > 1) {
       options.push({
         value: match[1],
         title: `方案 ${match[1]}`,
-        description: match[2].trim(),
-        recommended: false,
+        description: match[3].trim(),
+        recommended: Boolean(match[2]?.includes('推荐')),
       });
     }
   }
+  // 括号标注优先：选项自身注明「推荐」时不再读正文，避免正文里提到的其它方案名改变推荐项。
+  if (options.some((option) => option.recommended)) return options;
   let recommended = '';
   const rec = /推荐(?:方案|选项)?[^\n]{0,16}?方案\s*([A-D])/.exec(body);
   if (rec) recommended = rec[1];
@@ -236,7 +238,6 @@ export function parseDecisionOptions(record) {
     recommended = line?.match(/方案\s*([A-D])/)?.[1] || '';
   }
   for (const option of options) option.recommended = option.value === recommended;
-  if (recommended && options.length && !options.some((item) => item.recommended)) options[0].recommended = true;
   return options;
 }
 

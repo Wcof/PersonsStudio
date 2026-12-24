@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { FALLBACK_PROJECT_TABS, projectTabs, engineViews } from '../src/studio/slots.mjs';
 import { handoffRequestId, handoffPrompt } from '../src/studio/handoff_bar.mjs';
 import { resolveBoardForSection, screenshotForBoard } from '../src/studio/prd_view.mjs';
-import { layoutMermaid } from '../src/studio/mermaid_lite.mjs';
+import { layoutMermaid, parseMermaid } from '../src/studio/mermaid_lite.mjs';
 import { confidenceOf, domainOf, parseDecisionOptions, parseResearchRecord } from '../src/studio/discovery_view.mjs';
 import { evidenceAsset } from '../src/studio/evidence_asset.mjs';
 import { createPluginEnabledCache } from '../src/studio/plugin_cache.mjs';
@@ -421,6 +421,53 @@ test('v4.5 WP3: old research records are cleaned and structured decision options
   const options = parseDecisionOptions({ body: '可选方案（方案 A / 方案 B）\n- 方案 A：保持单列布局，学习成本低\n- 方案 B：分成两栏，信息压缩\n推荐方案：方案 B。推荐理由：信息密度更高。' });
   assert.equal(options.length, 2);
   assert.equal(options.find((item) => item.recommended)?.value, 'B');
+});
+
+test('v5.0 WP0.1: decision-card 模板的括号推荐与无推荐兜底都由 parseDecisionOptions 正确解析', () => {
+  const template = fs.readFileSync(
+    path.join(repo, '.agents/skills/pm-studio/references/templates/decision-card.md'),
+    'utf8',
+  );
+  const parsed = parseDecisionOptions({ body: template });
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed.map((item) => item.value), ['A', 'B']);
+  assert.equal(parsed[0].recommended, true);
+  assert.equal(parsed[1].recommended, false);
+  assert.ok(parsed[0].description.length > 0 && parsed[1].description.length > 0);
+
+  // 括号标注优先于正文：描述里提到「方案 B」也不能把推荐改成 B。
+  const disturb = parseDecisionOptions({
+    body: '## 可选方案\n- 方案 A（推荐）：比方案 B 更稳，学习成本低\n- 方案 B：信息密度更高\n',
+  });
+  assert.equal(disturb.find((item) => item.recommended)?.value, 'A');
+
+  const missing = parseDecisionOptions({
+    body: '## 可选方案\n- 方案 A：保留单列布局\n- 方案 B：分成两栏\n推荐方案：方案 C\n',
+  });
+  assert.equal(missing.length, 2);
+  assert.equal(missing.some((item) => item.recommended), false);
+});
+
+test('v5.0 WP0.3: business-flow 模板的全部 mermaid 块都被 parseMermaid 与 layoutMermaid 原样支持', () => {
+  const template = fs.readFileSync(
+    path.join(repo, '.agents/skills/pm-studio/references/templates/business-flow.md'),
+    'utf8',
+  );
+  const blocks = [...template.matchAll(/```mermaid\s*\n([\s\S]*?)```/g)].map((match) => match[1].trim());
+  assert.ok(blocks.length >= 2, `expected mermaid blocks, got ${blocks.length}`);
+  const kinds = new Set();
+  for (const code of blocks) {
+    const parsed = parseMermaid(code);
+    assert.equal(parsed.supported, true, code.slice(0, 80));
+    assert.ok(['flowchart', 'state'].includes(parsed.kind), String(parsed.kind));
+    kinds.add(parsed.kind);
+    const layout = layoutMermaid(code);
+    assert.ok(layout && layout.nodeCount > 0, code.slice(0, 80));
+    assert.ok(layout.edgeCount > 0, code.slice(0, 80));
+  }
+  assert.deepEqual([...kinds].sort(), ['flowchart', 'state']);
+  const flowText = fs.readFileSync(path.join(repo, 'src/studio/flows_view.mjs'), 'utf8');
+  assert.equal(flowText.includes('sequenceDiagram'), false);
 });
 
 test('v4.5 WP1: review cart projections add, read, pack handoff and reset doc baseline', async (t) => {
