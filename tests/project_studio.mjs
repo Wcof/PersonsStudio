@@ -1711,3 +1711,19 @@ test('v5.2 DSH 01: capture-snapshot revision taken before reads rejects post-rea
   assert.equal(output.code, 'REVISION_CONFLICT');
   assert.equal(fs.existsSync(path.join(root, 'pm/artifacts/prototype/index.html')), false);
 });
+
+test('v5.2 DSH 02: L1 accept is acknowledgement not a cart rework trigger', () => {
+  const base = {
+    record: { id: 'r2-l1', title: '自决', kind: 'source', status: 'accepted', rationale: '', body: '', source: { kind: 'model_inference' },
+      decision_card: { level: 'L1', question: '筛选条位置', options: [], proceeded_with: null, blocking: false, status: 'answered', answer: 'accept', answered_by: 'human', answered_at: 1 } },
+  };
+  const entry = normalizeDecisionEntry(base);
+  assert.equal(entry.diverged, false);
+  assert.equal(entry.needsApply, false);
+  assert.equal(shouldEnqueueCartOnAnswer(entry, 'accept'), false);
+  const rework = normalizeDecisionEntry({
+    record: { ...base.record, decision_card: { ...base.record.decision_card, answer: 'custom', answer_note: '换方案' } },
+  });
+  assert.equal(rework.diverged, true);
+  assert.equal(rework.needsApply, true);
+});

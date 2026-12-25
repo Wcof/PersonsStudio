@@ -606,7 +606,7 @@ const fields = {
   'studio-docs-meta': ['key'],
   'studio-doc-baseline-reset': ['key', 'path'],
   review_cart_read: ['key'],
-  review_cart_add: ['key', 'item', 'kind', 'title', 'summary', 'detail', 'source', 'doc_path', 'anchor', 'text', 'comment', 'note', 'board', 'page', 'rule_id', 'ref', 'rationale', 'decision', 'choice', 'mode', 'action', 'tags', 'target', 'path', 'file', 'selector', 'label', 'research', 'created_at', 'options', 'meta', 'reason', 'status', 'artifact', 'artifact_id', 'rule', 'ruleId', 'severity', 'record_id', 'source_ref', 'directory', 'artifact_title', 'question', 'description', 'proceeded_with', 'impact_scope'],
+  review_cart_add: ['key', 'item', 'id', 'kind', 'title', 'summary', 'detail', 'source', 'doc_path', 'anchor', 'text', 'comment', 'note', 'board', 'page', 'rule_id', 'ref', 'rationale', 'decision', 'choice', 'mode', 'action', 'tags', 'target', 'path', 'file', 'selector', 'label', 'research', 'created_at', 'options', 'meta', 'reason', 'status', 'artifact', 'artifact_id', 'rule', 'ruleId', 'severity', 'record_id', 'source_ref', 'directory', 'artifact_title', 'question', 'description', 'proceeded_with', 'impact_scope'],
   review_cart_remove: ['key', 'id'],
   review_cart_clear: ['key', 'ids'],
   review_cart_pack: ['key', 'ids'],

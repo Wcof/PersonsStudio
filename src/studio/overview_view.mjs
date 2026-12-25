@@ -94,6 +94,20 @@ export function overviewView(data, options = {}) {
   let coldPrompt = '';
   let coldSubdir = '';
   let logOpen = false;
+  const PENDING_KEY = 'pm-studio-answer-enqueue:' + data.key;
+  let pendingEnqueue = null;
+  try { pendingEnqueue = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); } catch { pendingEnqueue = null; }
+  if (pendingEnqueue) notice = '已记录你的选择，加入变更篮失败';
+  function savePending(value) {
+    pendingEnqueue = value;
+    try { if (value) localStorage.setItem(PENDING_KEY, JSON.stringify(value)); else localStorage.removeItem(PENDING_KEY); } catch {}
+  }
+  function answerCartItemId(recordId, chosenId, answeredAt) {
+    const raw = `${recordId}|${chosenId}|${answeredAt ?? ''}`;
+    let hash = 2166136261;
+    for (let index = 0; index < raw.length; index += 1) hash = Math.imul(hash ^ raw.charCodeAt(index), 16777619) >>> 0;
+    return 'decision-choice-' + hash.toString(16) + '-' + String(answeredAt ?? 'na');
+  }
 
   const records = data.records || [];
   const decisionParts = partitionDecisionEntries(records);
@@ -116,7 +130,11 @@ export function overviewView(data, options = {}) {
   const machinePassed = (data.artifacts || []).flatMap((a) => a.reports || []).filter((r) => r.status === 'passed').length;
 
   function redrawNotice() {
-    if (notice) element.prepend(box('notice overview-notice', notice));
+    if (notice) {
+      const noticeBox = box('notice overview-notice', notice);
+      if (pendingEnqueue) noticeBox.append(btn('重试加入变更篮', () => retryPendingEnqueue(), 'link overview-retry-cart'));
+      element.prepend(noticeBox);
+    }
     if (error) element.prepend(el('div', { className: 'notice recovery', role: 'alert' }, error));
   }
 
@@ -166,21 +184,68 @@ export function overviewView(data, options = {}) {
     return entry.options.find((item) => item.id === id)?.label || id || '';
   }
 
+  function enqueuePayload(entry, chosenId, note, answeredAt, itemId) {
+    return {
+      key: data.key, id: itemId, kind: 'decision_choice', title: '已拍板：' + entry.question,
+      summary: note || entry.rationale || entry.question, record_id: entry.record.id, source_ref: entry.record.id,
+      choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
+      meta: { answer_version: answeredAt, operation_id: itemId },
+    };
+  }
+
   async function answerStructured(entry, chosenId, note) {
     if (busy) return;
     busy = true;
     try {
-      await api('record_decide', { key: data.key, id: entry.record.id, decision: 'answer', answer: chosenId, rationale: note });
+      const decided = await api('record_decide', { key: data.key, id: entry.record.id, decision: 'answer', answer: chosenId, rationale: note });
       const enqueue = shouldEnqueueCartOnAnswer(entry, chosenId);
       if (enqueue) {
-        await api('review_cart_add', {
-          key: data.key, kind: 'decision_choice', title: '已拍板：' + entry.question,
-          summary: note || entry.rationale || entry.question, record_id: entry.record.id, source_ref: entry.record.id,
-          choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
+        const answeredAt = decided?.decision_card?.answered_at ?? null;
+        const itemId = answerCartItemId(entry.record.id, chosenId, answeredAt);
+        savePending({
+          recordId: entry.record.id, question: entry.question, chosenId, note: note || '',
+          answeredAt, itemId, proceededWith: entry.proceededWith || '', impactScope: entry.impactScope || {},
+          rationale: entry.rationale || '',
         });
-        announceReviewCartChange();
+        try {
+          await api('review_cart_add', enqueuePayload(entry, chosenId, note, answeredAt, itemId));
+          savePending(null);
+          announceReviewCartChange();
+        } catch (e) {
+          notice = '已记录你的选择，加入变更篮失败';
+          error = '';
+          render();
+          busy = false;
+          return;
+        }
       }
       notice = enqueue ? '已记下你的选择，并自动加入变更篮' : '已记下你的选择：按推荐继续推进';
+      await options.onRefresh?.();
+    } catch (e) { error = e.message; render(); }
+    busy = false;
+  }
+
+  async function retryPendingEnqueue() {
+    if (busy || !pendingEnqueue) return;
+    busy = true;
+    try {
+      let latest = null;
+      try { latest = await api('refresh', { key: data.key }); } catch {}
+      const wrapper = (latest?.records || []).find((item) => (item.record?.id || item.id) === pendingEnqueue.recordId);
+      const current = wrapper?.record?.decision_card || wrapper?.decision_card;
+      if (!current || current.answered_at !== pendingEnqueue.answeredAt || current.answer !== pendingEnqueue.chosenId) {
+        savePending(null);
+        notice = '旧答案已被新选择替代，未加入变更篮';
+        render();
+        busy = false;
+        return;
+      }
+      const entry = { record: { id: pendingEnqueue.recordId }, question: pendingEnqueue.question,
+        rationale: pendingEnqueue.rationale, proceededWith: pendingEnqueue.proceededWith, impactScope: pendingEnqueue.impactScope };
+      await api('review_cart_add', enqueuePayload(entry, pendingEnqueue.chosenId, pendingEnqueue.note, pendingEnqueue.answeredAt, pendingEnqueue.itemId));
+      savePending(null);
+      announceReviewCartChange();
+      notice = '已记下你的选择，并自动加入变更篮';
       await options.onRefresh?.();
     } catch (e) { error = e.message; render(); }
     busy = false;

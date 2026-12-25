@@ -8272,3 +8272,80 @@ fn v52_01_ingest_recovers_after_record_write_loss_without_overwriting_human_edit
         "<h1>人工改过</h1>"
     );
 }
+
+#[test]
+fn v52_02_l1_accept_is_acknowledgement_not_divergence() {
+    let mut project = Project::new();
+    let mut fallback = v51_decision_card_record("v52-02-l1-accept", "L1");
+    {
+        let card = fallback["decision_card"].as_object_mut().unwrap();
+        card.remove("recommended");
+        card.insert("options".into(), json!([]));
+        card.insert("proceeded_with".into(), Value::Null);
+    }
+    project.changes(vec![fallback], vec![]);
+    let result =
+        pm_studio::memory::record_decide(project.root(), "v52-02-l1-accept", "accept", None)
+            .unwrap();
+    assert_eq!(result["decision_card"]["answer"], "accept");
+    assert_eq!(result["diverged_from_proceeded"], false);
+    let summary = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary["pending_apply"], 0);
+    let item = summary["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "v52-02-l1-accept")
+        .unwrap();
+    assert_eq!(item["needs_apply"], false);
+    assert_eq!(item["diverged_from_proceeded"], false);
+    // 无选项 L1 自定义答案（不是 accept）仍按改选处理
+    let mut custom = v51_decision_card_record("v52-02-l1-custom", "L1");
+    {
+        let card = custom["decision_card"].as_object_mut().unwrap();
+        card.remove("recommended");
+        card.insert("options".into(), json!([]));
+        card.insert("proceeded_with".into(), Value::Null);
+    }
+    project.changes(vec![custom], vec![]);
+    let custom = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-02-l1-custom",
+        "answer",
+        Some("custom"),
+        Some("改用别的方案"),
+    )
+    .unwrap();
+    assert_eq!(custom["diverged_from_proceeded"], true);
+    assert_eq!(custom["decision_card"]["applied_at"], Value::Null);
+}
+
+#[test]
+fn v52_02_decisions_summary_reports_total_truncation_and_remaining_ids() {
+    let mut project = Project::new();
+    let records: Vec<Value> = (0..35)
+        .map(|index| v51_decision_card_record(&format!("v52-02-card-{index:02}"), "L2"))
+        .collect();
+    project.changes(records, vec![]);
+    let summary = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary["status"], "ok");
+    assert_eq!(summary["total"], 35);
+    assert_eq!(summary["shown"], 32);
+    assert_eq!(summary["truncated"], true);
+    assert_eq!(summary["remaining"], 3);
+    let items = summary["items"].as_array().unwrap();
+    assert_eq!(items.len(), 32);
+    let remaining = summary["remaining_ids"].as_array().unwrap();
+    assert_eq!(remaining.len(), 3);
+    let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    for id in remaining {
+        assert!(!ids.contains(&id.as_str().unwrap()));
+        let read = project.call("context_read", json!({"id": id}));
+        assert_eq!(read["record"]["decision_card"]["level"], "L2");
+    }
+    // 无卡 vs 有卡：无卡状态有明确空摘要状态，不是读取失败
+    let empty = Project::new();
+    let empty_summary = empty.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(empty_summary["status"], "empty");
+    assert_eq!(empty_summary["total"], 0);
+}

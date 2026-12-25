@@ -80,13 +80,15 @@ function normalizeStructuredDecision(record, card) {
     proceededWith,
     answer,
     answerNote: asText(card.answer_note),
-    diverged: (card.level === 'L2' || card.level === 'L1') && status === 'answered' && answer !== proceededWith,
+    diverged:
+      (card.level === 'L2' || card.level === 'L1') && status === 'answered' && answer !== 'accept' && answer !== proceededWith,
     appliedAt: card.applied_at ?? null,
     appliedNote: asText(card.applied_note),
     needsApply:
       status === 'answered' &&
       card.applied_at == null &&
-      (card.level === 'L3' || ((card.level === 'L2' || card.level === 'L1') && answer !== proceededWith)),
+      (card.level === 'L3' ||
+        ((card.level === 'L2' || card.level === 'L1') && answer !== 'accept' && answer !== proceededWith)),
     impactScope: {
       pages: asList(card.impact_scope?.pages),
       sections: asList(card.impact_scope?.sections),
@@ -173,6 +175,7 @@ export function shouldEnqueueCartOnAnswer(card, chosenId) {
   const choice = chosenId == null ? '' : String(chosenId);
   if (!choice) return false;
   if (level === 'L3') return true;
+  if (level === 'L1' && choice === 'accept') return false;
   if (level === 'L2' || level === 'L1') return choice !== proceeded;
   return false;
 }

@@ -183,8 +183,7 @@ test(
     await infer2.getByRole('button', { name: '改用其他方案', exact: true }).click();
     await page.locator('.discovery-alternative').fill('改为短信加应用内推送');
     await page.getByRole('button', { name: '确认我的方案', exact: true }).click();
-    await page.waitForTimeout(800);
-    assert.equal(call(root, 'context_read', { id: 'rec-infer2' }).record.status, 'superseded');
+      assert.equal(call(root, 'context_read', { id: 'rec-infer2' }).record.status, 'superseded');
     assert.equal(await page.locator('.discovery-ledger').count(), 0);
 
     // PRD 视图：规则徽章、双击编辑自动保存、锁定、批注、⌘I 派单、AI 审阅浮条。
@@ -1924,3 +1923,71 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+test('v5.2 DSH 02: answer succeeded but cart add failed → notice, reload recovery, retry仅补入篮', { timeout: 180000 }, async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, 'F6 恢复');
+  const record = {
+    schema_version: 1, id: 'f6-l2', title: '决策 f6-l2', kind: 'source', status: 'proposed',
+    source_refs: [], relations: [], rationale: '', revisit_when: null,
+    source: { kind: 'model_inference', locator: 'model://decision-card', captured_at: '2026-12-25', published_at: null, access_status: 'obtained' },
+    body: '这是一张决策卡。', domain: 'business', assets: [], template: 'decision-card',
+    decision_card: {
+      level: 'L2', question: '问题：f6-l2', options: [{ id: 'A', label: '方案 A', summary: 'A 摘要' }, { id: 'B', label: '方案 B', summary: 'B 摘要' }],
+      recommended: 'A', rationale: '推荐理由', impact_scope: { pages: ['orders'] },
+      proceeded_with: 'A', blocking: false, status: 'open',
+    },
+  };
+  call(root, 'changes_prepare', {
+    operation_id: 'seed-f6', expected_revision: call(root, 'project_open', {}).revision,
+    reason: 'F6 夹具', records: [record], artifacts: [], auto_apply: true,
+  });
+  const loaded = await post('open', { path: root });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(15000);
+  await page.goto(studio + '#/p/' + loaded.key + '/overview');
+  await page.locator('.overview-decision-card[data-record-id="f6-l2"]').waitFor();
+
+  let failed = 0;
+  await page.route('**/api/review_cart_add', async (route) => {
+    if (failed === 0) {
+      failed += 1;
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: '模拟变更篮写入失败' }) });
+    } else {
+      await route.continue();
+    }
+  });
+  const card = page.locator('.overview-decision-card[data-record-id="f6-l2"]');
+  await card.locator('.overview-choice').nth(1).click();
+  await page.locator('.overview-notice').filter({ hasText: '已记录你的选择，加入变更篮失败' }).waitFor();
+  const answered = call(root, 'context_read', { id: 'f6-l2' }).record.decision_card;
+  assert.equal(answered.answer, 'B');
+  assert.equal(answered.answered_by, 'human');
+  let cart = await post('review_cart_read', { key: loaded.key });
+  assert.equal(cart.items.length, 0, '失败时不得假装已入篮');
+  assert.equal(await page.locator('.overview-retry-cart').count(), 1);
+
+  // 跨会话恢复：刷新页面后从本地待重试状态恢复，仍可只补入篮
+  await page.reload();
+  await page.locator('.overview-view').waitFor();
+  await page.locator('.overview-notice').filter({ hasText: '已记录你的选择，加入变更篮失败' }).waitFor();
+  await page.locator('.overview-retry-cart').click();
+  await page.waitForTimeout(800);
+  for (let i = 0; i < 60; i += 1) {
+    cart = await post('review_cart_read', { key: loaded.key });
+    if (cart.items.some((item) => item.record_id === 'f6-l2')) break;
+    await page.waitForTimeout(100);
+  }
+  const hits = cart.items.filter((item) => item.record_id === 'f6-l2');
+  assert.equal(hits.length, 1, '重试只生成一个有效待办');
+  assert.equal(hits[0].kind, 'decision_choice');
+  assert.ok(String(hits[0].id).startsWith('decision-choice-'));
+  const still = call(root, 'context_read', { id: 'f6-l2' }).record.decision_card;
+  assert.equal(still.answer, 'B');
+  assert.equal(still.answered_at, answered.answered_at, '重试不得再次作答');
+  assert.equal(await page.locator('.overview-retry-cart').count(), 0);
+  assert.equal(failed, 1);
+});

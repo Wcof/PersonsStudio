@@ -61,7 +61,7 @@
 ```
 
 - `open_l3 > 0`：只推进无关分支，暂停 `impact_scope` 受影响的章节/页面/规则分支。
-- `diverged > 0`（L2 改选）：用 `impact_scope` 调 `change_impact`，按影响范围更新 PRD / 原型后复验。
+- `diverged > 0` 只是历史偏离说明（答案与 proceeded_with 不同，含已处理）；接续调度只看 `needs_apply`，不要用 diverged 反复返工。无选项 L1 的 `accept` 是认可，不是改选。
 - 人类已答 L3：恢复对应暂停分支并继续交付。
 - `logged_l1` 只是日志，不阻塞；用户可在工作台认可或推翻改选。
 - 需要单卡详情时用 `context_read` 读该记录。
@@ -77,3 +77,5 @@
 - `items[]` 中 `needs_apply:true` 的卡（`status:"answered"` 且 `applied_at` 尚未回写）：按 `impact_scope` 调 `change_impact`，完成对应页面 / 章节 / 规则的修改后复验。
 - 用 `changes_prepare` 原样带回整张卡，只补 `applied_at`（毫秒时间戳）与 `applied_note`（≤500 字，说明改了哪些页面 / 章节 / 规则），其余字段一字不动；未作答的卡不能写这两个字段（`INVALID_DECISION_CARD`）。
 - 人类改选后 `applied_at` / `applied_note` 会被清空，需要按新答案重新处理。
+- `summary.decisions` 的 `items` 只展示前 32 项：读 `status`（ok / empty / read_error）、`total`、`shown`、`truncated`、`remaining_ids`，用 `context_read` 取回剩余项；`read_error` 不得当作无待办。
+- 作答成功但变更篮未入：页面显示「已记录你的选择，加入变更篮失败」，可重试只补入篮（以卡片、答案版本与操作身份去重）；旧答案重试不会复活。
