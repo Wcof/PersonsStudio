@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { FALLBACK_PROJECT_TABS, projectTabs, engineViews } from '../src/studio/slots.mjs';
 import { handoffRequestId, handoffPrompt } from '../src/studio/handoff_bar.mjs';
 import { resolveBoardForSection, screenshotForBoard } from '../src/studio/prd_view.mjs';
@@ -1522,4 +1522,73 @@ test('v5.1 WP0-B: onboarding preview text is human Chinese without internal kind
   assert.equal(html.includes('html_prototype'), false);
   const source = onboardingPreviewText({ detected_kind: 'source', page_count: 18, token_count: 4, backend_clue_count: 12, external_dep_count: 0, spa_risk: false, codegraph_available: true, summary: { frameworks: ['React'], ui_libraries: ['Tailwind CSS'] } });
   assert.equal(source, '已识别：前端 / 全栈工程（React / Tailwind CSS） · 18 个页面 · 4 个设计 Token · 12 条后端线索 · 检测到代码索引');
+});
+
+
+test('v5.2 R2: capture-snapshot writes through M1 changes_prepare and skips locked pages', async (t) => {
+  fs.mkdirSync(fixtures, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(fixtures, 'capture-r2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, '项目');
+  fs.mkdirSync(root, { recursive: true });
+  install(root, '抓取测试');
+  const before = call(root, 'project_open', {})['revision'];
+
+  const fakePlaywright = path.join(dir, 'fake-playwright');
+  write(path.join(fakePlaywright, 'package.json'), JSON.stringify({ name: 'playwright', version: '0.0.0', main: 'index.js' }));
+  write(path.join(fakePlaywright, 'index.js'), [
+    "const PAGE_HTML = {",
+    "  '/': '<!doctype html><html><head><title>首页</title></head><body><h1>首页</h1></body></html>',",
+    "  '/locked': '<!doctype html><html><head><title>锁页</title></head><body style=\"--pm-locked:1\"><h1>锁页</h1></body></html>',",
+    "};",
+    "exports.chromium = { async launch() {",
+    "  return { async newContext() { return { async newPage() {",
+    "    let evalCount = 0;",
+    "    const page = {",
+    "      url: '',",
+    "      setDefaultTimeout() {},",
+    "      async goto(url) { this.url = url; },",
+    "      async waitForTimeout() {},",
+    "      async title() { return new URL(this.url).pathname === '/locked' ? '锁页' : '首页'; },",
+    "      async screenshot() { return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); },",
+    "      async evaluate() { evalCount += 1; return evalCount === 1 ? PAGE_HTML[new URL(this.url).pathname] : {}; },",
+    "    };",
+    "    return page;",
+    "  }, async close() {} }; }, async close() {} };",
+    "} };",
+  ].join('\n'));
+
+  const script = path.join(repo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
+  const result = spawnSync(process.execPath, [
+    script, '--root', root, '--url', 'http://127.0.0.1:9/', '--routes', '/,/locked',
+    '--to-canvas', 'pm/artifacts/prototype', '--playwright', fakePlaywright, '--binary', bin,
+  ], { cwd: repo, encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(result.status, 0, JSON.stringify({ stderr: result.stderr, stdout: result.stdout }).slice(0, 2000));
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.ok, true);
+  assert.equal(output.pages, 2);
+  assert.deepEqual(output.skipped_locked, [{ route: '/locked', slug: 'locked' }]);
+  assert.deepEqual(output.skipped_oversize, []);
+  assert.ok(output.operation_id.startsWith('capture-snapshot-'));
+  assert.notEqual(call(root, 'project_open', {})['revision'], before);
+
+  const captured = path.join(root, 'pm/sources/captured');
+  assert.ok(fs.existsSync(path.join(captured, 'screenshots/index.png')));
+  assert.ok(fs.existsSync(path.join(captured, 'pages/index.html')));
+  assert.ok(fs.existsSync(path.join(captured, 'pages/locked.html')));
+  assert.ok(fs.existsSync(path.join(captured, 'tokens.json')));
+  const manifest = JSON.parse(fs.readFileSync(path.join(captured, 'capture-manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.skipped_locked, [{ route: '/locked', slug: 'locked' }]);
+
+  assert.ok(fs.existsSync(path.join(root, 'pm/artifacts/prototype/index.html')));
+  assert.equal(fs.existsSync(path.join(root, 'pm/artifacts/prototype/locked.html')), false);
+  const canvas = JSON.parse(fs.readFileSync(path.join(root, 'pm/artifacts/prototype/canvas.json'), 'utf8'));
+  assert.deepEqual(canvas.pages.map((entry) => entry.file), ['index.html']);
+
+  const journal = JSON.parse(fs.readFileSync(path.join(root, `.pm-studio/transactions/${output.operation_id}.json`), 'utf8'));
+  assert.equal(journal.request.operation_id, output.operation_id);
+  assert.ok(journal.receipt && journal.receipt.paths.includes('pm/sources/captured/screenshots/index.png'));
+  assert.ok(journal.receipt.paths.includes('pm/artifacts/prototype/index.html'));
+  assert.ok(journal.receipt.paths.includes('pm/sources/captured/tokens.json'));
+  assert.equal(journal.receipt.paths.includes('pm/artifacts/prototype/locked.html'), false);
 });

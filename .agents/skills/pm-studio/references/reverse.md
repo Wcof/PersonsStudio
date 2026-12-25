@@ -46,8 +46,8 @@ node .agents/skills/pm-studio/scripts/capture-snapshot.mjs --root <工作区根>
   --out pm/sources/captured [--viewport 1920x1080] [--to-canvas pm/artifacts/prototype]
 ```
 
-- `--url` 仅允许回环地址；`--out` / `--to-canvas` 必须在 `--root` 内且无符号链接逃逸。
-- 单路由硬超时 20s、最多 20 页；输出 `screenshots/<slug>.png`、`tokens.json`、`pages/<slug>.html`、`capture-manifest.json`；传 `--to-canvas` 自动写入画布并合并 `canvas.json`。
+- `--url` 仅允许回环地址；`--out`（默认 `<data_root>/sources/captured`）/ `--to-canvas` 必须在 `--root` 内、位于 data_root 下且无符号链接逃逸。`--binary` 指定程序（缺省复用 `.pm-studio/runtime/bin/pm-studio` 或 `PM_STUDIO_BINARY`）。
+- 单路由硬超时 20s、最多 20 页；输出 `screenshots/<slug>.png`、`tokens.json`、`pages/<slug>.html`、`capture-manifest.json`，全部经 `changes_prepare(auto_apply:true)` 同一个 M1 事务写入（返回 `operation_id`，journal 可核）。传 `--to-canvas` 时同事务写画布并合并 `canvas.json`；含 `--pm-locked` 的页跳过并列入 `skipped_locked`，单张截图 >4 MiB 跳过并列入 `skipped_oversize`。
 - 缺 Playwright 时返回 `{ok:false, code:"CAPTURE_UNAVAILABLE", hint}` 并非零退出。
 
 ## 5. A-to-A 交接验收清单（自检与 WP5 外部只读评审共用）

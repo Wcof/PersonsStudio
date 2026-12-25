@@ -2,7 +2,10 @@
 // v5.1 WP0-A：运行态 Demo / 前端快照抓取。
 // 仅允许回环 URL；所有输出严格位于 --root 内部且拒绝符号链接逃逸。
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -145,34 +148,83 @@ function serialiseTokens(total) {
   return Object.fromEntries(Object.entries(total).map(([key, map]) => [key, [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 32).map(([value, count]) => ({ value, count }))]));
 }
 
-async function mergeCanvas(root, canvasDir, pages, viewport) {
-  await fs.mkdir(canvasDir, { recursive: true });
-  for (const page of pages) {
-    if (!page.slug || page.error) continue;
-    await fs.copyFile(path.join(page.outDir, page.html), path.join(canvasDir, page.slug + '.html'));
+/** 与 Rust 侧保守检查同一语义：--pm-locked 的显式值不是 0 即视为锁定。 */
+function hasLockedMarker(text) {
+  const needle = '--pm-locked';
+  let offset = 0;
+  while (offset < text.length) {
+    const found = text.indexOf(needle, offset);
+    if (found < 0) return false;
+    let after = text.slice(found + needle.length).trimStart();
+    if (after.startsWith(':')) after = after.slice(1).trimStart();
+    const match = /^[^;}"'>\r\n]*/.exec(after);
+    const raw = (match ? match[0] : '').trim().toLowerCase();
+    const value = raw.replace(/!important$/, '').trim();
+    if (value !== '0') return true;
+    offset = found + needle.length;
   }
-  const canvasFile = path.join(canvasDir, 'canvas.json');
-  let canvas = { version: 1, pages: [], links: [] };
+  return false;
+}
+
+function relativeTo(root, file) {
+  return path.relative(root, file).split(path.sep).join('/');
+}
+
+async function dataRootOf(rootReal) {
   try {
-    const existing = JSON.parse(await fs.readFile(canvasFile, 'utf8'));
-    if (existing?.version === 1 && Array.isArray(existing.pages)) {
-      canvas = { version: 1, title: existing.title || '抓取快照画布', pages: existing.pages, links: Array.isArray(existing.links) ? existing.links : [] };
-    }
+    const value = JSON.parse(await fs.readFile(path.join(rootReal, '.pm-studio/project.json'), 'utf8'));
+    if (typeof value?.data_root === 'string' && /^[A-Za-z0-9_-]+$/.test(value.data_root)) return value.data_root;
   } catch {
-    /* 无旧 canvas.json 时新建 */
+    /* 未初始化时沿用默认数据目录，交给 CLI 返回可读错误 */
   }
-  for (const page of pages) {
-    if (!page.slug || page.error) continue;
-    const file = page.slug + '.html';
-    if (!canvas.pages.some((entry) => entry?.file === file)) {
-      canvas.pages.push({
-        file,
-        title: String(page.title || file).slice(0, 120),
-        size: [viewport.width, viewport.height],
-      });
+  return 'pm';
+}
+
+/** 复用 hook.mjs --binary 与 setup.mjs 项目内运行程序的既有定位方式。 */
+function resolveCliBinary(values, rootReal) {
+  const candidates = [
+    values.binary,
+    process.env.PM_STUDIO_BINARY,
+    process.env.PM_STUDIO_BIN,
+    path.join(rootReal, '.pm-studio/runtime/bin/pm-studio' + (process.platform === 'win32' ? '.exe' : '')),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (fsSync.statSync(candidate).isFile()) return path.resolve(candidate);
+    } catch {
+      /* 尝试下一个候选 */
     }
   }
-  await fs.writeFile(canvasFile, JSON.stringify(canvas, null, 2));
+  return null;
+}
+
+function cliCall(binary, root, tool, input) {
+  const result = spawnSync(binary, ['--root', root, 'call', tool, '--input', '-'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 30000,
+    maxBuffer: 32 * 1024 * 1024,
+    input: JSON.stringify(input),
+    env: { ...process.env, PM_STUDIO_HOST: 'cli', PM_STUDIO_PURPOSE: 'capture_snapshot' },
+  });
+  if (result.error) throw new Error(`PM Studio CLI 调用失败：${result.error.message}`);
+  if (result.status !== 0) {
+    let detail = (result.stderr || result.stdout || '').trim();
+    try {
+      const error = JSON.parse(detail);
+      detail = [error.code, error.message, error.next_action].filter(Boolean).join(' · ');
+    } catch {
+      /* 保留原始 stderr */
+    }
+    const error = new Error(detail.slice(-1000));
+    error.code = 'M1_WRITE_FAILED';
+    throw error;
+  }
+  try {
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error(`PM Studio CLI 输出不是 JSON：${error.message}`);
+  }
 }
 
 async function main() {
@@ -186,10 +238,11 @@ async function main() {
       'to-canvas': { type: 'string' },
       playwright: { type: 'string' },
       channel: { type: 'string' },
+      binary: { type: 'string' },
     },
   });
-  if (!values.root || !values.url || !values.out) {
-    output({ ok: false, code: 'INVALID_INPUT', hint: '需要 --root、--url 与 --out' }, 1);
+  if (!values.root || !values.url) {
+    output({ ok: false, code: 'INVALID_INPUT', hint: '需要 --root 与 --url' }, 1);
     return;
   }
   if (!isLoopbackUrl(values.url)) {
@@ -208,25 +261,39 @@ async function main() {
     output({ ok: false, code: 'TOO_MANY_ROUTES', hint: `一次最多抓取 ${MAX_ROUTES} 页` }, 1);
     return;
   }
-  let outDir;
-  let canvasDir = null;
+  let rootReal;
   try {
-    outDir = await resolveInside(values.root, values.out);
-    if (values['to-canvas']) canvasDir = await resolveInside(values.root, values['to-canvas']);
+    rootReal = await fs.realpath(values.root);
   } catch (error) {
     output({ ok: false, code: 'PATH_REJECTED', hint: error.message }, 1);
     return;
   }
+  const dataRoot = await dataRootOf(rootReal);
+  const dataPrefix = dataRoot.replace(/\/+$/, '') + '/';
+  const outValue = values.out || `${dataRoot}/sources/captured`;
+  let outDir;
+  let canvasDir = null;
+  try {
+    outDir = await resolveInside(rootReal, outValue);
+    if (values['to-canvas']) canvasDir = await resolveInside(rootReal, values['to-canvas']);
+  } catch (error) {
+    output({ ok: false, code: 'PATH_REJECTED', hint: error.message }, 1);
+    return;
+  }
+  const outRel = relativeTo(rootReal, outDir);
+  const canvasRel = canvasDir ? relativeTo(rootReal, canvasDir) : null;
+  if (!outRel.startsWith(dataPrefix) || (canvasRel && !canvasRel.startsWith(dataPrefix))) {
+    output({ ok: false, code: 'PATH_REJECTED', hint: `--out 与 --to-canvas 必须位于数据目录 ${dataRoot}/ 下（经 M1 事务写入）` }, 1);
+    return;
+  }
   let chromium;
   try {
-    const loader = createRequire(path.join(await fs.realpath(values.root), 'package.json'));
+    const loader = createRequire(path.join(rootReal, 'package.json'));
     ({ chromium } = loader(values.playwright || process.env.PM_STUDIO_PLAYWRIGHT || 'playwright'));
   } catch (error) {
     unavailable('未找到 Playwright：设置 PM_STUDIO_PLAYWRIGHT 指向本机 playwright 模块目录后重试');
     return;
   }
-  await fs.mkdir(path.join(outDir, 'screenshots'), { recursive: true });
-  await fs.mkdir(path.join(outDir, 'pages'), { recursive: true });
   const channel = values.channel || process.env.PM_STUDIO_BROWSER || '';
   let browser;
   try {
@@ -265,10 +332,8 @@ async function main() {
             await page.goto(target, { waitUntil: 'load', timeout: 15000 });
             await page.waitForTimeout(150);
             const title = await page.title();
-            await page.screenshot({ path: path.join(outDir, 'screenshots', slug + '.png'), fullPage: true });
+            const png = await page.screenshot({ fullPage: true });
             const html = await snapshotHtml(page);
-            const htmlPath = path.join(outDir, 'pages', slug + '.html');
-            await fs.writeFile(htmlPath, html);
             const tokens = await collectTokens(page);
             mergeTokens(tokensTotal, tokens);
             pages.push({
@@ -280,7 +345,8 @@ async function main() {
               html: `pages/${slug}.html`,
               html_bytes: Buffer.byteLength(html),
               tokens,
-              outDir,
+              _png: png,
+              _html: html,
             });
           })(),
           ROUTE_TIMEOUT_MS,
@@ -295,33 +361,151 @@ async function main() {
   } finally {
     await browser.close();
   }
-  const failures = pages.filter((page) => page.error);
-  if (canvasDir) await mergeCanvas(values.root, canvasDir, pages, viewport);
-  const tokensFile = path.join(outDir, 'tokens.json');
-  const tokens = serialiseTokens(tokensTotal);
-  await fs.writeFile(tokensFile, JSON.stringify({ schema_version: 1, generated_at: new Date().toISOString(), viewport, tokens }, null, 2));
+
+  const accepted = pages.filter((page) => !page.error && !page.error?.message);
+  const skippedLocked = [];
+  const skippedOversize = [];
+  const canvasPages = [];
+  if (canvasDir) {
+    for (const page of accepted) {
+      let locked = hasLockedMarker(page._html || '');
+      if (!locked) {
+        try {
+          locked = hasLockedMarker(await fs.readFile(path.join(canvasDir, page.slug + '.html'), 'utf8'));
+        } catch {
+          /* 画布尚无该页 */
+        }
+      }
+      if (locked) skippedLocked.push({ route: page.route, slug: page.slug });
+      else canvasPages.push(page);
+    }
+  }
+  for (const page of accepted) {
+    if (page._png && page._png.length > 4 * 1024 * 1024) {
+      skippedOversize.push({ route: page.route, slug: page.slug, bytes: page._png.length });
+      page.screenshot = null;
+      page.screenshot_omitted = 'oversize';
+    }
+  }
+
+  const generatedAt = new Date().toISOString();
+  const tokensText = JSON.stringify(
+    { schema_version: 1, generated_at: generatedAt, viewport, tokens: serialiseTokens(tokensTotal) },
+    null,
+    2,
+  );
   const manifest = {
     schema_version: 1,
-    generated_at: new Date().toISOString(),
+    generated_at: generatedAt,
     source_url: values.url,
     viewport,
     routes,
-    pages: pages.map(({ outDir: _outDir, ...rest }) => rest),
+    pages: pages.map(({ _png, _html, ...rest }) => rest),
     tokens: 'tokens.json',
-    ...(canvasDir ? { canvas_dir: path.relative(await fs.realpath(values.root), canvasDir).split(path.sep).join('/') } : {}),
+    ...(canvasDir ? { canvas_dir: canvasRel } : {}),
+    ...(skippedLocked.length ? { skipped_locked: skippedLocked } : {}),
+    ...(skippedOversize.length ? { skipped_oversize: skippedOversize } : {}),
   };
-  const manifestFile = path.join(outDir, 'capture-manifest.json');
-  await fs.writeFile(manifestFile, JSON.stringify(manifest, null, 2));
+  const manifestText = JSON.stringify(manifest, null, 2);
+
+  const pending = new Map();
+  const addText = (rel, text) => pending.set(rel, { path: rel, content: text });
+  const addBase64 = (rel, buffer) => pending.set(rel, { path: rel, content: buffer.toString('base64'), encoding: 'base64' });
+  for (const page of accepted) {
+    if (page._png && page.screenshot !== null) addBase64(relativeTo(rootReal, path.join(outDir, 'screenshots', page.slug + '.png')), page._png);
+    addText(relativeTo(rootReal, path.join(outDir, 'pages', page.slug + '.html')), page._html);
+  }
+  addText(relativeTo(rootReal, path.join(outDir, 'tokens.json')), tokensText);
+  addText(relativeTo(rootReal, path.join(outDir, 'capture-manifest.json')), manifestText);
+
+  if (canvasDir) {
+    for (const page of canvasPages) {
+      addText(relativeTo(rootReal, path.join(canvasDir, page.slug + '.html')), page._html);
+    }
+    const canvasFile = path.join(canvasDir, 'canvas.json');
+    let canvas = { version: 1, pages: [], links: [] };
+    try {
+      const existing = JSON.parse(await fs.readFile(canvasFile, 'utf8'));
+      if (existing?.version === 1 && Array.isArray(existing.pages)) {
+        canvas = {
+          version: 1,
+          title: existing.title || '抓取快照画布',
+          pages: existing.pages,
+          links: Array.isArray(existing.links) ? existing.links : [],
+        };
+      }
+    } catch {
+      /* 无旧 canvas.json 时新建 */
+    }
+    for (const page of canvasPages) {
+      const file = page.slug + '.html';
+      if (!canvas.pages.some((entry) => entry?.file === file)) {
+        canvas.pages.push({
+          file,
+          title: String(page.title || file).slice(0, 120),
+          size: [viewport.width, viewport.height],
+        });
+      }
+    }
+    addText(relativeTo(rootReal, canvasFile), JSON.stringify(canvas, null, 2));
+  }
+
+  const binary = resolveCliBinary(values, rootReal);
+  if (!binary) {
+    output({ ok: false, code: 'CLI_UNAVAILABLE', hint: '未找到 pm-studio 程序：用 --binary 或 PM_STUDIO_BINARY 指定，或先执行 setup.mjs 安装' }, 1);
+    return;
+  }
+  let revision;
+  try {
+    revision = String(cliCall(binary, rootReal, 'project_open', {}).revision || '');
+  } catch (error) {
+    output({ ok: false, code: error.code || 'M1_WRITE_FAILED', hint: error.message }, 1);
+    return;
+  }
+  if (!revision) {
+    output({ ok: false, code: 'M1_WRITE_FAILED', hint: 'project_open 未返回 revision' }, 1);
+    return;
+  }
+  const artifacts = [...pending.values()];
+  const operationId = `capture-snapshot-${createHash('sha256')
+    .update(JSON.stringify({ revision, artifacts }))
+    .digest('hex')
+    .slice(0, 20)}`;
+  const request = {
+    operation_id: operationId,
+    expected_revision: revision,
+    reason: 'capture-snapshot 运行态快照（M1 事务）',
+    records: [],
+    artifacts,
+    auto_apply: true,
+  };
+  if (Buffer.byteLength(JSON.stringify(request)) > 8 * 1024 * 1024) {
+    output({ ok: false, code: 'CAPTURE_LIMIT_EXCEEDED', hint: '一次快照超过 8 MiB 事务上限：减少路由或缩小视口后重试' }, 1);
+    return;
+  }
+  let applied;
+  try {
+    applied = cliCall(binary, rootReal, 'changes_prepare', request);
+  } catch (error) {
+    output({ ok: false, code: error.code || 'M1_WRITE_FAILED', hint: error.message }, 1);
+    return;
+  }
+  const failures = pages.filter((page) => page.error);
+  const manifestRel = relativeTo(rootReal, path.join(outDir, 'capture-manifest.json'));
   output({
     ok: failures.length === 0,
-    manifest: path.relative(await fs.realpath(values.root), manifestFile).split(path.sep).join('/'),
-    pages: pages.filter((page) => !page.error).length,
+    manifest: manifestRel,
+    pages: accepted.length,
     failures: failures.map((page) => ({ route: page.route, error: page.error })),
     tokens: 'tokens.json',
-    ...(canvasDir ? { canvas_dir: manifest.canvas_dir } : {}),
+    ...(canvasDir ? { canvas_dir: canvasRel } : {}),
+    skipped_locked: skippedLocked,
+    skipped_oversize: skippedOversize,
+    operation_id: operationId,
+    revision: applied.revision,
   }, failures.length ? 1 : 0);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().catch((error) => output({ ok: false, code: 'CAPTURE_FAILED', hint: error.message }, 1));
+  main().catch((error) => output({ ok: false, code: error.code || 'CAPTURE_FAILED', hint: error.message }, 1));
 }
