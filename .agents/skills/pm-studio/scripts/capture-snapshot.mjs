@@ -173,7 +173,15 @@ function relativeTo(root, file) {
 async function dataRootOf(rootReal) {
   try {
     const value = JSON.parse(await fs.readFile(path.join(rootReal, '.pm-studio/project.json'), 'utf8'));
-    if (typeof value?.data_root === 'string' && /^[A-Za-z0-9_-]+$/.test(value.data_root)) return value.data_root;
+    if (
+      typeof value?.data_root === 'string' &&
+      value.data_root.trim() &&
+      !value.data_root.startsWith('/') &&
+      !value.data_root.includes('\\') &&
+      !value.data_root.split('/').includes('..')
+    ) {
+      return value.data_root.replace(/\/+$/, '');
+    }
   } catch {
     /* 未初始化时沿用默认数据目录，交给 CLI 返回可读错误 */
   }
@@ -216,8 +224,14 @@ function cliCall(binary, root, tool, input) {
     } catch {
       /* 保留原始 stderr */
     }
+    let code = 'M1_WRITE_FAILED';
+    try {
+      code = JSON.parse((result.stderr || result.stdout || '').trim()).code || code;
+    } catch {
+      /* 保留默认码 */
+    }
     const error = new Error(detail.slice(-1000));
-    error.code = 'M1_WRITE_FAILED';
+    error.code = code;
     throw error;
   }
   try {
@@ -225,6 +239,42 @@ function cliCall(binary, root, tool, input) {
   } catch (error) {
     throw new Error(`PM Studio CLI 输出不是 JSON：${error.message}`);
   }
+}
+
+/** 已签收画布页保护：复用 signoff 的 artifact_digest 对应关系，不把有效签收页静默覆盖。 */
+async function signedCanvasPaths(rootReal, dataRoot) {
+  const result = new Set();
+  const signoffDir = path.join(rootReal, dataRoot, 'signoffs');
+  const manifestDir = path.join(rootReal, dataRoot, 'manifests');
+  let names = [];
+  try {
+    names = await fs.readdir(signoffDir);
+  } catch {
+    return result;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    let signoff;
+    let manifest;
+    try {
+      signoff = JSON.parse(await fs.readFile(path.join(signoffDir, name), 'utf8'));
+      manifest = JSON.parse(await fs.readFile(path.join(manifestDir, name), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!manifest || typeof manifest.artifact_digest !== 'string') continue;
+    const entries = [];
+    if (signoff.overall && typeof signoff.overall === 'object') entries.push(signoff.overall);
+    if (Array.isArray(signoff.items)) for (const item of signoff.items) if (item && typeof item === 'object') entries.push(item);
+    const valid = entries.some(
+      (entry) => typeof entry.decision === 'string' && entry.artifact_digest === manifest.artifact_digest,
+    );
+    if (!valid) continue;
+    for (const target of [manifest.path, ...Object.keys(manifest.file_digests || {}), ...Object.values(manifest.prototype_pages || {})]) {
+      if (typeof target === 'string' && target) result.add(target);
+    }
+  }
+  return result;
 }
 
 async function main() {
@@ -292,6 +342,22 @@ async function main() {
     ({ chromium } = loader(values.playwright || process.env.PM_STUDIO_PLAYWRIGHT || 'playwright'));
   } catch (error) {
     unavailable('未找到 Playwright：设置 PM_STUDIO_PLAYWRIGHT 指向本机 playwright 模块目录后重试');
+    return;
+  }
+  const binary = resolveCliBinary(values, rootReal);
+  if (!binary) {
+    output({ ok: false, code: 'CLI_UNAVAILABLE', hint: '未找到 pm-studio 程序：用 --binary 或 PM_STUDIO_BINARY 指定，或先执行 setup.mjs 安装' }, 1);
+    return;
+  }
+  let revision;
+  try {
+    revision = String(cliCall(binary, rootReal, 'project_open', {}).revision || '');
+  } catch (error) {
+    output({ ok: false, code: error.code || 'M1_WRITE_FAILED', hint: error.message }, 1);
+    return;
+  }
+  if (!revision) {
+    output({ ok: false, code: 'M1_WRITE_FAILED', hint: 'project_open 未返回 revision' }, 1);
     return;
   }
   const channel = values.channel || process.env.PM_STUDIO_BROWSER || '';
@@ -364,8 +430,10 @@ async function main() {
 
   const accepted = pages.filter((page) => !page.error && !page.error?.message);
   const skippedLocked = [];
+  const skippedSigned = [];
   const skippedOversize = [];
   const canvasPages = [];
+  const signedPaths = canvasDir ? await signedCanvasPaths(rootReal, dataRoot) : new Set();
   if (canvasDir) {
     for (const page of accepted) {
       let locked = hasLockedMarker(page._html || '');
@@ -376,7 +444,9 @@ async function main() {
           /* 画布尚无该页 */
         }
       }
+      const pageRel = relativeTo(rootReal, path.join(canvasDir, page.slug + '.html'));
       if (locked) skippedLocked.push({ route: page.route, slug: page.slug });
+      else if (signedPaths.has(pageRel)) skippedSigned.push({ route: page.route, slug: page.slug });
       else canvasPages.push(page);
     }
   }
@@ -404,6 +474,7 @@ async function main() {
     tokens: 'tokens.json',
     ...(canvasDir ? { canvas_dir: canvasRel } : {}),
     ...(skippedLocked.length ? { skipped_locked: skippedLocked } : {}),
+    ...(skippedSigned.length ? { skipped_signed: skippedSigned } : {}),
     ...(skippedOversize.length ? { skipped_oversize: skippedOversize } : {}),
   };
   const manifestText = JSON.stringify(manifest, null, 2);
@@ -424,18 +495,29 @@ async function main() {
     }
     const canvasFile = path.join(canvasDir, 'canvas.json');
     let canvas = { version: 1, pages: [], links: [] };
+    let canvasText = null;
     try {
-      const existing = JSON.parse(await fs.readFile(canvasFile, 'utf8'));
-      if (existing?.version === 1 && Array.isArray(existing.pages)) {
-        canvas = {
-          version: 1,
-          title: existing.title || '抓取快照画布',
-          pages: existing.pages,
-          links: Array.isArray(existing.links) ? existing.links : [],
-        };
+      canvasText = await fs.readFile(canvasFile, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (canvasText !== null) {
+      let existing = null;
+      try {
+        existing = JSON.parse(canvasText);
+      } catch {
+        existing = null;
       }
-    } catch {
-      /* 无旧 canvas.json 时新建 */
+      if (!(existing?.version === 1 && Array.isArray(existing.pages))) {
+        output({ ok: false, code: 'INVALID_CANVAS_CONFIG', hint: '目标 canvas.json 损坏，不能当作空白画布新建；先修复或归档旧画布' }, 1);
+        return;
+      }
+      canvas = {
+        version: 1,
+        title: existing.title || '抓取快照画布',
+        pages: existing.pages,
+        links: Array.isArray(existing.links) ? existing.links : [],
+      };
     }
     for (const page of canvasPages) {
       const file = page.slug + '.html';
@@ -450,22 +532,6 @@ async function main() {
     addText(relativeTo(rootReal, canvasFile), JSON.stringify(canvas, null, 2));
   }
 
-  const binary = resolveCliBinary(values, rootReal);
-  if (!binary) {
-    output({ ok: false, code: 'CLI_UNAVAILABLE', hint: '未找到 pm-studio 程序：用 --binary 或 PM_STUDIO_BINARY 指定，或先执行 setup.mjs 安装' }, 1);
-    return;
-  }
-  let revision;
-  try {
-    revision = String(cliCall(binary, rootReal, 'project_open', {}).revision || '');
-  } catch (error) {
-    output({ ok: false, code: error.code || 'M1_WRITE_FAILED', hint: error.message }, 1);
-    return;
-  }
-  if (!revision) {
-    output({ ok: false, code: 'M1_WRITE_FAILED', hint: 'project_open 未返回 revision' }, 1);
-    return;
-  }
   const artifacts = [...pending.values()];
   const operationId = `capture-snapshot-${createHash('sha256')
     .update(JSON.stringify({ revision, artifacts }))
@@ -500,6 +566,7 @@ async function main() {
     tokens: 'tokens.json',
     ...(canvasDir ? { canvas_dir: canvasRel } : {}),
     skipped_locked: skippedLocked,
+    skipped_signed: skippedSigned,
     skipped_oversize: skippedOversize,
     operation_id: operationId,
     revision: applied.revision,

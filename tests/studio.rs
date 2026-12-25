@@ -7786,6 +7786,9 @@ fn v52_r1_ingest_html_same_input_replay_is_idempotent() {
     .unwrap();
     let target = workspace.path().join("pm/artifacts/prototype");
     let snapshot = v51_snapshot_dir(&target);
+    let tx_before = fs::read_dir(workspace.path().join(".pm-studio/transactions"))
+        .unwrap()
+        .count();
     let second = api::execute(
         workspace.path(),
         "project_adopt_scan",
@@ -7793,10 +7796,22 @@ fn v52_r1_ingest_html_same_input_replay_is_idempotent() {
     )
     .unwrap();
     assert_eq!(second["ok"], true);
+    assert_eq!(second["recovered"], true);
     assert_eq!(second["stage"], first["stage"]);
     assert_eq!(second["source_digest"], first["source_digest"]);
     assert_eq!(second["ingested_boards"].as_array().unwrap().len(), 2);
     assert_eq!(v51_snapshot_dir(&target), snapshot);
+    assert_eq!(
+        fs::read_dir(workspace.path().join(".pm-studio/transactions"))
+            .unwrap()
+            .count(),
+        tx_before,
+        "同输入重放不得新开事务"
+    );
+    assert!(
+        !workspace.path().join(".pm-studio/archive").exists(),
+        "同输入重放不得重复归档"
+    );
 }
 
 #[test]
@@ -7950,4 +7965,310 @@ fn v52_r3_supersede_reject_answer_and_empty_accept_are_rejected() {
             .unwrap_err();
     assert_eq!(err.code, "INVALID_INPUT");
     assert!(err.next_action.contains("请选择一个方案"));
+}
+
+#[test]
+fn v52_01_changes_prepare_sources_only_accepts_snapshot_files() {
+    let mut project = Project::new();
+    project.changes(vec![v51_decision_card_record("v52-01-card", "L2")], vec![]);
+    assert!(
+        project.call("project_open", json!({}))["summary"]["decisions"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "v52-01-card")
+    );
+    let err = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({"operation_id":"v52-01-note","expected_revision":project.revision(),"reason":"T1 普通笔记","records":[],"artifacts":[{"path":"product/pm/sources/snapshot/note.md","content":"# 普通标题\n"}]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "PATH_REJECTED");
+    assert!(
+        !project
+            .root()
+            .join("product/pm/sources/snapshot/note.md")
+            .exists()
+    );
+    // 合法快照文件（含自定义输出目录）仍可通过同一公开入口
+    let applied = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({"operation_id":"v52-01-snapshot-ok","expected_revision":project.revision(),"reason":"合法快照","records":[],"auto_apply":true,"artifacts":[
+            {"path":"product/pm/sources/captured/screenshots/index.png","content":"png-bytes"},
+            {"path":"product/pm/sources/captured/pages/index.html","content":"<h1>ok</h1>"},
+            {"path":"product/pm/sources/captured/tokens.json","content":"{}"},
+            {"path":"product/pm/sources/captured/capture-manifest.json","content":"{}"},
+            {"path":"product/pm/sources/mycap/pages/other.html","content":"<h1>custom</h1>"}
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(applied["applied"], true);
+    // 原卡仍可读，summary.decisions 仍在
+    assert_eq!(
+        project.call("context_read", json!({"id":"v52-01-card"}))["record"]["decision_card"]["level"],
+        "L2"
+    );
+    assert!(project.call("project_open", json!({}))["summary"]["decisions"].is_object());
+    // 其它 sources 路径仍拒绝
+    for path in [
+        "product/pm/sources/captured/note.md",
+        "product/pm/sources/captured/evil.json",
+        "product/pm/sources/snapshot/notes.txt",
+    ] {
+        let err = api::execute(
+            project.root(),
+            "changes_prepare",
+            json!({"operation_id":format!("v52-01-reject-{}", path.len()),"expected_revision":project.revision(),"reason":"x","records":[],"artifacts":[{"path":path,"content":"x"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "PATH_REJECTED", "{path}");
+    }
+    // 损坏记录：读取必须给出可定位的 INVALID_RECORD，而不是把 decisions 当缺失/零
+    fs::create_dir_all(project.root().join("product/pm/sources/broken")).unwrap();
+    fs::write(
+        project.root().join("product/pm/sources/broken/bad.md"),
+        "# 不是记录\n",
+    )
+    .unwrap();
+    let corrupted = api::execute(project.root(), "project_open", json!({})).unwrap();
+    let decisions = &corrupted["summary"]["decisions"];
+    assert_eq!(decisions["status"], "read_error");
+    assert_eq!(decisions["error"]["code"], "INVALID_RECORD");
+    assert!(
+        decisions["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("bad.md")
+    );
+    assert!(decisions["pending_apply"].is_null());
+    let read_err =
+        api::execute(project.root(), "context_read", json!({"id":"v52-01-card"})).unwrap_err();
+    assert_eq!(read_err.code, "INVALID_RECORD");
+    fs::remove_file(project.root().join("product/pm/sources/broken/bad.md")).unwrap();
+    assert_eq!(
+        project.call("project_open", json!({}))["summary"]["decisions"]["status"],
+        "ok"
+    );
+}
+
+fn v52_01_boundary_source(pad_b: usize) -> TempDir {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("index.html"), "<h1>x</h1>").unwrap();
+    fs::write(
+        source.path().join("canvas.json"),
+        r#"{"version":1,"pages":[{"file":"index.html","title":"t"}],"links":[]}"#,
+    )
+    .unwrap();
+    fs::write(source.path().join("pad-a.css"), "a".repeat(4 * 1024 * 1024)).unwrap();
+    fs::write(source.path().join("pad-b.css"), "a".repeat(pad_b)).unwrap();
+    source
+}
+
+#[test]
+fn v52_01_ingest_serialized_changeset_and_single_file_boundaries() {
+    let source = v52_01_boundary_source(4_193_774);
+    let workspace = v52_r1_workspace(source.path());
+    let result = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    assert_eq!(result["ok"], true);
+    let operation_id = result["operation_id"].as_str().unwrap();
+    let journal: Value = serde_json::from_slice(
+        &fs::read(
+            workspace
+                .path()
+                .join(format!(".pm-studio/transactions/{operation_id}.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&journal["request"]).unwrap().len(),
+        8 * 1024 * 1024,
+        "恰好 8 MiB 的序列化 ChangeSet 应成功"
+    );
+
+    let source_over = v52_01_boundary_source(4_193_775);
+    let workspace_over = v52_r1_workspace(source_over.path());
+    let before = {
+        let mut names: Vec<_> = fs::read_dir(workspace_over.path().join(".pm-studio/transactions"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let err = api::execute(
+        workspace_over.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INGEST_LIMIT_EXCEEDED");
+    assert!(
+        !workspace_over
+            .path()
+            .join("pm/artifacts/prototype")
+            .exists()
+    );
+    let after: Vec<_> = fs::read_dir(workspace_over.path().join(".pm-studio/transactions"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(before.len(), after.len());
+    assert!(!workspace_over.path().join(".pm-studio/archive").exists());
+
+    // 单文件解码后 4 MiB 边界（base64 承载）
+    let source_bin = tempfile::tempdir().unwrap();
+    fs::write(source_bin.path().join("index.html"), "<h1>bin</h1>").unwrap();
+    let png = vec![0x89u8; 4 * 1024 * 1024];
+    fs::write(source_bin.path().join("hero.png"), &png).unwrap();
+    let workspace_bin = v52_r1_workspace(source_bin.path());
+    let ok = api::execute(
+        workspace_bin.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    assert_eq!(ok["ok"], true);
+    assert_eq!(
+        fs::read(workspace_bin.path().join("pm/artifacts/prototype/hero.png")).unwrap(),
+        png
+    );
+    let source_bin_over = tempfile::tempdir().unwrap();
+    fs::write(source_bin_over.path().join("index.html"), "<h1>bin</h1>").unwrap();
+    fs::write(
+        source_bin_over.path().join("hero.png"),
+        vec![0x89u8; 4 * 1024 * 1024 + 1],
+    )
+    .unwrap();
+    let workspace_bin_over = v52_r1_workspace(source_bin_over.path());
+    let err = api::execute(
+        workspace_bin_over.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INGEST_LIMIT_EXCEEDED");
+    assert!(
+        !workspace_bin_over
+            .path()
+            .join("pm/artifacts/prototype")
+            .exists()
+    );
+}
+
+#[test]
+fn v52_01_invalid_canvas_config_and_rejected_signoff_hint_are_distinct() {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("index.html"), "<h1>坏清单</h1>").unwrap();
+    fs::write(source.path().join("canvas.json"), "{broken json").unwrap();
+    let workspace = v52_r1_workspace(source.path());
+    let err = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INVALID_CANVAS_CONFIG");
+    assert!(!workspace.path().join("pm/artifacts/prototype").exists());
+
+    let source2 = tempfile::tempdir().unwrap();
+    v52_r1_source(source2.path());
+    let workspace2 = v52_r1_workspace(source2.path());
+    api::execute(
+        workspace2.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    v52_r1_write_manifest(workspace2.path(), "proto-r1", "r1-fixture-digest");
+    pm_studio::delivery::signoff::apply(
+        workspace2.path(),
+        &pm_studio::delivery::signoff::SignoffInput {
+            artifact_id: "proto-r1".into(),
+            scope: "artifact".into(),
+            decision: "rejected".into(),
+            comment: "订单页字段缺失，请补齐".into(),
+            request_id: None,
+        },
+    )
+    .unwrap();
+    let target = workspace2.path().join("pm/artifacts/prototype");
+    let snapshot = v51_snapshot_dir(&target);
+    let err = api::execute(
+        workspace2.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "CANVAS_SIGNED");
+    assert!(err.message.contains("已打回"), "{}", err.message);
+    assert_eq!(v51_snapshot_dir(&target), snapshot);
+}
+
+#[test]
+fn v52_01_ingest_recovers_after_record_write_loss_without_overwriting_human_edits() {
+    let source = tempfile::tempdir().unwrap();
+    v52_r1_source(source.path());
+    let workspace = v52_r1_workspace(source.path());
+    let record_path = workspace.path().join(".pm-studio/adoption.json");
+    let bound_record = fs::read(&record_path).unwrap();
+    let target = workspace.path().join("pm/artifacts/prototype");
+    let first = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    let op = first["operation_id"].as_str().unwrap().to_string();
+    let snapshot = v51_snapshot_dir(&target);
+    let tx_before = fs::read_dir(workspace.path().join(".pm-studio/transactions"))
+        .unwrap()
+        .count();
+
+    // 模拟 commit 成功但纳管记录写失败：把 adoption.json 退回绑定态
+    fs::write(&record_path, &bound_record).unwrap();
+    let recovered = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap();
+    assert_eq!(recovered["recovered"], true);
+    assert_eq!(recovered["operation_id"], op);
+    assert_eq!(recovered["stage"], "baseline_ingested");
+    assert_eq!(v51_snapshot_dir(&target), snapshot);
+    assert_eq!(
+        fs::read_dir(workspace.path().join(".pm-studio/transactions"))
+            .unwrap()
+            .count(),
+        tx_before
+    );
+    assert!(!workspace.path().join(".pm-studio/archive").exists());
+    let after_record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(after_record["stage"], "baseline_ingested");
+    assert_eq!(after_record["ingested_boards"][0]["operation_id"], op);
+
+    // 半成功后又有人改了画布：同输入恢复不得覆盖人改
+    fs::write(&record_path, &bound_record).unwrap();
+    fs::write(target.join("index.html"), "<h1>人工改过</h1>").unwrap();
+    let err = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "RECOVERY_REQUIRED");
+    assert_eq!(
+        fs::read_to_string(target.join("index.html")).unwrap(),
+        "<h1>人工改过</h1>"
+    );
 }

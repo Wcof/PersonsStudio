@@ -141,7 +141,19 @@ fn decision_rank(card: &crate::memory::DecisionCard) -> u8 {
 /// v5.1 WP1：开局总览的决策分级摘要；无 decision_card 的老项目不附加该键。
 fn decisions_summary(workspace: &Workspace) -> Option<Value> {
     use crate::memory::{DecisionCardStatus as Status, DecisionLevel as Level};
-    let inventory = crate::memory::records(workspace).ok()?;
+    let inventory = match crate::memory::records(workspace) {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            return Some(json!({
+                "status": "read_error",
+                "error": {"code": error.code, "message": error.message, "next_action": error.next_action},
+                "total": null, "shown": 0, "truncated": false,
+                "open_l3": null, "open_l2": null, "logged_l1": null,
+                "answered": null, "diverged": null, "pending_apply": null,
+                "items": [],
+            }));
+        }
+    };
     let mut cards: Vec<(&str, &crate::memory::DecisionCard)> = inventory
         .values()
         .filter(|hit| !hit.id.starts_with("personal-"))
@@ -153,8 +165,14 @@ fn decisions_summary(workspace: &Workspace) -> Option<Value> {
         })
         .collect();
     if cards.is_empty() {
-        return None;
+        return Some(json!({
+            "status": "empty", "total": 0, "shown": 0, "truncated": false, "remaining": 0,
+            "remaining_ids": [],
+            "open_l3": 0, "open_l2": 0, "logged_l1": 0, "answered": 0,
+            "diverged": 0, "pending_apply": 0, "items": [],
+        }));
     }
+    let total = cards.len();
     let mut open_l3 = 0;
     let mut open_l2 = 0;
     let mut logged_l1 = 0;
@@ -187,7 +205,7 @@ fn decisions_summary(workspace: &Workspace) -> Option<Value> {
             .then(a.0.cmp(b.0))
     });
     let items: Vec<Value> = cards
-        .into_iter()
+        .iter()
         .take(32)
         .map(|(id, card)| {
             json!({
@@ -207,7 +225,15 @@ fn decisions_summary(workspace: &Workspace) -> Option<Value> {
             })
         })
         .collect();
+    let shown = items.len();
+    let remaining_ids: Vec<&str> = cards.iter().skip(shown).map(|(id, _)| *id).collect();
     Some(json!({
+        "status": "ok",
+        "total": total,
+        "shown": shown,
+        "truncated": total > shown,
+        "remaining": total - shown,
+        "remaining_ids": remaining_ids,
         "open_l3": open_l3,
         "open_l2": open_l2,
         "logged_l1": logged_l1,

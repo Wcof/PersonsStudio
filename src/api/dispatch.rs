@@ -17,6 +17,28 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// v5.2 DSH-01：sources/ 只开放 capture-snapshot 的受控输出文件类型。
+fn snapshot_source_artifact(path: &str, sources_prefix: &str) -> bool {
+    let Some(rel) = path.strip_prefix(sources_prefix) else {
+        return false;
+    };
+    let parts: Vec<&str> = rel.split('/').collect();
+    let Some(name) = parts.last() else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "tokens.json" | "capture-manifest.json" => true,
+        _ if lower.ends_with(".png") => {
+            parts.len() >= 2 && parts[parts.len() - 2] == "screenshots" && name.len() > 4
+        }
+        _ if lower.ends_with(".html") => {
+            parts.len() >= 2 && parts[parts.len() - 2] == "pages" && name.len() > 5
+        }
+        _ => false,
+    }
+}
+
 /// 边界先解析所有类型和未知字段，再打开工作区产生副作用。
 pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Value> {
     if serde_json::to_vec(&arguments)?.len() > 8 * 1024 * 1024 {
@@ -359,12 +381,12 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                 let artifacts_prefix = workspace.data_path("artifacts/");
                 let sources_prefix = workspace.data_path("sources/");
                 if !artifact.path.starts_with(&artifacts_prefix)
-                    && !artifact.path.starts_with(&sources_prefix)
+                    && !snapshot_source_artifact(&artifact.path, &sources_prefix)
                 {
                     return Err(StudioError::new(
                         "PATH_REJECTED",
                         artifact.path,
-                        "公开文件变更仅接受 artifacts/ 或 sources/ 目录下产物",
+                        "公开文件变更仅接受 artifacts/ 目录产物，或 sources/ 下快照文件（screenshots/*.png、pages/*.html、tokens.json、capture-manifest.json）",
                     ));
                 }
                 changes.push(artifact);

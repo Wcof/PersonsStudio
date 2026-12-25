@@ -1628,3 +1628,86 @@ test('v5.2 R3: decision_cards marks L1 overturn as diverged and exposes applied 
   });
   assert.equal(l3.needsApply, true);
 });
+
+function v52WriteFakePlaywright(dir) {
+  const fakePlaywright = path.join(dir, 'fake-playwright');
+  write(path.join(fakePlaywright, 'package.json'), JSON.stringify({ name: 'playwright', version: '0.0.0', main: 'index.js' }));
+  write(path.join(fakePlaywright, 'index.js'), [
+    "const PAGE_HTML = '<!doctype html><html><head><title>页</title></head><body><h1>页</h1></body></html>';",
+    "exports.chromium = { async launch() {",
+    "  return { async newContext() { return { async newPage() {",
+    "    let evalCount = 0;",
+    "    const page = {",
+    "      url: '', setDefaultTimeout() {},",
+    "      async goto(url) { this.url = url; },",
+    "      async waitForTimeout() {},",
+    "      async title() { return '页'; },",
+    "      async screenshot() {",
+    "        if (process.env.V52_01_MUTATE) require('node:fs').writeFileSync(process.env.V52_01_MUTATE, 'mutated');",
+    "        return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);",
+    "      },",
+    "      async evaluate() { evalCount += 1; return evalCount === 1 ? PAGE_HTML : {}; },",
+    "    };",
+    "    return page;",
+    "  }, async close() {} }; }, async close() {} };",
+    "} };",
+  ].join('\n'));
+  return fakePlaywright;
+}
+
+test('v5.2 DSH 01: capture-snapshot skips signed page and refuses broken canvas', async (t) => {
+  fs.mkdirSync(fixtures, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(fixtures, 'capture-01-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, '项目');
+  fs.mkdirSync(root, { recursive: true });
+  install(root, '快照边界');
+  const fakePlaywright = v52WriteFakePlaywright(dir);
+  const script = path.join(repo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
+
+  write(path.join(root, 'pm/manifests/signed.json'), JSON.stringify({
+    artifact_digest: 'signed-digest', path: 'pm/artifacts/prototype/index.html', file_digests: {}, prototype_pages: {},
+  }));
+  write(path.join(root, 'pm/signoffs/signed.json'), JSON.stringify({
+    artifact_digest: 'signed-digest', overall: { decision: 'approved', artifact_digest: 'signed-digest' }, items: [],
+  }));
+  const result = spawnSync(process.execPath, [
+    script, '--root', root, '--url', 'http://127.0.0.1:9/', '--routes', '/,/new',
+    '--to-canvas', 'pm/artifacts/prototype', '--playwright', fakePlaywright, '--binary', bin,
+  ], { cwd: repo, encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.deepEqual(output.skipped_signed, [{ route: '/', slug: 'index' }]);
+  assert.equal(fs.existsSync(path.join(root, 'pm/artifacts/prototype/index.html')), false);
+  const canvas = JSON.parse(fs.readFileSync(path.join(root, 'pm/artifacts/prototype/canvas.json'), 'utf8'));
+  assert.deepEqual(canvas.pages.map((entry) => entry.file), ['new.html']);
+
+  // 损坏的目标 canvas.json：不得当空白新建
+  fs.writeFileSync(path.join(root, 'pm/artifacts/prototype/canvas.json'), '{broken json');
+  const broken = spawnSync(process.execPath, [
+    script, '--root', root, '--url', 'http://127.0.0.1:9/', '--routes', '/new',
+    '--to-canvas', 'pm/artifacts/prototype', '--playwright', fakePlaywright, '--binary', bin,
+  ], { cwd: repo, encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
+  assert.notEqual(broken.status, 0);
+  assert.equal(JSON.parse(broken.stdout).code, 'INVALID_CANVAS_CONFIG');
+});
+
+test('v5.2 DSH 01: capture-snapshot revision taken before reads rejects post-read mutation', async (t) => {
+  fs.mkdirSync(fixtures, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(fixtures, 'capture-01-rev-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, '项目');
+  fs.mkdirSync(root, { recursive: true });
+  install(root, '快照并发');
+  const fakePlaywright = v52WriteFakePlaywright(dir);
+  const script = path.join(repo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
+  const mutateFile = path.join(root, 'pm/unrelated.txt');
+  const result = spawnSync(process.execPath, [
+    script, '--root', root, '--url', 'http://127.0.0.1:9/', '--routes', '/',
+    '--to-canvas', 'pm/artifacts/prototype', '--playwright', fakePlaywright, '--binary', bin,
+  ], { cwd: repo, encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, V52_01_MUTATE: mutateFile } });
+  assert.notEqual(result.status, 0);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.code, 'REVISION_CONFLICT');
+  assert.equal(fs.existsSync(path.join(root, 'pm/artifacts/prototype/index.html')), false);
+});

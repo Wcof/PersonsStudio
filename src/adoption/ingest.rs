@@ -194,7 +194,11 @@ fn has_locked_marker(text: &str) -> bool {
 }
 
 /// 按产物查有效签收：复用 signoff::view 的 stale 判定，不自行解析签收字段。
-fn signoffs_hitting_target(workspace: &Workspace, target_rel: &str) -> StudioResult<Vec<String>> {
+/// 返回 (artifact_id, decision)；decision 用于区分「已通过」与「已打回」的提示。
+fn signoffs_hitting_target(
+    workspace: &Workspace,
+    target_rel: &str,
+) -> StudioResult<Vec<(String, String)>> {
     let prefix = format!("{target_rel}/");
     let mut hits = Vec::new();
     for file in workspace.files(&workspace.data_path("signoffs"))? {
@@ -221,14 +225,24 @@ fn signoffs_hitting_target(workspace: &Workspace, target_rel: &str) -> StudioRes
             continue;
         }
         let view = crate::delivery::signoff::view(workspace, &manifest)?;
-        let overall_valid = view["overall"]["stale"].as_bool() == Some(false);
-        let items_valid = view["items"].as_array().is_some_and(|items| {
-            items
-                .iter()
-                .any(|item| item["stale"].as_bool() == Some(false))
-        });
-        if overall_valid || items_valid {
-            hits.push(id.to_string());
+        let mut decision: Option<String> = None;
+        if view["overall"]["stale"].as_bool() == Some(false) {
+            decision = Some(
+                view["overall"]["decision"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            );
+        } else if let Some(items) = view["items"].as_array() {
+            for item in items {
+                if item["stale"].as_bool() == Some(false) {
+                    decision = Some(item["decision"].as_str().unwrap_or("").to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(decision) = decision {
+            hits.push((id.to_string(), decision));
         }
     }
     hits.sort();
@@ -257,6 +271,61 @@ fn archive_old_files(
     Ok(copied)
 }
 
+/// 查找与本次将提交内容相同的已成功 adoption ingest 事务（不重放归档/事务，供同输入
+/// 重放与「提交成功但纳管记录失败」恢复使用）。
+fn workspace_matches_changes(workspace: &Workspace, changes: &[FileChange]) -> bool {
+    changes
+        .iter()
+        .filter(|change| !change.deleted)
+        .all(|change| {
+            change.bytes().ok().is_some_and(|bytes| {
+                workspace
+                    .read_bytes(&change.path)
+                    .is_ok_and(|current| current == bytes)
+            })
+        })
+}
+
+fn completed_ingest_operation(workspace: &Workspace, changes: &[FileChange]) -> Option<String> {
+    let wanted = changes
+        .iter()
+        .filter(|change| !change.deleted)
+        .filter_map(|change| serde_json::to_value(change).ok())
+        .collect::<Vec<_>>();
+    for file in workspace.files(".pm-studio/transactions").ok()? {
+        if !file.ends_with(".json") {
+            continue;
+        }
+        let Ok(text) = workspace.read(&file) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if !value["receipt"].is_object() {
+            continue;
+        }
+        let Some(operation_id) = value["request"]["operation_id"].as_str() else {
+            continue;
+        };
+        if !operation_id.starts_with("adoption-ingest-") {
+            continue;
+        }
+        let Some(existing) = value["request"]["changes"].as_array() else {
+            continue;
+        };
+        let existing = existing
+            .iter()
+            .filter(|change| change["deleted"] != true)
+            .cloned()
+            .collect::<Vec<_>>();
+        if existing == wanted {
+            return Some(operation_id.to_string());
+        }
+    }
+    None
+}
+
 fn change_for(path: String, bytes: &[u8]) -> FileChange {
     if is_text_file(&path)
         && let Ok(text) = std::str::from_utf8(bytes)
@@ -282,6 +351,8 @@ pub fn ingest_html(
     input: &ProjectAdoptScanInput,
 ) -> StudioResult<Value> {
     let root = workspace.root().to_path_buf();
+    // v5.2 DSH-01：在读取目标、校验锁与签收之前取得修订，提交仍使用该修订。
+    let revision = workspace.snapshot()?.revision;
     let mut record = read_record(&root).ok_or_else(|| {
         StudioError::new(
             "ADOPTION_REQUIRED",
@@ -347,10 +418,22 @@ pub fn ingest_html(
         }
         let signed = signoffs_hitting_target(workspace, &target_rel)?;
         if !signed.is_empty() {
+            let described = signed
+                .iter()
+                .map(|(id, decision)| {
+                    let status = match decision.as_str() {
+                        "approved" => "已通过",
+                        "rejected" => "已打回",
+                        _ => "已签收",
+                    };
+                    format!("{id}（{status}）")
+                })
+                .collect::<Vec<_>>()
+                .join("、");
             return Err(StudioError::new(
                 "CANVAS_SIGNED",
-                format!("目标画布已被人工签收：{}", signed.join("、")),
-                "画布含人工锁定或已签收内容，请在工作台确认后先归档旧画布",
+                format!("目标画布已有有效人工签收：{described}"),
+                "画布含人工锁定或已签收内容，请在工作台确认后先归档旧画布；已打回的请先处理打回意见",
             ));
         }
     }
@@ -443,11 +526,17 @@ pub fn ingest_html(
         rows.push((file.clone(), bytes));
     }
 
-    let source_canvas = rows
-        .iter()
-        .find(|(name, _)| name == "canvas.json")
+    let source_canvas_row = rows.iter().find(|(name, _)| name == "canvas.json");
+    let source_canvas = source_canvas_row
         .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
         .and_then(|text| canvas_is_valid(text, &top_html));
+    if source_canvas_row.is_some() && source_canvas.is_none() {
+        return Err(StudioError::new(
+            "INVALID_CANVAS_CONFIG",
+            "源目录 canvas.json 无效",
+            "检查源目录 canvas.json 或删除后重试",
+        ));
+    }
     let generated = source_canvas.is_none();
     if generated {
         let texts: Vec<(String, String)> = rows
@@ -510,7 +599,52 @@ pub fn ingest_html(
         }
     }
 
-    let revision = workspace.snapshot()?.revision;
+    // v5.2 DSH-01：提交成功但写纳管记录失败后的恢复/同输入重放。找到内容相同的已成功
+    // ingest 事务即只补写纳管记录，不再覆盖画布（含人改）、也不再归档或新开事务。
+    let prior_ingest = completed_ingest_operation(workspace, &changes);
+    if prior_ingest.is_some()
+        && !workspace_matches_changes(workspace, &changes)
+        && record.stage != "baseline_ingested"
+    {
+        return Err(StudioError::new(
+            "RECOVERY_REQUIRED",
+            "上次收编已提交但纳管记录未完成，画布已有后续改动",
+            "先在项目核对画布与纳管记录，确认后再重新收编；不要直接用同输入覆盖人改",
+        ));
+    }
+    if prior_ingest.is_some() && workspace_matches_changes(workspace, &changes) {
+        let operation_id = prior_ingest.unwrap_or_default();
+        for board in &mut boards {
+            board.operation_id = operation_id.clone();
+        }
+        record.stage = "baseline_ingested".into();
+        record.canvas_dir = Some(target_rel.clone());
+        record.ingested_boards = boards;
+        record.external_dep_warnings = warnings;
+        record.summary = scanned.summary;
+        record.source_digest = scanned.source_digest;
+        record.last_scanned_at = utc_now();
+        record.file_fingerprints = scanned.file_fingerprints;
+        write_record(&root, &record)?;
+        return Ok(json!({
+            "action": "ingest_html",
+            "ok": true,
+            "canvas_dir": target_rel,
+            "canvas_generated": generated,
+            "ingested_boards": record.ingested_boards,
+            "external_dep_warnings": record.external_dep_warnings,
+            "external_dep_count": record.external_dep_warnings.len(),
+            "spa_risk": record.summary.spa_risk,
+            "stage": record.stage,
+            "source_digest": record.source_digest,
+            "files_copied": files.len(),
+            "bytes_copied": total,
+            "operation_id": operation_id,
+            "revision": revision,
+            "recovered": true,
+        }));
+    }
+
     let seed = digest(format!("{}{}{}", scanned.source_digest, target_rel, revision).as_bytes());
     let operation_id = format!("adoption-ingest-{}", &seed[..20]);
     let change = ChangeSet {
