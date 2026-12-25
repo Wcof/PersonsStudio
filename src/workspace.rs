@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_TRANSACTION_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_TRANSACTION_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_WORKSPACE_FILES: usize = 20_000;
 const MAX_COLLECTION_BYTES: u64 = 64 * 1024 * 1024;
 

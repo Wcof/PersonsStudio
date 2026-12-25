@@ -7405,3 +7405,393 @@ fn v51_wp0_same_directory_bind_skips_managed_data_to_avoid_self_loop() {
     .unwrap();
     assert_eq!(again["summary"]["files_scanned"], 2);
 }
+
+fn v52_r1_source(root: &Path) {
+    fs::write(
+        root.join("index.html"),
+        "<!doctype html><html><head><title>控制台首页</title></head><body><h1>控制台</h1><a href=\"orders.html\">订单</a></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        root.join("orders.html"),
+        "<!doctype html><html><head><title>订单</title></head><body><h1>订单列表</h1><a href=\"index.html\">首页</a></body></html>",
+    )
+    .unwrap();
+    fs::write(root.join("styles.css"), ":root{--color-brand:#0055ff}\n").unwrap();
+}
+
+fn v52_r1_workspace(source: &Path) -> TempDir {
+    let workspace = tempfile::tempdir().unwrap();
+    api::execute(
+        workspace.path(),
+        "project_open",
+        json!({"initialize":{"schema_version":1,"id":"adopt-r1","name":"纳管 R1","mode":"project","data_root":"pm","personal_roots":[]}}),
+    )
+    .unwrap();
+    api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"bind","source_root":source}),
+    )
+    .unwrap();
+    workspace
+}
+
+fn v52_r1_write_manifest(workspace: &Path, id: &str, digest: &str) {
+    let manifest = json!({
+        "schema_version": 3,
+        "id": id,
+        "kind": "prototype",
+        "path": "pm/artifacts/prototype/index.html",
+        "input_digests": {},
+        "artifact_digest": digest,
+        "required_checks": [],
+        "reports": []
+    });
+    fs::write(
+        workspace.join(format!("pm/manifests/{id}.json")),
+        serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn v52_r1_ingest_html_goes_through_m1_transaction_with_receipt_paths() {
+    let source = tempfile::tempdir().unwrap();
+    v52_r1_source(source.path());
+    let workspace = v52_r1_workspace(source.path());
+    let before = api::execute(workspace.path(), "project_open", json!({})).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ingested = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    let after = api::execute(workspace.path(), "project_open", json!({})).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(before, after, "收编必须改变项目修订");
+    let operation_id = ingested["operation_id"].as_str().unwrap();
+    assert!(operation_id.starts_with("adoption-ingest-"));
+    assert_eq!(ingested["revision"].as_str().unwrap(), after);
+    let journal_path = workspace
+        .path()
+        .join(format!(".pm-studio/transactions/{operation_id}.json"));
+    assert!(journal_path.is_file(), "M1 journal 必须存在");
+    let journal: Value = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+    assert_eq!(
+        journal["request"]["operation_id"].as_str().unwrap(),
+        operation_id
+    );
+    assert_eq!(
+        journal["request"]["expected_revision"].as_str().unwrap(),
+        before
+    );
+    assert_eq!(
+        journal["receipt"]["operation_id"].as_str().unwrap(),
+        operation_id
+    );
+    assert_eq!(journal["receipt"]["revision"].as_str().unwrap(), after);
+    let paths: Vec<&str> = journal["receipt"]["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| path.as_str().unwrap())
+        .collect();
+    for expected in [
+        "pm/artifacts/prototype/index.html",
+        "pm/artifacts/prototype/orders.html",
+        "pm/artifacts/prototype/styles.css",
+        "pm/artifacts/prototype/canvas.json",
+    ] {
+        assert!(
+            paths.contains(&expected),
+            "receipt paths 缺 {expected}: {paths:?}"
+        );
+    }
+    for board in ingested["ingested_boards"].as_array().unwrap() {
+        assert_eq!(board["operation_id"].as_str().unwrap(), operation_id);
+    }
+}
+
+#[test]
+fn v52_r1_overwrite_blocks_pm_locked_pages_and_accepts_explicit_zero() {
+    let source = tempfile::tempdir().unwrap();
+    v52_r1_source(source.path());
+    let workspace = v52_r1_workspace(source.path());
+    api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    let target = workspace.path().join("pm/artifacts/prototype");
+    let index = target.join("index.html");
+    let original = fs::read_to_string(&index).unwrap();
+
+    fs::write(
+        &index,
+        original.replacen(
+            "</body>",
+            "<div style=\"--pm-locked:1\">锁定</div></body>",
+            1,
+        ),
+    )
+    .unwrap();
+    let locked_snapshot = v51_snapshot_dir(&target);
+    let locked = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap_err();
+    assert_eq!(locked.code, "CANVAS_LOCKED");
+    assert_eq!(v51_snapshot_dir(&target), locked_snapshot);
+    assert!(locked.next_action.contains("画布含人工锁定或已签收内容"));
+
+    fs::write(
+        &index,
+        format!(
+            "{original}<style data-pm-overrides=\"1\">\nbody > div:nth-of-type(1) {{ --pm-locked:1!important; }}\n</style>"
+        ),
+    )
+    .unwrap();
+    let locked_override = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap_err();
+    assert_eq!(locked_override.code, "CANVAS_LOCKED");
+
+    fs::write(
+        &index,
+        original.replacen(
+            "</body>",
+            "<div style=\"--pm-locked:0\">未锁</div></body>",
+            1,
+        ),
+    )
+    .unwrap();
+    let unlocked = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap();
+    assert_eq!(unlocked["ok"], true);
+    assert_eq!(fs::read_to_string(&index).unwrap(), original);
+}
+
+#[test]
+fn v52_r1_overwrite_blocks_when_target_artifact_has_valid_signoff() {
+    let source = tempfile::tempdir().unwrap();
+    v52_r1_source(source.path());
+    let workspace = v52_r1_workspace(source.path());
+    api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    v52_r1_write_manifest(workspace.path(), "proto-r1", "r1-fixture-digest");
+    pm_studio::delivery::signoff::apply(
+        workspace.path(),
+        &pm_studio::delivery::signoff::SignoffInput {
+            artifact_id: "proto-r1".into(),
+            scope: "artifact".into(),
+            decision: "approved".into(),
+            comment: String::new(),
+            request_id: None,
+        },
+    )
+    .unwrap();
+    let target = workspace.path().join("pm/artifacts/prototype");
+    let snapshot = v51_snapshot_dir(&target);
+    let err = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "CANVAS_SIGNED");
+    assert_eq!(v51_snapshot_dir(&target), snapshot);
+}
+
+#[test]
+fn v52_r1_overwrite_archives_old_canvas_and_old_signoff_is_stale() {
+    let source = tempfile::tempdir().unwrap();
+    v52_r1_source(source.path());
+    let workspace = v52_r1_workspace(source.path());
+    api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    let target = workspace.path().join("pm/artifacts/prototype");
+    fs::write(target.join("legacy.html"), "<h1>旧归档页</h1>").unwrap();
+    let old_snapshot = v51_snapshot_dir(&target);
+    let old_orders = fs::read(target.join("orders.html")).unwrap();
+    let old_index = fs::read(target.join("index.html")).unwrap();
+
+    v52_r1_write_manifest(workspace.path(), "proto-r1", "r1-fixture-digest");
+    pm_studio::delivery::signoff::apply(
+        workspace.path(),
+        &pm_studio::delivery::signoff::SignoffInput {
+            artifact_id: "proto-r1".into(),
+            scope: "artifact".into(),
+            decision: "approved".into(),
+            comment: String::new(),
+            request_id: None,
+        },
+    )
+    .unwrap();
+    // 模拟产物重登记后旧签收失效（view 的 stale 判定）。
+    let manifest_path = workspace.path().join("pm/manifests/proto-r1.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["artifact_digest"] = json!("r1-after-reregister-digest");
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    {
+        let ws = Workspace::open(workspace.path()).unwrap();
+        let manifest = pm_studio::delivery::read_manifest(&ws, "proto-r1").unwrap();
+        let view = pm_studio::delivery::signoff::view(&ws, &manifest).unwrap();
+        assert_eq!(view["stale"], true);
+    }
+
+    fs::write(
+        source.path().join("orders.html"),
+        "<!doctype html><html><head><title>订单</title></head><body><h1>订单列表（第二版）</h1></body></html>",
+    )
+    .unwrap();
+    let overwritten = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap();
+    let operation_id = overwritten["operation_id"].as_str().unwrap();
+    let archive = workspace
+        .path()
+        .join(".pm-studio/archive")
+        .join(format!("adoption-{operation_id}"));
+    assert!(archive.join("index.html").is_file());
+    assert!(archive.join("orders.html").is_file());
+    assert!(archive.join("legacy.html").is_file());
+    assert!(archive.join("canvas.json").is_file());
+    assert_eq!(
+        fs::read(archive.join("legacy.html")).unwrap(),
+        "<h1>旧归档页</h1>".as_bytes()
+    );
+    assert_eq!(fs::read(archive.join("orders.html")).unwrap(), old_orders);
+    assert_eq!(fs::read(archive.join("index.html")).unwrap(), old_index);
+    assert_eq!(old_snapshot.len(), 5);
+    assert!(!target.join("legacy.html").exists());
+    assert!(
+        fs::read_to_string(target.join("orders.html"))
+            .unwrap()
+            .contains("第二版")
+    );
+    {
+        let ws = Workspace::open(workspace.path()).unwrap();
+        let manifest = pm_studio::delivery::read_manifest(&ws, "proto-r1").unwrap();
+        let view = pm_studio::delivery::signoff::view(&ws, &manifest).unwrap();
+        assert_eq!(view["stale"], true);
+    }
+}
+
+#[test]
+fn v52_r1_ingest_html_rejects_transaction_oversize_without_residue() {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(
+        source.path().join("index.html"),
+        "<!doctype html><html><head><title>大目录</title></head><body><h1>大</h1></body></html>",
+    )
+    .unwrap();
+    for name in ["big-a.css", "big-b.css", "big-c.css"] {
+        fs::write(source.path().join(name), "x".repeat(3 * 1024 * 1024)).unwrap();
+    }
+    let workspace = v52_r1_workspace(source.path());
+    let err = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INGEST_LIMIT_EXCEEDED");
+    assert!(!workspace.path().join("pm/artifacts/prototype").exists());
+    assert!(!workspace.path().join(".pm-studio/archive").exists());
+    let prepared = fs::read_dir(workspace.path().join(".pm-studio/prepared"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("adoption-ingest-")
+        })
+        .count();
+    assert_eq!(prepared, 0);
+    let transactions = fs::read_dir(workspace.path().join(".pm-studio/transactions"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("adoption-ingest-")
+        })
+        .count();
+    assert_eq!(transactions, 0);
+
+    let source2 = tempfile::tempdir().unwrap();
+    fs::write(
+        source2.path().join("index.html"),
+        "<!doctype html><html><head><title>大文件</title></head><body><h1>大</h1></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        source2.path().join("huge.css"),
+        "x".repeat(4 * 1024 * 1024 + 1),
+    )
+    .unwrap();
+    let workspace2 = v52_r1_workspace(source2.path());
+    let per_file = api::execute(
+        workspace2.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap_err();
+    assert_eq!(per_file.code, "INGEST_LIMIT_EXCEEDED");
+    assert!(!workspace2.path().join("pm/artifacts/prototype").exists());
+}
+
+#[test]
+fn v52_r1_ingest_html_same_input_replay_is_idempotent() {
+    let source = tempfile::tempdir().unwrap();
+    v52_r1_source(source.path());
+    let workspace = v52_r1_workspace(source.path());
+    let first = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    let target = workspace.path().join("pm/artifacts/prototype");
+    let snapshot = v51_snapshot_dir(&target);
+    let second = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap();
+    assert_eq!(second["ok"], true);
+    assert_eq!(second["stage"], first["stage"]);
+    assert_eq!(second["source_digest"], first["source_digest"]);
+    assert_eq!(second["ingested_boards"].as_array().unwrap().len(), 2);
+    assert_eq!(v51_snapshot_dir(&target), snapshot);
+}

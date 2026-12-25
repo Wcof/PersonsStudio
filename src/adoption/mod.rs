@@ -96,6 +96,9 @@ pub struct IngestedBoard {
     pub title: String,
     #[serde(default)]
     pub external_dep_count: usize,
+    /// 最近一次收编该画板的 M1 事务操作 ID（v5.2 R1）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub operation_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

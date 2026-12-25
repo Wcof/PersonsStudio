@@ -5,10 +5,11 @@ use super::{
     ExternalDepWarning, IngestedBoard, ProjectAdoptScanInput, read_record, skip_top_for, utc_now,
     write_record,
 };
-use crate::contracts::{StudioError, StudioResult, digest};
-use crate::workspace::{Workspace, checked_path};
+use crate::contracts::{ChangeSet, FileChange, StudioError, StudioResult, digest, encode_base64};
+use crate::workspace::{MAX_TRANSACTION_BYTES, Workspace, checked_path};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -19,7 +20,7 @@ const ALLOWED: &[&str] = &[
 ];
 const MAX_FILES: usize = 200;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+// 单次 M1 事务的实际门槛：序列化后的 ChangeSet JSON ≤ MAX_TRANSACTION_BYTES / 2。
 
 fn allowed(file: &str) -> bool {
     let lower = file.to_ascii_lowercase();
@@ -119,7 +120,11 @@ fn canvas_is_valid(text: &str, top_html: &[String]) -> Option<Value> {
     Some(value)
 }
 
-fn generated_canvas(root: &Path, top_html: &[String], texts: &[(String, String)]) -> Value {
+fn generated_canvas(
+    workspace_root: &Path,
+    top_html: &[String],
+    texts: &[(String, String)],
+) -> Value {
     let mut pages = Vec::new();
     let mut links = Vec::new();
     for file in top_html {
@@ -149,7 +154,7 @@ fn generated_canvas(root: &Path, top_html: &[String], texts: &[(String, String)]
             }
         }
     }
-    let title = fs::read_to_string(root.join(".pm-studio/project.json"))
+    let title = fs::read_to_string(workspace_root.join(".pm-studio/project.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|value| value["name"].as_str().map(str::to_string))
@@ -158,107 +163,120 @@ fn generated_canvas(root: &Path, top_html: &[String], texts: &[(String, String)]
     json!({"version": 1, "title": title, "pages": pages, "links": links})
 }
 
-fn staging_path(root: &Path) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    root.join(format!(
-        ".pm-studio/tmp/adoption-ingest-{}-{nanos}",
-        std::process::id()
-    ))
+fn is_text_file(file: &str) -> bool {
+    let lower = file.to_ascii_lowercase();
+    [".html", ".htm", ".css", ".js", ".mjs", ".json", ".svg"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
 }
 
-fn copy_tree(
-    staging: &Path,
-    source: &Path,
-    files: &[String],
-    top_html: &[String],
-) -> StudioResult<(usize, usize, bool, Vec<Value>)> {
-    let mut total: u64 = 0;
+/// 保守的 `--pm-locked` 文本检查：任一处显式值不是 `0` 即视为锁定。
+/// 精确继承判定在 `src/canvas/source.mjs`，这里宁可误拒。
+fn has_locked_marker(text: &str) -> bool {
+    const NEEDLE: &str = "--pm-locked";
+    let mut offset = 0;
+    while let Some(found) = text[offset..].find(NEEDLE) {
+        let after = &text[offset + found + NEEDLE.len()..];
+        let after = after.trim_start();
+        let after = after.strip_prefix(':').unwrap_or(after).trim_start();
+        let raw: String = after
+            .chars()
+            .take_while(|ch| !matches!(ch, ';' | '}' | '"' | '\'' | '>' | '\n' | '\r'))
+            .collect();
+        let lower = raw.trim().to_ascii_lowercase();
+        let value = lower.trim_end_matches("!important").trim();
+        if value != "0" {
+            return true;
+        }
+        offset += found + NEEDLE.len();
+    }
+    false
+}
+
+/// 按产物查有效签收：复用 signoff::view 的 stale 判定，不自行解析签收字段。
+fn signoffs_hitting_target(workspace: &Workspace, target_rel: &str) -> StudioResult<Vec<String>> {
+    let prefix = format!("{target_rel}/");
+    let mut hits = Vec::new();
+    for file in workspace.files(&workspace.data_path("signoffs"))? {
+        let Some(name) = file.rsplit('/').next() else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(manifest) = crate::delivery::read_manifest(workspace, id) else {
+            continue;
+        };
+        let points_at_target = manifest.path == target_rel
+            || manifest.path.starts_with(&prefix)
+            || manifest
+                .file_digests
+                .keys()
+                .any(|path| path == target_rel || path.starts_with(&prefix))
+            || manifest
+                .prototype_pages
+                .values()
+                .any(|path| path == target_rel || path.starts_with(&prefix));
+        if !points_at_target {
+            continue;
+        }
+        let view = crate::delivery::signoff::view(workspace, &manifest)?;
+        let overall_valid = view["overall"]["stale"].as_bool() == Some(false);
+        let items_valid = view["items"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item["stale"].as_bool() == Some(false))
+        });
+        if overall_valid || items_valid {
+            hits.push(id.to_string());
+        }
+    }
+    hits.sort();
+    Ok(hits)
+}
+
+/// overwrite 前把将被覆盖/删除的旧文件原样复制到 `.pm-studio/archive/adoption-<op>/`。
+fn archive_old_files(
+    root: &Path,
+    target_rel: &str,
+    existing: &[String],
+    operation_id: &str,
+) -> StudioResult<usize> {
+    let prefix = format!("{target_rel}/");
+    let archive = format!(".pm-studio/archive/adoption-{operation_id}");
     let mut copied = 0usize;
-    let mut texts: Vec<(String, String)> = Vec::new();
-    for file in files {
-        let from = source.join(file);
-        let metadata = fs::metadata(&from)?;
-        if metadata.len() > MAX_FILE_BYTES {
-            return Err(StudioError::new(
-                "INGEST_LIMIT_EXCEEDED",
-                format!("{file} 超过单文件 4 MiB 上限"),
-                "排除大文件后重试，或只收编本轮要改的页面",
-            ));
-        }
-        total += metadata.len();
-        if total > MAX_TOTAL_BYTES {
-            return Err(StudioError::new(
-                "INGEST_LIMIT_EXCEEDED",
-                "收编资源超过 64 MiB 上限",
-                "排除大文件后重试，或只收编本轮要改的页面",
-            ));
-        }
-        let to = staging.join(file);
-        if let Some(parent) = to.parent() {
+    for path in existing {
+        let inner = path.strip_prefix(&prefix).unwrap_or(path.as_str());
+        let destination = checked_path(root, &format!("{archive}/{inner}"))?;
+        if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(&from, &to)?;
+        fs::copy(checked_path(root, path)?, &destination)?;
         copied += 1;
-        let lower = file.to_ascii_lowercase();
-        if (lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with(".css"))
-            && let Ok(text) = fs::read_to_string(&from)
-        {
-            texts.push((file.clone(), text));
-        }
     }
-    let mut generated = false;
-    let mut board_values = Vec::new();
-    let source_canvas = fs::read_to_string(source.join("canvas.json")).ok();
-    let valid = source_canvas
-        .as_deref()
-        .and_then(|text| canvas_is_valid(text, top_html));
-    if valid.is_none() {
-        let canvas = generated_canvas(&source.join(".."), top_html, &texts);
-        fs::write(
-            staging.join("canvas.json"),
-            serde_json::to_vec_pretty(&canvas)?,
-        )?;
-        generated = true;
-    }
-    for file in top_html {
-        let text = texts
-            .iter()
-            .find(|(name, _)| name == file)
-            .map(|(_, text)| text.as_str())
-            .unwrap_or("");
-        let bytes = fs::read(source.join(file))?;
-        board_values.push(json!({
-            "board_file": file,
-            "source_file": file,
-            "source_sha256": digest(&bytes),
-            "title": super::html::title_text(text).unwrap_or_else(|| file.clone()),
-        }));
-    }
-    Ok((copied, total as usize, generated, board_values))
+    Ok(copied)
 }
 
-fn replace_target(staging: &Path, target: &Path, tmp: &Path) -> StudioResult<()> {
-    let backup = tmp.join(format!("adoption-backup-{}", std::process::id()));
-    let had_target = target.exists();
-    if had_target {
-        fs::rename(target, &backup)?;
+fn change_for(path: String, bytes: &[u8]) -> FileChange {
+    if is_text_file(&path)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return FileChange {
+            path,
+            content: text.to_string(),
+            encoding: None,
+            deleted: false,
+        };
     }
-    if let Err(error) = fs::rename(staging, target) {
-        if had_target {
-            let _ = fs::rename(&backup, target);
-        }
-        return Err(error.into());
+    FileChange {
+        path,
+        content: encode_base64(bytes),
+        encoding: Some("base64".into()),
+        deleted: false,
     }
-    if had_target {
-        let _ = fs::remove_dir_all(&backup);
-    }
-    Ok(())
 }
 
-/// ingest_html：读取已绑定源目录，白名单复制到暂存目录，全量校验后原子替换目标画布。
+/// ingest_html：读取已绑定源目录，经 M1 事务收编画布；overwrite 前检查人工锁与签收并归档旧画布。
 pub fn ingest_html(
     workspace: &mut Workspace,
     input: &ProjectAdoptScanInput,
@@ -296,12 +314,45 @@ pub fn ingest_html(
         .unwrap_or_else(|| workspace.data_path("artifacts/prototype"));
     validate_target(&root, &target_rel, &artifacts)?;
     let target = checked_path(&root, &target_rel)?;
-    if !input.overwrite.unwrap_or(false) && has_html(&target) {
+    let overwrite = input.overwrite.unwrap_or(false);
+    if !overwrite && has_html(&target) {
         return Err(StudioError::new(
             "CANVAS_NOT_EMPTY",
             target_rel.clone(),
             "先归档旧画布或传 overwrite: true",
         ));
+    }
+    let existing = workspace.files(&target_rel)?;
+
+    if overwrite && !existing.is_empty() {
+        let mut locked_pages = Vec::new();
+        for file in &existing {
+            let lower = file.to_ascii_lowercase();
+            if !(lower.ends_with(".html") || lower.ends_with(".htm")) {
+                continue;
+            }
+            let text = fs::read(checked_path(&root, file)?)
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            if text.is_none_or(|text| has_locked_marker(&text)) {
+                locked_pages.push(file.clone());
+            }
+        }
+        if !locked_pages.is_empty() {
+            return Err(StudioError::new(
+                "CANVAS_LOCKED",
+                format!("目标画布含人工锁定：{}", locked_pages.join("、")),
+                "画布含人工锁定或已签收内容，请在工作台确认后先归档旧画布",
+            ));
+        }
+        let signed = signoffs_hitting_target(workspace, &target_rel)?;
+        if !signed.is_empty() {
+            return Err(StudioError::new(
+                "CANVAS_SIGNED",
+                format!("目标画布已被人工签收：{}", signed.join("、")),
+                "画布含人工锁定或已签收内容，请在工作台确认后先归档旧画布",
+            ));
+        }
     }
 
     let mut skip = skip_top_for(&root, record.same_directory);
@@ -347,32 +398,6 @@ pub fn ingest_html(
         ));
     }
 
-    let tmp = checked_path(&root, ".pm-studio/tmp")?;
-    fs::create_dir_all(&tmp)?;
-    let staging = staging_path(&root);
-    fs::create_dir_all(&staging)?;
-    let outcome = (|| -> StudioResult<(usize, usize, bool, Vec<Value>)> {
-        let (copied, total, generated, boards) =
-            copy_tree(&staging, &source_canonical, &files, &top_html)?;
-        if let Some(text) = fs::read_to_string(staging.join("canvas.json")).ok()
-            && canvas_is_valid(&text, &top_html).is_none()
-        {
-            return Err(StudioError::new(
-                "INVALID_CANVAS_CONFIG",
-                "canvas.json 无效且无法自动生成",
-                "检查源目录 canvas.json 或删除后重试",
-            ));
-        }
-        Ok((copied, total, generated, boards))
-    })();
-    let (copied, total, generated, boards) = match outcome {
-        Ok(values) => values,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-    };
-
     let scan_input = ProjectAdoptScanInput {
         action: None,
         path: None,
@@ -383,18 +408,8 @@ pub fn ingest_html(
         max_pages: input.max_pages,
         max_files: input.max_files,
     };
-    let scanned = match super::scan::scan_target(
-        &source_canonical,
-        record.same_directory,
-        &root,
-        &scan_input,
-    ) {
-        Ok(value) => value,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-    };
+    let scanned =
+        super::scan::scan_target(&source_canonical, record.same_directory, &root, &scan_input)?;
     let mut warnings: Vec<ExternalDepWarning> = scanned.external_dep_warnings.clone();
     warnings.sort_by(|a, b| {
         a.file
@@ -402,31 +417,129 @@ pub fn ingest_html(
             .then(a.line.cmp(&b.line))
             .then(a.url.cmp(&b.url))
     });
-    let mut ingested: Vec<IngestedBoard> = boards
-        .into_iter()
-        .map(|board| IngestedBoard {
-            board_file: board["board_file"].as_str().unwrap_or("").to_string(),
-            source_file: board["source_file"].as_str().unwrap_or("").to_string(),
-            source_sha256: board["source_sha256"].as_str().unwrap_or("").to_string(),
-            title: board["title"].as_str().unwrap_or("").to_string(),
-            external_dep_count: warnings
+
+    let transaction_cap = MAX_TRANSACTION_BYTES / 2;
+    let mut rows: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total: u64 = 0;
+    for file in &files {
+        let from = source_canonical.join(file);
+        let metadata = fs::metadata(&from)?;
+        if metadata.len() > MAX_FILE_BYTES {
+            return Err(StudioError::new(
+                "INGEST_LIMIT_EXCEEDED",
+                format!("{file} 超过单文件 4 MiB 上限"),
+                "排除大文件后重试，或只收编本轮要改的页面",
+            ));
+        }
+        let bytes = fs::read(&from)?;
+        total += bytes.len() as u64;
+        if total > transaction_cap {
+            return Err(StudioError::new(
+                "INGEST_LIMIT_EXCEEDED",
+                format!("收编资源 {total} 字节，超过单次事务 8 MiB 上限"),
+                "只收编本轮要改的页面",
+            ));
+        }
+        rows.push((file.clone(), bytes));
+    }
+
+    let source_canvas = rows
+        .iter()
+        .find(|(name, _)| name == "canvas.json")
+        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+        .and_then(|text| canvas_is_valid(text, &top_html));
+    let generated = source_canvas.is_none();
+    if generated {
+        let texts: Vec<(String, String)> = rows
+            .iter()
+            .filter(|(name, _)| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with(".css")
+            })
+            .map(|(name, bytes)| (name.clone(), String::from_utf8_lossy(bytes).into_owned()))
+            .collect();
+        let canvas = generated_canvas(&root, &top_html, &texts);
+        let bytes = serde_json::to_vec_pretty(&canvas)?;
+        if let Some(slot) = rows.iter_mut().find(|(name, _)| name == "canvas.json") {
+            slot.1 = bytes;
+        } else {
+            rows.push(("canvas.json".into(), bytes));
+        }
+    }
+
+    let mut boards: Vec<IngestedBoard> = top_html
+        .iter()
+        .map(|file| {
+            let bytes = rows
                 .iter()
-                .filter(|warning| warning.file == board["source_file"].as_str().unwrap_or(""))
-                .count(),
+                .find(|(name, _)| name == file)
+                .map(|(_, bytes)| bytes.as_slice())
+                .unwrap_or(&[]);
+            let text = String::from_utf8_lossy(bytes);
+            IngestedBoard {
+                board_file: file.clone(),
+                source_file: file.clone(),
+                source_sha256: digest(bytes),
+                title: super::html::title_text(&text).unwrap_or_else(|| file.clone()),
+                external_dep_count: warnings
+                    .iter()
+                    .filter(|warning| warning.file == *file)
+                    .count(),
+                operation_id: String::new(),
+            }
         })
         .collect();
-    ingested.sort_by(|a, b| a.board_file.cmp(&b.board_file));
+    boards.sort_by(|a, b| a.board_file.cmp(&b.board_file));
 
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+    let mut changes: Vec<FileChange> = Vec::new();
+    for (name, bytes) in &rows {
+        changes.push(change_for(format!("{target_rel}/{name}"), bytes));
     }
-    if let Err(error) = replace_target(&staging, &target, &tmp) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
+    if overwrite {
+        let new_paths: BTreeSet<String> =
+            changes.iter().map(|change| change.path.clone()).collect();
+        for old in &existing {
+            if !new_paths.contains(old) {
+                changes.push(FileChange {
+                    path: old.clone(),
+                    content: String::new(),
+                    encoding: None,
+                    deleted: true,
+                });
+            }
+        }
+    }
+
+    let revision = workspace.snapshot()?.revision;
+    let seed = digest(format!("{}{}{}", scanned.source_digest, target_rel, revision).as_bytes());
+    let operation_id = format!("adoption-ingest-{}", &seed[..20]);
+    let change = ChangeSet {
+        operation_id: operation_id.clone(),
+        expected_revision: revision.clone(),
+        reason: "HTML 原型收编到画布（M1 事务）".into(),
+        changes,
+    };
+    let serialized = serde_json::to_vec(&change)?.len() as u64;
+    if serialized > transaction_cap {
+        return Err(StudioError::new(
+            "INGEST_LIMIT_EXCEEDED",
+            format!("收编变更集序列化后 {serialized} 字节，超过单次事务 8 MiB 上限"),
+            "只收编本轮要改的页面",
+        ));
+    }
+
+    if overwrite && !existing.is_empty() {
+        archive_old_files(&root, &target_rel, &existing, &operation_id)?;
+    }
+    workspace.prepare(&change)?;
+    let receipt = workspace.commit(change)?;
+
+    for board in &mut boards {
+        board.operation_id = operation_id.clone();
     }
     record.stage = "baseline_ingested".into();
     record.canvas_dir = Some(target_rel.clone());
-    record.ingested_boards = ingested;
+    record.ingested_boards = boards;
     record.external_dep_warnings = warnings;
     record.summary = scanned.summary;
     record.source_digest = scanned.source_digest;
@@ -445,7 +558,9 @@ pub fn ingest_html(
         "spa_risk": record.summary.spa_risk,
         "stage": record.stage,
         "source_digest": record.source_digest,
-        "files_copied": copied,
+        "files_copied": files.len(),
         "bytes_copied": total,
+        "operation_id": operation_id,
+        "revision": receipt.revision,
     }))
 }

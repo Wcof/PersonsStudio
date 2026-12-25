@@ -15,7 +15,7 @@
 
 ### 路径 A｜AI 画的 HTML / 静态原型（`html_prototype`）
 
-1. `project_adopt_scan(action:"ingest_html")` 0-Token 原样收编进唯一画布（默认 `<data_root>/artifacts/prototype`，可用 `target_dir`）；**严禁擅自重写推倒原设计**。已有画布且非空会 `CANVAS_NOT_EMPTY`：先归档旧画布或显式 `overwrite:true`。
+1. `project_adopt_scan(action:"ingest_html")` 0-Token 原样收编进唯一画布（默认 `<data_root>/artifacts/prototype`，可用 `target_dir`）；**严禁擅自重写推倒原设计**。收编走 M1 事务（`ingested_boards[].operation_id` 可核），旧画布在 `overwrite:true` 前自动归档到 `.pm-studio/archive/`。已有画布且非空会 `CANVAS_NOT_EMPTY`：先归档旧画布或显式 `overwrite:true`。目标画布含人工锁定（`--pm-locked` 非 0）→ `CANVAS_LOCKED`；已有指向该画布的有效签收 → `CANVAS_SIGNED`（Fail-Closed，无绕过参数）。单次提交上限为序列化后 8 MiB、单文件 4 MiB，超限 `INGEST_LIMIT_EXCEEDED`：只收编本轮要改的页面。
 2. `external_dep_warnings > 0` 时做最小离线化修复（内联/本地化外链 CSS/字体/占位图），跑 `design_measure` 确认离线不白屏、无溢出；`spa_risk:true` 按 `canvas-advanced.md` 拆多页。
 3. 逐页读画布 HTML，逆向产出 `feature-list.md`、`business-flow.md`、现状 PRD（每页绑 `<!-- pm:board=<file>.html -->` 与 `[Rxx]`）。
 4. 页面里没画清楚的异常态、权限、边界规则、mock 假数据口径，按三态分离落成 WP1 L2/L3 决策卡。
