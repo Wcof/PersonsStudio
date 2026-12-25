@@ -6958,6 +6958,19 @@ fn v51_decision_budget_and_examples() {
     let setup =
         fs::read_to_string(format!("{root}/.agents/skills/pm-studio/scripts/setup.mjs")).unwrap();
     assert!(setup.contains("references/autopilot.md"));
+    assert!(setup.contains("references/ingest.md"));
+    let ingest = fs::read_to_string(format!(
+        "{root}/.agents/skills/pm-studio/references/ingest.md"
+    ))
+    .unwrap();
+    for needle in [
+        "user_statement",
+        "external_observation",
+        "model_inference",
+        "access_status",
+    ] {
+        assert!(ingest.contains(needle), "ingest.md 缺 {needle}");
+    }
 }
 
 #[test]

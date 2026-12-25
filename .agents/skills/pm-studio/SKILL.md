@@ -20,6 +20,7 @@ license: MIT
 - 设计研究：[design-reuse.md](references/design-reuse.md)、`method_read(prototype-plan)`；画布：[canvas.md](references/canvas.md)、[canvas-advanced.md](references/canvas-advanced.md)
 - 验收：[verification.md](references/verification.md)；工作台：[workbench.md](references/workbench.md)
 - 决策分级与自主运行：[autopilot.md](references/autopilot.md)
+- 获取背景与来源记录：[ingest.md](references/ingest.md)
 - 逆向与存量接入：[reverse.md](references/reverse.md)
 
 ## 高速路径与防爆仓
