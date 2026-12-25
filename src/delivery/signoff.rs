@@ -24,6 +24,11 @@ pub struct SignoffInput {
     pub comment: String,
     #[serde(default)]
     pub request_id: Option<String>,
+    /// 阅读该产物时看到的登记摘要；缺一不可，不能用提交时的 manifest 补填。
+    #[serde(default, alias = "artifact_digest")]
+    pub expected_artifact_digest: Option<String>,
+    #[serde(default, alias = "verification_digest")]
+    pub expected_verification_digest: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -92,6 +97,49 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
 
     let workspace = Workspace::open(root)?;
     let manifest = crate::delivery::read_manifest(&workspace, &input.artifact_id)?;
+    let expected_artifact = input
+        .expected_artifact_digest
+        .as_deref()
+        .map(str::trim)
+        .ok_or_else(|| {
+            StudioError::new(
+                "SIGNOFF_VERSION_REQUIRED",
+                input.artifact_id.clone(),
+                "签收请求需带阅读时的产物与验证契约摘要；刷新验收页后重新核对再签收",
+            )
+        })?;
+    let expected_verification = input
+        .expected_verification_digest
+        .as_deref()
+        .map(str::trim)
+        .ok_or_else(|| {
+            StudioError::new(
+                "SIGNOFF_VERSION_REQUIRED",
+                input.artifact_id.clone(),
+                "签收请求需带阅读时的产物与验证契约摘要；刷新验收页后重新核对再签收",
+            )
+        })?;
+    if expected_artifact != manifest.artifact_digest
+        || expected_verification != manifest.verification_digest
+    {
+        return Err(StudioError::new(
+            "SIGNOFF_VERSION_CONFLICT",
+            input.artifact_id.clone(),
+            "你看到的版本已更新；刷新验收页对比变化后再签收，旧请求不能签新版本",
+        ));
+    }
+    // 有验收契约的当前登记必须与磁盘和输入一致；无 verification_cases 的旧/合成登记
+    // 只做摘要比对（旧项目和最小夹具不被追溯阻断）。
+    if !manifest.verification_digest.is_empty() {
+        let current = crate::delivery::status(&workspace, &input.artifact_id)?;
+        if current["current"].as_bool() != Some(true) {
+            return Err(StudioError::new(
+                "SIGNOFF_VERSION_CONFLICT",
+                input.artifact_id.clone(),
+                "登记后的原稿、来源或验收证据已变化；刷新验收页对比变化并重新登记后再签收",
+            ));
+        }
+    }
     let path = signoff_path(&workspace, &input.artifact_id);
     let existing = if workspace.exists(&path)? {
         serde_json::from_str(&workspace.read(&path)?).unwrap_or_else(|_| json!({}))
@@ -161,10 +209,22 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
     }))
 }
 
-fn mark_stale(mut entry: Value, current_digest: &str) -> Value {
+fn mark_stale(mut entry: Value, current_digest: &str, current_verification: &str) -> Value {
     if entry.is_object() {
-        let stale = entry["artifact_digest"].as_str() != Some(current_digest);
+        let artifact_stale = entry["artifact_digest"].as_str() != Some(current_digest);
+        let verification_stale = entry["verification_digest"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty() && value != current_verification);
+        let stale = artifact_stale || verification_stale;
         entry["stale"] = json!(stale);
+        let mut reasons = Vec::new();
+        if artifact_stale {
+            reasons.push("artifact_digest");
+        }
+        if verification_stale {
+            reasons.push("verification_digest");
+        }
+        entry["stale_reasons"] = json!(reasons);
     }
     entry
 }
@@ -184,8 +244,9 @@ pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<
     }
     let stored: Value = serde_json::from_str(&workspace.read(&path)?)?;
     let current = manifest.artifact_digest.as_str();
+    let current_verification = manifest.verification_digest.as_str();
     let overall = match stored.get("overall") {
-        Some(value) if !value.is_null() => mark_stale(value.clone(), current),
+        Some(value) if !value.is_null() => mark_stale(value.clone(), current, current_verification),
         _ => Value::Null,
     };
     let mut stale = overall
@@ -198,7 +259,7 @@ pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<
         .unwrap_or_default()
         .into_iter()
         .map(|entry| {
-            let marked = mark_stale(entry, current);
+            let marked = mark_stale(entry, current, current_verification);
             stale |= marked["stale"].as_bool().unwrap_or(false);
             marked
         })
@@ -208,8 +269,20 @@ pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .map(|entry| mark_stale(entry, current))
+        .map(|entry| mark_stale(entry, current, current_verification))
         .collect();
+    let stale_reason = if stale {
+        Some(
+            if overall["stale"].as_bool() == Some(true) || items.iter().any(|i| i["stale"] == true)
+            {
+                "签名时的产物或验证契约与当前登记不一致，请刷新对比后重新签收"
+            } else {
+                "签收时的摘要与当前登记不一致"
+            },
+        )
+    } else {
+        None
+    };
     Ok(json!({
         "schema_version": 1,
         "exists": true,
@@ -218,6 +291,7 @@ pub fn view(workspace: &Workspace, manifest: &ArtifactManifest) -> StudioResult<
         "verification_digest": stored["verification_digest"],
         "updated_at": stored["updated_at"],
         "stale": stale,
+        "stale_reason": stale_reason,
         "overall": overall,
         "items": items,
         "history": history,

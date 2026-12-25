@@ -4349,12 +4349,21 @@ fn v42_human_signoff_approved_rejected_and_stale_on_artifact_change() {
     let register = json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]});
     project.write("artifact_register", register.clone());
     use pm_studio::delivery::signoff::{SignoffInput, apply, view};
+    let manifest0 =
+        project.call("artifact_status", json!({"id":"spec","verbose":true}))["manifest"].clone();
+    let expected_artifact = manifest0["artifact_digest"].as_str().unwrap().to_string();
+    let expected_verification = manifest0["verification_digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let rejected_without_comment = SignoffInput {
         artifact_id: "spec".into(),
         scope: "rule:R01".into(),
         decision: "rejected".into(),
         comment: "   ".into(),
         request_id: None,
+        expected_artifact_digest: Some(expected_artifact.clone()),
+        expected_verification_digest: Some(expected_verification.clone()),
     };
     let invalid = apply(project.root(), &rejected_without_comment).unwrap_err();
     assert_eq!(invalid.code, "INVALID_INPUT");
@@ -4367,6 +4376,8 @@ fn v42_human_signoff_approved_rejected_and_stale_on_artifact_change() {
             decision: "approved".into(),
             comment: "整包验收通过".into(),
             request_id: None,
+            expected_artifact_digest: Some(expected_artifact.clone()),
+            expected_verification_digest: Some(expected_verification.clone()),
         },
     )
     .unwrap();
@@ -4391,6 +4402,8 @@ fn v42_human_signoff_approved_rejected_and_stale_on_artifact_change() {
             decision: "rejected".into(),
             comment: "退货地址说明缺失，请补充".into(),
             request_id: Some("req-signoff-1".into()),
+            expected_artifact_digest: Some(expected_artifact.clone()),
+            expected_verification_digest: Some(expected_verification.clone()),
         },
     )
     .unwrap();
@@ -7440,7 +7453,7 @@ fn v52_r1_workspace(source: &Path) -> TempDir {
     workspace
 }
 
-fn v52_r1_write_manifest(workspace: &Path, id: &str, digest: &str) {
+fn v52_r1_write_manifest(workspace: &Path, id: &str, digest: &str) -> (String, String) {
     let manifest = json!({
         "schema_version": 3,
         "id": id,
@@ -7448,6 +7461,7 @@ fn v52_r1_write_manifest(workspace: &Path, id: &str, digest: &str) {
         "path": "pm/artifacts/prototype/index.html",
         "input_digests": {},
         "artifact_digest": digest,
+        "verification_digest": "",
         "required_checks": [],
         "reports": []
     });
@@ -7456,6 +7470,7 @@ fn v52_r1_write_manifest(workspace: &Path, id: &str, digest: &str) {
         serde_json::to_string(&manifest).unwrap(),
     )
     .unwrap();
+    (digest.to_string(), String::new())
 }
 
 #[test]
@@ -7601,7 +7616,8 @@ fn v52_r1_overwrite_blocks_when_target_artifact_has_valid_signoff() {
         json!({"action":"ingest_html"}),
     )
     .unwrap();
-    v52_r1_write_manifest(workspace.path(), "proto-r1", "r1-fixture-digest");
+    let (expected_artifact, expected_verification) =
+        v52_r1_write_manifest(workspace.path(), "proto-r1", "r1-fixture-digest");
     pm_studio::delivery::signoff::apply(
         workspace.path(),
         &pm_studio::delivery::signoff::SignoffInput {
@@ -7610,6 +7626,8 @@ fn v52_r1_overwrite_blocks_when_target_artifact_has_valid_signoff() {
             decision: "approved".into(),
             comment: String::new(),
             request_id: None,
+            expected_artifact_digest: Some(expected_artifact),
+            expected_verification_digest: Some(expected_verification),
         },
     )
     .unwrap();
@@ -7642,7 +7660,8 @@ fn v52_r1_overwrite_archives_old_canvas_and_old_signoff_is_stale() {
     let old_orders = fs::read(target.join("orders.html")).unwrap();
     let old_index = fs::read(target.join("index.html")).unwrap();
 
-    v52_r1_write_manifest(workspace.path(), "proto-r1", "r1-fixture-digest");
+    let (expected_artifact, expected_verification) =
+        v52_r1_write_manifest(workspace.path(), "proto-r1", "r1-fixture-digest");
     pm_studio::delivery::signoff::apply(
         workspace.path(),
         &pm_studio::delivery::signoff::SignoffInput {
@@ -7651,6 +7670,8 @@ fn v52_r1_overwrite_archives_old_canvas_and_old_signoff_is_stale() {
             decision: "approved".into(),
             comment: String::new(),
             request_id: None,
+            expected_artifact_digest: Some(expected_artifact),
+            expected_verification_digest: Some(expected_verification),
         },
     )
     .unwrap();
@@ -8189,7 +8210,8 @@ fn v52_01_invalid_canvas_config_and_rejected_signoff_hint_are_distinct() {
         json!({"action":"ingest_html"}),
     )
     .unwrap();
-    v52_r1_write_manifest(workspace2.path(), "proto-r1", "r1-fixture-digest");
+    let (expected_artifact, expected_verification) =
+        v52_r1_write_manifest(workspace2.path(), "proto-r1", "r1-fixture-digest");
     pm_studio::delivery::signoff::apply(
         workspace2.path(),
         &pm_studio::delivery::signoff::SignoffInput {
@@ -8198,6 +8220,8 @@ fn v52_01_invalid_canvas_config_and_rejected_signoff_hint_are_distinct() {
             decision: "rejected".into(),
             comment: "订单页字段缺失，请补齐".into(),
             request_id: None,
+            expected_artifact_digest: Some(expected_artifact),
+            expected_verification_digest: Some(expected_verification),
         },
     )
     .unwrap();
@@ -8348,4 +8372,142 @@ fn v52_02_decisions_summary_reports_total_truncation_and_remaining_ids() {
     let empty_summary = empty.call("project_open", json!({}))["summary"]["decisions"].clone();
     assert_eq!(empty_summary["status"], "empty");
     assert_eq!(empty_summary["total"], 0);
+}
+
+#[test]
+fn v52_03_signoff_requires_read_version_and_rejects_stale_concurrent_requests() {
+    use pm_studio::delivery::signoff::{SignoffInput, apply, view};
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "退货期限 15 天")],
+        vec![json!({"path":"product/pm/artifacts/spec.md","content":"退货期限 15 天，签收版本测试原文"})],
+    );
+    project.write(
+        "artifact_register",
+        json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]}),
+    );
+    let status = project.call("artifact_status", json!({"id":"spec","verbose":true}));
+    let manifest = status["manifest"].clone();
+    let artifact_digest = manifest["artifact_digest"].as_str().unwrap().to_string();
+    let verification_digest = manifest["verification_digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!artifact_digest.is_empty() && !verification_digest.is_empty());
+    let artifact_view = pm_studio::studio::project(project.root()).unwrap();
+    let exposed = artifact_view["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "spec")
+        .unwrap()
+        .clone();
+    assert_eq!(exposed["artifact_digest"], artifact_digest);
+    assert_eq!(exposed["verification_digest"], verification_digest);
+
+    let missing = SignoffInput {
+        artifact_id: "spec".into(),
+        scope: "artifact".into(),
+        decision: "approved".into(),
+        comment: String::new(),
+        request_id: None,
+        expected_artifact_digest: None,
+        expected_verification_digest: None,
+    };
+    assert_eq!(
+        apply(project.root(), &missing).unwrap_err().code,
+        "SIGNOFF_VERSION_REQUIRED"
+    );
+
+    // T2：旧阅读摘要（old）在登记摘要变 new 后不得落签收
+    fs::write(
+        project.root().join("product/pm/artifacts/spec.md"),
+        "原稿被改了，但还没重登记",
+    )
+    .unwrap();
+    let stale_file = SignoffInput {
+        artifact_id: "spec".into(),
+        scope: "artifact".into(),
+        decision: "approved".into(),
+        comment: String::new(),
+        request_id: None,
+        expected_artifact_digest: Some(artifact_digest.clone()),
+        expected_verification_digest: Some(verification_digest.clone()),
+    };
+    assert_eq!(
+        apply(project.root(), &stale_file).unwrap_err().code,
+        "SIGNOFF_VERSION_CONFLICT"
+    );
+    assert!(
+        !project
+            .root()
+            .join("product/pm/signoffs/spec.json")
+            .exists()
+    );
+    fs::write(
+        project.root().join("product/pm/artifacts/spec.md"),
+        "退货期限 15 天，签收版本测试原文",
+    )
+    .unwrap();
+
+    let old_request = SignoffInput {
+        artifact_id: "spec".into(),
+        scope: "artifact".into(),
+        decision: "approved".into(),
+        comment: "看 old 时点了通过".into(),
+        request_id: None,
+        expected_artifact_digest: Some("old".into()),
+        expected_verification_digest: Some(verification_digest.clone()),
+    };
+    let err = apply(project.root(), &old_request).unwrap_err();
+    assert_eq!(err.code, "SIGNOFF_VERSION_CONFLICT");
+    assert!(
+        !project
+            .root()
+            .join("product/pm/signoffs/spec.json")
+            .exists()
+    );
+    let old_verification = SignoffInput {
+        expected_artifact_digest: Some(artifact_digest.clone()),
+        expected_verification_digest: Some("checks-old".into()),
+        ..old_request.clone()
+    };
+    assert_eq!(
+        apply(project.root(), &old_verification).unwrap_err().code,
+        "SIGNOFF_VERSION_CONFLICT"
+    );
+
+    let good = SignoffInput {
+        artifact_id: "spec".into(),
+        scope: "artifact".into(),
+        decision: "approved".into(),
+        comment: "对照当前登记版本通过".into(),
+        request_id: None,
+        expected_artifact_digest: Some(artifact_digest.clone()),
+        expected_verification_digest: Some(verification_digest.clone()),
+    };
+    assert_eq!(
+        apply(project.root(), &good).unwrap()["decision"],
+        "approved"
+    );
+    // 仅证据契约变化（artifact_digest 不变）也要判 stale
+    let mpath = project.root().join("product/pm/manifests/spec.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&mpath).unwrap()).unwrap();
+    m["verification_digest"] = json!("checks-after-evidence-change");
+    fs::write(&mpath, serde_json::to_vec(&m).unwrap()).unwrap();
+    let ws = Workspace::open_readonly(project.root()).unwrap();
+    let changed_manifest = pm_studio::delivery::read_manifest(&ws, "spec").unwrap();
+    let stale_view = view(&ws, &changed_manifest).unwrap();
+    assert_eq!(stale_view["stale"], true);
+    assert_eq!(stale_view["overall"]["stale"], true);
+    assert!(stale_view["stale_reason"].is_string());
+    assert!(
+        stale_view["overall"]["stale_reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "verification_digest")
+    );
+    assert_eq!(stale_view["history"].as_array().unwrap().len(), 1);
+    assert_eq!(stale_view["history"][0]["decision"], "approved");
 }

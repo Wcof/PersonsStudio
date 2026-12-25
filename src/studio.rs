@@ -233,6 +233,8 @@ fn artifact(ws: &Workspace, id: &str) -> StudioResult<Value> {
         "id":id,
         "path": m.path,
         "kind": m.kind,
+        "artifact_digest": m.artifact_digest,
+        "verification_digest": m.verification_digest,
         "inputs": m.input_digests.keys().collect::<Vec<_>>(),
         "required": m.required_checks,
         "reports": reports,

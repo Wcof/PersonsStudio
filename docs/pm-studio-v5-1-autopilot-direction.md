@@ -139,3 +139,4 @@ WP1–WP7 只解决**单个需求内的自主交付**。要成为独当一面的
 - **v5.2 后续交接**　截至 `e65884c`，R1–R3 和 M-R 已完成。后续从 01 核对增量缺口。WP7 从真实任务积累案例，WP8 先验证项目内纠正复用。见[本轮决策记录](pm-studio-product-consensus.md#decisions)。
 - **v5.2 DSH 01 来源与画布边界**：sources 公开文件写入只收快照受控文件；summary.decisions 区分 empty/read_error/ok 并可取回截断余项；ingest 早取修订、签收打回提示、损坏画布拒绝、记录失败恢复与同输入幂等；capture 提前取修订、`skipped_signed`、损坏 canvas 拒绝。
 - **v5.2 DSH 02 认可/改选/部分成功**：L1 accept 是认可不是 diverged；summary 截断与 remaining_ids；B 面作答成功入篮失败提示与幂等重试（卡片+答案版本+操作 id）；autopilot 明确 diverged 只作历史、调度看 needs_apply。
+- **v5.2 DSH 03 签收版本与证据**：签收必带阅读时 artifact/verification 摘要并核对登记+实际状态；概览复用 deliveryLabel，自评不计机器通过，截图文案/绑定按 artifact。

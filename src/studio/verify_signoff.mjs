@@ -120,6 +120,8 @@ export function signoffActions({
         scope,
         decision: 'approved',
         comment: '',
+        expected_artifact_digest: artifact.artifact_digest,
+        expected_verification_digest: artifact.verification_digest,
       });
       state.notice = `已登记人工通过：${scopeLabel(artifact, scope)}`;
       await options.onRefresh?.();
@@ -147,6 +149,8 @@ export function signoffActions({
         scope,
         decision: 'rejected',
         comment,
+        expected_artifact_digest: artifact.artifact_digest,
+        expected_verification_digest: artifact.verification_digest,
       });
       const what = context.rule ? ruleChineseTitle(context.rule) : checkName(context.report?.check || '检查');
       try {
@@ -199,6 +203,8 @@ export function signoffActions({
           scope: 'artifact',
           decision: 'approved',
           comment: '人工总签收：确认整包验收通过',
+          expected_artifact_digest: artifact.artifact_digest,
+          expected_verification_digest: artifact.verification_digest,
         });
       }
       state.notice = '已记录人工签收，交付状态请查看验收进度';

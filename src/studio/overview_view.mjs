@@ -11,6 +11,8 @@ import {
   answerDisplayText,
 } from './decision_cards.mjs';
 import { screenshotForBoard } from './prd_view.mjs';
+import { screenshotEntriesFor } from './prd_model.mjs';
+import { deliveryLabel, trustTier } from './verify_model.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
 import { announceReviewCartChange } from './review_cart.mjs';
 
@@ -125,9 +127,14 @@ export function overviewView(data, options = {}) {
   }
   const covered = [...allRules].filter((id) => coveredRules.has(id)).length;
   const boards = allBoardEntries(data);
-  const signed = (data.artifacts || []).filter((a) => a.human_signoff?.overall?.decision === 'approved' && !a.human_signoff.overall?.stale).length;
+  const signoffState = (artifact) => deliveryLabel([artifact], { pending: 0, rejected: 0 });
+  const signed = (data.artifacts || []).filter((a) => signoffState(a).startsWith('人工已')).length;
   const pendingSign = Math.max(0, (data.artifacts || []).filter((a) => a.kind).length - signed);
-  const machinePassed = (data.artifacts || []).flatMap((a) => a.reports || []).filter((r) => r.status === 'passed').length;
+  const allReports = (data.artifacts || []).flatMap((a) => a.reports || []);
+  const machineReports = allReports.filter((report) => trustTier(report) === 'machine');
+  const machinePassed = machineReports.filter((report) => report.status === 'passed').length;
+  const machineFailed = machineReports.filter((report) => report.status === 'failed').length;
+  const aiReviewPassed = allReports.filter((report) => trustTier(report) === 'ai_self_review' && report.status === 'passed').length;
 
   function redrawNotice() {
     if (notice) {
@@ -375,31 +382,43 @@ export function overviewView(data, options = {}) {
     return card;
   }
 
+  function artifactShots(artifact) {
+    return screenshotEntriesFor(artifact).map((entry, index) => ({
+      src: '/shot/' + data.key + '/' + entry.hash,
+      caption: entry.path ? String(entry.path).split('/').pop() : '实拍截图 ' + (index + 1),
+      alt: '实拍截图',
+    }));
+  }
+
   function signoffQueue() {
     const section = el('section', 'overview-section overview-signoff');
     section.append(el('div', 'overview-section-head', el('h2', '', '待你验收'), small('点缩略图放大审阅，可原地通过或提意见')));
     const artifacts = (data.artifacts || []).filter((a) => a.kind);
     if (!artifacts.length) { section.append(box('empty', '当前没有待验收的交付物')); return section; }
-    const shots = boardShots(data);
     const grid = box('overview-signoff-grid');
     for (const artifact of artifacts) {
       const title = artifactTitle(data, artifact);
-      const ok = artifact.human_signoff?.overall?.decision === 'approved' && !artifact.human_signoff.overall?.stale;
+      const state = signoffState(artifact);
+      const ok = state.startsWith('人工已');
+      const shotList = artifactShots(artifact);
       const card = el('article', 'overview-signoff-card');
       card.dataset.artifactId = artifact.id;
-      const thumb = shots[artifact.kind === 'prototype' ? 0 : Math.min(1, shots.length - 1)];
+      const thumb = shotList[0] || null;
       const imageBox = box('overview-signoff-thumb');
       if (thumb) {
         const img = el('img', { src: thumb.src, alt: title, loading: 'lazy' });
         const button = el('button', { type: 'button', className: 'overview-thumb-button', 'aria-label': '放大审阅：' + title });
         button.append(img);
-        button.onclick = () => openLightbox({ images: shots, index: shots.indexOf(thumb), title: '原型截图审阅', onApprove: () => openArtifactSignoff(artifact), onReject: () => { closeLightbox(); openRejectDialog(artifact); }, onEdit: () => closeLightbox() });
+        button.onclick = () => openLightbox({ images: shotList, index: 0, title: '原型截图审阅', onApprove: () => openArtifactSignoff(artifact), onReject: () => { closeLightbox(); openRejectDialog(artifact); }, onEdit: () => closeLightbox() });
         imageBox.append(button);
       } else imageBox.append(small('暂无实拍截图'));
+      const shotNote = artifact.kind === 'prototype'
+        ? boardCountForArtifact(artifact, data) + ' 个页面 · ' + (shotList.length ? `已实拍 ${shotList.length} 张` : '暂无实拍截图')
+        : '文档交付物';
       const action = el('button', { type: 'button', className: 'button secondary overview-signoff-action' }, ok ? '已签收' : '签收并通过');
       action.disabled = ok;
       action.onclick = () => openArtifactSignoff(artifact);
-      card.append(imageBox, el('div', 'overview-signoff-copy', el('h3', '', title), small(artifact.kind === 'prototype' ? boardCountForArtifact(artifact, data) + ' 个页面 · 已实拍' : '文档交付物'), chip(ok ? '已签收' : '待签收', ok ? 'green' : 'amber'), action));
+      card.append(imageBox, el('div', 'overview-signoff-copy', el('h3', '', title), small(shotNote), chip(ok ? '已签收' : (state === '待人工签收' ? '待签收' : state), ok ? 'green' : 'amber'), action));
       grid.append(card);
     }
     section.append(grid);
@@ -412,7 +431,7 @@ export function overviewView(data, options = {}) {
 
   async function openArtifactSignoff(artifact) {
     try {
-      await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: 'approved', comment: '概览页一键通过' });
+      await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: 'approved', comment: '概览页一键通过', expected_artifact_digest: artifact.artifact_digest, expected_verification_digest: artifact.verification_digest });
       notice = '已签收：' + artifactTitle(data, artifact);
       await options.onRefresh?.();
     } catch (e) { error = e.message; render(); }
@@ -442,7 +461,7 @@ export function overviewView(data, options = {}) {
       const comment = area.value.trim();
       if (!comment) { err.textContent = '打回修改必须填写具体原因'; return; }
       try {
-        await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: 'rejected', comment });
+        await api('artifact_signoff', { key: data.key, artifact_id: artifact.id, scope: 'artifact', decision: 'rejected', comment, expected_artifact_digest: artifact.artifact_digest, expected_verification_digest: artifact.verification_digest });
         try {
           await api('review_cart_add', {
             key: data.key, kind: 'verify_reject', title: '验收修改意见：' + artifactTitle(data, artifact),
@@ -489,12 +508,12 @@ export function overviewView(data, options = {}) {
     section.append(
       el('div', 'overview-brief-kicker', '本轮简报'),
       el('h2', '', '3 秒看懂这一轮交付'),
-      el('p', 'overview-brief-line', `调研结论 ${records.length} 条，待拍板 ${pendingDecisions.length} 项（阻塞待拍板 ${blockingDecisions} 项 · 待确认 ${confirmingDecisions} 项）· 规则覆盖 ${covered}/${allRules.size}（${rate}%）· 原型页面 ${boards.length} 个 · 待签收 ${pendingSign} 项 · 机器实测通过 ${machinePassed} 项`),
+      el('p', 'overview-brief-line', `调研结论 ${records.length} 条，待拍板 ${pendingDecisions.length} 项（阻塞待拍板 ${blockingDecisions} 项 · 待确认 ${confirmingDecisions} 项）· 规则关联用例 ${covered}/${allRules.size}（${rate}%）· 原型页面 ${boards.length} 个 · 待签收 ${pendingSign} 项 · 机器实测通过 ${machinePassed}/${machineReports.length} 项（未通过 ${machineFailed} 项）· AI 自评通过待复核 ${aiReviewPassed} 项`),
     );
     const metrics = box('overview-metrics');
     for (const [labelText, value, note] of [
       ['调研结论', String(records.length), `待拍板 ${pendingDecisions.length} 项`],
-      ['PRD 规则覆盖', `${covered}/${allRules.size}`, `${rate}% 有依据`],
+      ['PRD 规则用例关联', `${covered}/${allRules.size}`, `${rate}% 有对应用例，不代表通过`],
       ['原型页面', String(boards.length), '真实页面缩略图'],
       ['验收签收', `${signed}/${signed + pendingSign}`, '人工签收独立于机器结果'],
     ]) metrics.append(box('overview-metric', el('span', 'overview-metric-label', labelText), el('strong', '', value), small(note)));

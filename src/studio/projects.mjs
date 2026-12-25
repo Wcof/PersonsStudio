@@ -611,7 +611,7 @@ const fields = {
   review_cart_clear: ['key', 'ids'],
   review_cart_pack: ['key', 'ids'],
   record_decide: ['key', 'id', 'decision', 'answer', 'rationale'],
-  artifact_signoff: ['key', 'artifact_id', 'scope', 'decision', 'comment', 'request_id'],
+  artifact_signoff: ['key', 'artifact_id', 'scope', 'decision', 'comment', 'request_id', 'expected_artifact_digest', 'expected_verification_digest'],
   retro_record: ['key', 'title', 'body'],
 };
 export function setup(binary, paths, origin) {
