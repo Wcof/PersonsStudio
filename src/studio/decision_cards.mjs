@@ -80,7 +80,13 @@ function normalizeStructuredDecision(record, card) {
     proceededWith,
     answer,
     answerNote: asText(card.answer_note),
-    diverged: card.level === 'L2' && status === 'answered' && answer !== proceededWith,
+    diverged: (card.level === 'L2' || card.level === 'L1') && status === 'answered' && answer !== proceededWith,
+    appliedAt: card.applied_at ?? null,
+    appliedNote: asText(card.applied_note),
+    needsApply:
+      status === 'answered' &&
+      card.applied_at == null &&
+      (card.level === 'L3' || ((card.level === 'L2' || card.level === 'L1') && answer !== proceededWith)),
     impactScope: {
       pages: asList(card.impact_scope?.pages),
       sections: asList(card.impact_scope?.sections),
@@ -110,6 +116,9 @@ function normalizeLegacyDecision(record) {
     answer: '',
     answerNote: '',
     diverged: false,
+    appliedAt: null,
+    appliedNote: '',
+    needsApply: false,
     impactScope: { pages: [], sections: [], rules: [] },
   };
 }

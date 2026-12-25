@@ -6866,11 +6866,14 @@ fn v51_decision_human_answer_divergence_and_summary() {
     assert_eq!(summary["answered"], 2);
     assert_eq!(summary["diverged"], 1);
     assert_eq!(summary["open_l2"], 0);
+    assert_eq!(summary["pending_apply"], 1);
     let items = summary["items"].as_array().unwrap();
-    // L2 diverged 排在新作答的 L3 answered 之前
-    assert_eq!(items[0]["id"], "v51-l3-a");
-    assert_eq!(items[1]["id"], "v51-l2-b");
-    assert_eq!(items[1]["diverged_from_proceeded"], true);
+    // v5.2 R3：pending_apply 优先（L2 改选待处理）→ 再 open L3
+    assert_eq!(items[0]["id"], "v51-l2-b");
+    assert_eq!(items[0]["needs_apply"], true);
+    assert_eq!(items[0]["diverged_from_proceeded"], true);
+    assert_eq!(items[1]["id"], "v51-l3-a");
+    assert_eq!(items[1]["needs_apply"], false);
 
     // 已有人类作答的卡：Agent 改 answer 或 question → DECISION_ANSWER_REQUIRES_HUMAN
     let stored = project.call("context_read", json!({"id": "v51-l2-a"}))["record"].clone();
@@ -7794,4 +7797,157 @@ fn v52_r1_ingest_html_same_input_replay_is_idempotent() {
     assert_eq!(second["source_digest"], first["source_digest"]);
     assert_eq!(second["ingested_boards"].as_array().unwrap().len(), 2);
     assert_eq!(v51_snapshot_dir(&target), snapshot);
+}
+
+#[test]
+fn v52_r3_applied_fields_guard_flow_and_pending_apply_summary() {
+    let mut project = Project::new();
+    project.changes(
+        vec![
+            v51_decision_card_record("v52-r3-l2", "L2"),
+            v51_decision_card_record("v52-r3-l3", "L3"),
+        ],
+        vec![],
+    );
+    let source_text =
+        fs::read_to_string(project.root().join("product/pm/sources/v52-r3-l2.md")).unwrap();
+    assert!(!source_text.contains("applied_at"));
+    let summary0 = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary0["pending_apply"], 0);
+
+    // 未作答的卡写 applied_at → INVALID_DECISION_CARD
+    let mut open = project.call("context_read", json!({"id":"v52-r3-l2"}))["record"].clone();
+    open["decision_card"]["applied_at"] = json!(1_700_000_000_000u64);
+    let err = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({"operation_id":"v52-r3-open-applied","expected_revision":project.revision(),"reason":"非法写 applied_at","records":[open],"artifacts":[]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INVALID_DECISION_CARD");
+
+    // 人类 L2 改选 → diverged，needs_apply 为 true
+    let answered = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-r3-l2",
+        "answer",
+        Some("B"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(answered["diverged_from_proceeded"], true);
+    let summary = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary["pending_apply"], 1);
+    let items = summary["items"].as_array().unwrap();
+    assert_eq!(items[0]["id"], "v52-r3-l2");
+    assert_eq!(items[0]["needs_apply"], true);
+    assert!(items[0]["applied_at"].is_null());
+
+    // 人类回答 L3 → 同样进入待处理
+    let l3 = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-r3-l3",
+        "answer",
+        Some("A"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(l3["diverged_from_proceeded"], false);
+    let summary = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary["pending_apply"], 2);
+    let items = summary["items"].as_array().unwrap();
+    assert_eq!(items[0]["needs_apply"], true);
+    assert_eq!(items[1]["needs_apply"], true);
+
+    // AI 按人类答案返工后只补 applied_at / applied_note → 成功
+    let stored = project.call("context_read", json!({"id":"v52-r3-l2"}))["record"].clone();
+    let mut applied = stored.clone();
+    applied["decision_card"]["applied_at"] = json!(1_700_000_000_000u64);
+    applied["decision_card"]["applied_note"] = json!("已按你的改选更新订单页与规则 R12");
+    let done = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({"operation_id":"v52-r3-apply-ok","expected_revision":project.revision(),"reason":"AI 回写已处理","records":[applied],"artifacts":[],"auto_apply":true}),
+    )
+    .unwrap();
+    assert_eq!(done["applied"], true);
+    let summary = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary["pending_apply"], 1);
+    let items = summary["items"].as_array().unwrap();
+    assert_eq!(items[0]["id"], "v52-r3-l3");
+    assert_eq!(items[0]["needs_apply"], true);
+    let l2_item = items.iter().find(|item| item["id"] == "v52-r3-l2").unwrap();
+    assert_eq!(l2_item["needs_apply"], false);
+    assert_eq!(l2_item["applied_at"], json!(1_700_000_000_000u64));
+    assert_eq!(l2_item["applied_note"], "已按你的改选更新订单页与规则 R12");
+
+    // AI 借补 applied_at 同时改 answer → 被拒
+    let mut tampered = stored.clone();
+    tampered["decision_card"]["applied_at"] = json!(1_700_000_000_001u64);
+    tampered["decision_card"]["answer"] = json!("A");
+    let err = api::execute(
+        project.root(),
+        "changes_prepare",
+        json!({"operation_id":"v52-r3-tamper","expected_revision":project.revision(),"reason":"借补 applied_at 改 answer","records":[tampered],"artifacts":[]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "DECISION_ANSWER_REQUIRES_HUMAN");
+
+    // 人类改选后 applied_at / applied_note 被清空
+    let reanswered = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-r3-l2",
+        "answer",
+        Some("A"),
+        None,
+    )
+    .unwrap();
+    assert!(reanswered["decision_card"].get("applied_at").is_none());
+    assert!(reanswered["decision_card"].get("applied_note").is_none());
+    assert_eq!(reanswered["diverged_from_proceeded"], false);
+    let after = project.call("context_read", json!({"id":"v52-r3-l2"}))["record"].clone();
+    assert!(after["decision_card"].get("applied_at").is_none());
+}
+
+#[test]
+fn v52_r3_supersede_reject_answer_and_empty_accept_are_rejected() {
+    let mut project = Project::new();
+    project.changes(vec![v51_decision_card_record("v52-r3-f5-l2", "L2")], vec![]);
+
+    let err = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-r3-f5-l2",
+        "supersede",
+        Some("A"),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INVALID_INPUT");
+    assert!(err.next_action.contains("decision=answer"));
+    let err = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-r3-f5-l2",
+        "reject",
+        Some("A"),
+        Some("打回"),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "INVALID_INPUT");
+    let unchanged = project.call("context_read", json!({"id":"v52-r3-f5-l2"}))["record"].clone();
+    assert_eq!(unchanged["decision_card"]["status"], "open");
+    assert!(unchanged["decision_card"]["answer"].is_null());
+
+    // 有选项但无 recommended / proceeded_with 的 L1：accept 空选 → INVALID_INPUT
+    let mut nochoice = v51_decision_card_record("v52-r3-f5-nochoice", "L1");
+    {
+        let card = nochoice["decision_card"].as_object_mut().unwrap();
+        card.remove("recommended");
+        card.insert("proceeded_with".into(), Value::Null);
+    }
+    project.changes(vec![nochoice], vec![]);
+    let err =
+        pm_studio::memory::record_decide(project.root(), "v52-r3-f5-nochoice", "accept", None)
+            .unwrap_err();
+    assert_eq!(err.code, "INVALID_INPUT");
+    assert!(err.next_action.contains("请选择一个方案"));
 }

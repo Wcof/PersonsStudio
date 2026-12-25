@@ -78,14 +78,27 @@ pub struct DecisionCard {
     pub answered_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_at: Option<u64>,
+    /// v5.2 R3：AI 已按人类答案返工（或恢复阻塞分支）后回写的时间戳（毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_at: Option<u64>,
+    /// v5.2 R3：回写时说明改了哪些页面 / 章节 / 规则（≤500 字）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_note: Option<String>,
 }
 
 impl DecisionCard {
-    /// L2 已作答且选择与 `proceeded_with` 不一致：人类改选，需按影响范围返工。
+    /// L1 / L2 已作答且选择与 `proceeded_with` 不一致：人类改选，需按影响范围返工。
     pub fn diverged_from_proceeded(&self) -> bool {
-        self.level == DecisionLevel::L2
+        matches!(self.level, DecisionLevel::L1 | DecisionLevel::L2)
             && self.status == DecisionCardStatus::Answered
             && self.answer.as_deref() != self.proceeded_with.as_deref()
+    }
+
+    /// v5.2 R3：人类已作答但 AI 尚未回写 applied_at 的卡需要本轮处理。
+    pub fn needs_apply(&self) -> bool {
+        self.status == DecisionCardStatus::Answered
+            && self.applied_at.is_none()
+            && (self.level == DecisionLevel::L3 || self.diverged_from_proceeded())
     }
 }
 
@@ -155,6 +168,13 @@ pub(crate) fn validate_decision_card(
     {
         return Err(invalid(id, "proceeded_with 必须命中 options 中某项 id"));
     }
+    if card
+        .applied_note
+        .as_ref()
+        .is_some_and(|note| note.chars().count() > 500)
+    {
+        return Err(invalid(id, "applied_note 最多 500 字"));
+    }
     match card.level {
         DecisionLevel::L3 => {
             if !card.blocking {
@@ -191,16 +211,29 @@ pub(crate) fn validate_decision_card(
         if let Some(before) = prev
             && before.answered_by.as_deref() == Some("human")
         {
-            let unchanged = card == before;
-            let mut superseded = before.clone();
+            // v5.2 R3：允许在其余字段完全不变的前提下只补 applied_at / applied_note。
+            let mut without_applied = card.clone();
+            without_applied.applied_at = None;
+            without_applied.applied_note = None;
+            let mut prior = before.clone();
+            prior.applied_at = None;
+            prior.applied_note = None;
+            let unchanged = without_applied == prior;
+            let mut superseded = prior.clone();
             superseded.status = DecisionCardStatus::Superseded;
-            if !unchanged && card != &superseded {
+            if !unchanged && without_applied != superseded {
                 return Err(answer_guard(
                     id,
                     "人类已作答的决策卡只能原样保留，或把 status 改为 superseded 且答案与问题不变",
                 ));
             }
             return Ok(());
+        }
+        if card.applied_at.is_some() || card.applied_note.is_some() {
+            return Err(invalid(
+                id,
+                "未作答的决策卡不能写 applied_at / applied_note",
+            ));
         }
         if card.status == DecisionCardStatus::Answered
             || card.answer.is_some()
@@ -278,6 +311,9 @@ fn apply_answer(updated: &mut KnowledgeRecord, answer: &str, note: Option<&str>,
         card.answer_note = note.map(str::to_owned);
         card.answered_by = Some("human".into());
         card.answered_at = Some(now);
+        // v5.2 R3：人类改选后需要重新处理，旧的已处理标记清空。
+        card.applied_at = None;
+        card.applied_note = None;
     }
 }
 
@@ -362,17 +398,36 @@ pub fn record_decide_with_answer(
             ));
         }
     };
+    if matches!(decision, "supersede" | "reject") && picked.is_some() {
+        return Err(StudioError::new(
+            "INVALID_INPUT",
+            id,
+            "supersede / reject 不能带 answer，改用 decision=answer",
+        ));
+    }
     let mut updated = original.clone();
     updated.status = next_status;
     if let Some(card) = updated.decision_card.as_mut() {
         if decision == "accept" {
-            let chosen = picked
-                .map(str::to_owned)
-                .or_else(|| card.recommended.clone())
-                .or_else(|| card.proceeded_with.clone())
-                .unwrap_or_else(|| "accept".to_owned());
-            apply_answer(&mut updated, &chosen, note, now_ms());
-        } else if let Some(chosen) = picked.map(str::to_owned) {
+            let chosen = if card.options.is_empty() {
+                picked
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "accept".to_owned())
+            } else {
+                let chosen = picked
+                    .map(str::to_owned)
+                    .or_else(|| card.recommended.clone())
+                    .or_else(|| card.proceeded_with.clone())
+                    .ok_or_else(|| StudioError::new("INVALID_INPUT", id, "请选择一个方案"))?;
+                if !card.options.iter().any(|option| option.id == chosen) {
+                    return Err(StudioError::new(
+                        "INVALID_INPUT",
+                        format!("{id}：answer 不在可选方案中"),
+                        "answer 使用该决策卡选项 id，或 custom 并写 rationale",
+                    ));
+                }
+                chosen
+            };
             apply_answer(&mut updated, &chosen, note, now_ms());
         } else {
             card.status = DecisionCardStatus::Superseded;

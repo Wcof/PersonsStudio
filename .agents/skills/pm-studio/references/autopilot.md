@@ -53,9 +53,10 @@
 ## 接续与推进：先读 `project_open(initialize:null).summary.decisions`
 
 ```json
-{"open_l3": 1, "open_l2": 2, "logged_l1": 3, "answered": 1, "diverged": 1,
+{"open_l3": 1, "open_l2": 2, "logged_l1": 3, "answered": 1, "diverged": 1, "pending_apply": 1,
  "items": [{"id": "dec-auth", "level": "L3", "status": "open", "blocking": true, "question": "...",
             "recommended": "A", "proceeded_with": null, "answer": null, "diverged_from_proceeded": false,
+            "needs_apply": false, "applied_at": null, "applied_note": null,
             "impact_scope": {"pages": ["login"], "sections": ["sec-auth"], "rules": ["R01"]}}]}
 ```
 
@@ -69,3 +70,10 @@
 
 - L2 选择与 `proceeded_with` 一致：直接回写 A 面，**不入变更篮**。
 - L2 改选 / 自定义、L3 任一作答、L1 被推翻改选：自动加入变更篮待处理。
+
+## 处理人类答案（v5.2 R3）
+
+- 接续先看 `project_open(initialize:null).summary.decisions.pending_apply`；`pending_apply > 0` 时不得宣称本轮完成（A1 收尾关卡会以 `AUTOPILOT_ANSWERS_UNAPPLIED` 拒绝）。
+- `items[]` 中 `needs_apply:true` 的卡（`status:"answered"` 且 `applied_at` 尚未回写）：按 `impact_scope` 调 `change_impact`，完成对应页面 / 章节 / 规则的修改后复验。
+- 用 `changes_prepare` 原样带回整张卡，只补 `applied_at`（毫秒时间戳）与 `applied_note`（≤500 字，说明改了哪些页面 / 章节 / 规则），其余字段一字不动；未作答的卡不能写这两个字段（`INVALID_DECISION_CARD`）。
+- 人类改选后 `applied_at` / `applied_note` 会被清空，需要按新答案重新处理。

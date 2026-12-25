@@ -1592,3 +1592,39 @@ test('v5.2 R2: capture-snapshot writes through M1 changes_prepare and skips lock
   assert.ok(journal.receipt.paths.includes('pm/sources/captured/tokens.json'));
   assert.equal(journal.receipt.paths.includes('pm/artifacts/prototype/locked.html'), false);
 });
+
+test('v5.2 R3: decision_cards marks L1 overturn as diverged and exposes applied state', () => {
+  const entry = (card) =>
+    normalizeDecisionEntry({
+      record: {
+        id: 'r3-card', title: '决策', kind: 'source', status: 'accepted', rationale: '', body: '',
+        source: { kind: 'model_inference' },
+        decision_card: { question: '问题', rationale: '理由', blocking: false, ...card },
+      },
+    });
+  const overturned = entry({
+    level: 'L1', options: [{ id: 'A', label: 'A' }, { id: 'B', label: 'B' }], recommended: 'A', proceeded_with: 'A',
+    status: 'answered', answer: 'B', answered_by: 'human', answered_at: 1,
+  });
+  assert.equal(overturned.diverged, true);
+  assert.equal(overturned.needsApply, true);
+  const same = entry({
+    level: 'L1', options: [{ id: 'A', label: 'A' }, { id: 'B', label: 'B' }], recommended: 'A', proceeded_with: 'A',
+    status: 'answered', answer: 'A', answered_by: 'human', answered_at: 1,
+  });
+  assert.equal(same.diverged, false);
+  assert.equal(same.needsApply, false);
+  const applied = entry({
+    level: 'L1', options: [{ id: 'A', label: 'A' }, { id: 'B', label: 'B' }], recommended: 'A', proceeded_with: 'A',
+    status: 'answered', answer: 'B', answered_by: 'human', answered_at: 1, applied_at: 123, applied_note: '已改',
+  });
+  assert.equal(applied.diverged, true);
+  assert.equal(applied.needsApply, false);
+  assert.equal(applied.appliedAt, 123);
+  assert.equal(applied.appliedNote, '已改');
+  const l3 = entry({
+    level: 'L3', options: [{ id: 'A', label: 'A' }, { id: 'B', label: 'B' }], blocking: true,
+    status: 'answered', answer: 'A', answered_by: 'human', answered_at: 1,
+  });
+  assert.equal(l3.needsApply, true);
+});

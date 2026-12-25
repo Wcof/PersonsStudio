@@ -125,10 +125,12 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
 
 fn decision_rank(card: &crate::memory::DecisionCard) -> u8 {
     use crate::memory::{DecisionCardStatus as Status, DecisionLevel as Level};
+    if card.needs_apply() {
+        return 0;
+    }
     match (card.level, card.status) {
-        (Level::L3, Status::Open) => 0,
-        (Level::L2, Status::Open) => 1,
-        (Level::L2, Status::Answered) if card.diverged_from_proceeded() => 2,
+        (Level::L3, Status::Open) => 1,
+        (Level::L2, Status::Open) => 2,
         (Level::L3, Status::Answered) => 3,
         (Level::L2, Status::Answered) => 4,
         (Level::L1, Status::Logged) => 5,
@@ -158,6 +160,7 @@ fn decisions_summary(workspace: &Workspace) -> Option<Value> {
     let mut logged_l1 = 0;
     let mut answered = 0;
     let mut diverged = 0;
+    let mut pending_apply = 0;
     for (_, card) in &cards {
         if card.level == Level::L3 && card.status == Status::Open {
             open_l3 += 1;
@@ -173,6 +176,9 @@ fn decisions_summary(workspace: &Workspace) -> Option<Value> {
         }
         if card.diverged_from_proceeded() {
             diverged += 1;
+        }
+        if card.needs_apply() {
+            pending_apply += 1;
         }
     }
     cards.sort_by(|a, b| {
@@ -194,6 +200,9 @@ fn decisions_summary(workspace: &Workspace) -> Option<Value> {
                 "proceeded_with": card.proceeded_with,
                 "answer": card.answer,
                 "diverged_from_proceeded": card.diverged_from_proceeded(),
+                "needs_apply": card.needs_apply(),
+                "applied_at": card.applied_at,
+                "applied_note": card.applied_note,
                 "impact_scope": card.impact_scope,
             })
         })
@@ -204,6 +213,7 @@ fn decisions_summary(workspace: &Workspace) -> Option<Value> {
         "logged_l1": logged_l1,
         "answered": answered,
         "diverged": diverged,
+        "pending_apply": pending_apply,
         "items": items,
     }))
 }
