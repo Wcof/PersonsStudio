@@ -1,10 +1,10 @@
-# PM Studio v5.2 整改与实施方案：先把 A 面主链路跑通，再补 B 面
+# PM Studio v5.2 整改与实施方案（原始基线，已整合）
 
 > **基线 Commit**：`62d314e`（`main`）。WP1 决策卡、单一默认模式、WP0 双目录纳管已入库。
 > **方案来源**：基于 `18ed6ad..62d314e` 源码评审（见本文第 1 节）。
-> **执行方式**：交给执行 Agent 按 **R → A → B** 三个阶段顺序实施。每个工作项独立提交、独立验收；不要跨阶段并行改同一文件。
+> **后续执行入口**　只按 [v5.2 DSH 执行方案](pm-studio-v5-2-dsh-execution.md) 接续。R1–R3 已完成。本文保留历史依据，原顺序、接口示例、开工核对和提交安排不再单独执行。
 > **上位文档**：[v5.1 Autopilot 方向](pm-studio-v5-1-autopilot-direction.md)（第 1、6 节共识不得推翻）。本文替代其中 WP2–WP7 的执行顺序，WP0 逆向接入方案的后续 B 面扩展冻结。
-
+> **修订依据**　参见[自主交付修订提案](pm-studio-v5-2-autopilot-revision.md)与[产品共识](pm-studio-product-consensus.md#decisions)。
 ---
 
 ## 0. 最终目标与本方案的取舍

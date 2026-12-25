@@ -1,6 +1,6 @@
 # PM Studio v5.1 方向交接：单 PM Agent 自主运行（Autopilot）
 
-> 状态：方向已与用户对齐，**待执行 Agent 先做源码核对与方案细化，再分批实施**。
+> **方向记录**　保留原始讨论和第 7 节进展。后续按 [v5.2 DSH 执行方案](pm-studio-v5-2-dsh-execution.md) 接续，跳过已完成的工作包。
 > 来源：2026-12-25 用户与 Claude 的架构讨论。执行 Agent 接手前先读 `AGENTS.md`、`ROADMAP.md`、`.agents/skills/pm-studio/SKILL.md`、`.agents/skills/pm-studio/references/workflow.md`。
 
 ## 0. 一句话目标
@@ -136,3 +136,5 @@ WP1–WP7 只解决**单个需求内的自主交付**。要成为独当一面的
 - **v5.2 R1 收编走 M1 事务**：`project_adopt_scan(action:"ingest_html")` 改走 `workspace.prepare` + `workspace.commit`（同事务 `operation_id`），`overwrite:true` 时对 `--pm-locked` 与有效签收 Fail-Closed（`CANVAS_LOCKED` / `CANVAS_SIGNED`），覆盖前归档到 `.pm-studio/archive/`；容量统一为序列化 ChangeSet ≤ 8 MiB、单文件解码后 ≤ 4 MiB；修 F3 `generated_canvas` 工作区根。
 - **v5.2 R2 capture-snapshot 走 M1 事务**：截图/tokens/pages/manifest/`--to-canvas` 画布合并统一经 `changes_prepare(auto_apply:true)` 提交（`operation_id` 可核），锁定页 `skipped_locked`、大图 `skipped_oversize`，`--out` 默认 `pm/sources/captured`；`changes_prepare` 允许 `data_root/sources/` 文件（同 M1 校验）。
 - **v5.2 R3 决策卡「已处理」**：`DecisionCard.applied_at/applied_note`、人类已答卡只补两字段的防伪放行、`needs_apply`/`summary.decisions.pending_apply` 排序，F5 修正与 `autopilot.md`「处理人类答案」。
+- **v5.2 后续交接**　截至 `e65884c`，R1–R3 和 M-R 已完成。后续从 01 核对增量缺口。WP7 从真实任务积累案例，WP8 先验证项目内纠正复用。见[本轮决策记录](pm-studio-product-consensus.md#decisions)。
+- **v5.2 DSH 01 来源与画布边界**：sources 公开文件写入只收快照受控文件；summary.decisions 区分 empty/read_error/ok 并可取回截断余项；ingest 早取修订、签收打回提示、损坏画布拒绝、记录失败恢复与同输入幂等；capture 提前取修订、`skipped_signed`、损坏 canvas 拒绝。

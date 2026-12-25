@@ -2,7 +2,9 @@
 
 ## 当前状态
 
-当前源码与本机调试构建为 5.0.0（v5.1 工作包进行中：WP1 决策分级、单一实用默认模式与 WP0-A 已完成）：MCP 默认直出 **10 核心工具**（紧凑 JSON **7,471 B** ≤ 7,500 B），标准 Catalog **41 工具** + **18 隐藏兼容别名**（全部 54 个历史工具名 100% 受理），0 悬空 `$ref`、0 枚举损坏；`pm_tool_search` 升级为完整描述 + 中文同义词分词排序（15/15 Top-1 命中）；`SKILL.md` 3,991 B + `workflow.md` 10,647 B = **14,638 B**（≤ 15,000 B），确立“过程自由、结果强校验”；巨型模块 `src/api` / `src/doc` / `src/workbench` 拆目录并下沉带 PID 锁的 `review_cart.rs`；Studio 前后端硬隔离（浏览器资产 0 处 `node:*` 导入）并拆分 `prd_view` / `verify_view` / `studio.css`；新增常驻 `studio-worker` IPC（`studio-project-summary` **4.9×**、`studio-review-cart read` **19.4×**）；上线 `scripts/check_architecture_guard.mjs` 架构守卫。详见 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md)。
+**v5.2 接续**　[DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md) 已合并原整改方案与自主交付修订。基线 `e65884c` 已完成 R1–R3 和 M-R，后续从 01 核对，M-A、M-B 待验。讨论先读[产品决策与复议条件](docs/pm-studio-product-consensus.md#decisions)，带新案例回到[待验证问题](docs/pm-studio-product-consensus.md#open)。
+
+当前源码与本机调试构建为 5.0.0（v5.1 的 WP1 决策分级、单一实用默认模式、WP0-A 与 WP0-B 已完成）：MCP 默认直出 **10 核心工具**（紧凑 JSON **7,471 B** ≤ 7,500 B），标准 Catalog **41 工具** + **18 隐藏兼容别名**（全部 54 个历史工具名 100% 受理），0 悬空 `$ref`、0 枚举损坏；`pm_tool_search` 升级为完整描述 + 中文同义词分词排序（15/15 Top-1 命中）；`SKILL.md` 3,991 B + `workflow.md` 10,647 B = **14,638 B**（≤ 15,000 B），确立“过程自由、结果强校验”；巨型模块 `src/api` / `src/doc` / `src/workbench` 拆目录并下沉带 PID 锁的 `review_cart.rs`；Studio 前后端硬隔离（浏览器资产 0 处 `node:*` 导入）并拆分 `prd_view` / `verify_view` / `studio.css`；新增常驻 `studio-worker` IPC（`studio-project-summary` **4.9×**、`studio-review-cart read` **19.4×**）；上线 `scripts/check_architecture_guard.mjs` 架构守卫。详见 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md)。
 
 用 `./target/debug/pm-studio studio` 打开工作台，从「项目」进入已安装的项目。人的待办、Agent 任务和派单分别记录进度。工作台通过插件提供概览、调研、清单、流程、文档、原型和验收入口，执行记录在「引擎 / 调试」。详见 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。
 
@@ -39,6 +41,10 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-25 22:45 PM Studio v5.2 DSH 01 来源记录与画布覆盖边界（R1/R2 补正）：`changes_prepare.artifacts` 的 sources 路径收紧为 capture-snapshot 受控快照文件（`screenshots/*.png`、`pages/*.html`、`tokens.json`、`capture-manifest.json`），普通笔记等返回 `PATH_REJECTED`，有效快照与自定义输出仍可写；`summary.decisions` 增加 `status`（ok/empty/read_error）、`total/shown/truncated/remaining/remaining_ids`，读取损坏返回可定位 `read_error` 不冒充空库存；`ingest_html` 在读取目标/校验锁前取得 revision、源 `canvas.json` 损坏报 `INVALID_CANVAS_CONFIG`、已打回签收的提示区分「已打回」、提交成功但写纳管记录失败后的恢复按内容匹配 journal 只补记录（`recovered:true`，覆盖人改报 `RECOVERY_REQUIRED`，同输入重放不新开事务/不重复归档），补 8MiB 序列化与 4MiB base64 边界测试；capture-snapshot 提前取 revision（冲突 `REVISION_CONFLICT`）、`skipped_signed` 签收页跳过、损坏 canvas 拒绝、嵌套 data_root 支持。
+- 2026-12-25 22:22 整合 [v5.2 DSH 后续执行方案](docs/pm-studio-v5-2-dsh-execution.md)，列明已交付项、01–10 的依赖与验收、M-A 和 M-B 的实测要求。补录[今日 8 项产品取舍与复议条件](docs/pm-studio-product-consensus.md#decisions)。本轮仅更新文档，未启动实施。
+- 2026-12-25 22:10 整理 [v5.2 自主交付修订提案](docs/pm-studio-v5-2-autopilot-revision.md)，用门店撤单示例串联结果、背景、自检、纠正复用和分级决策。提案作为整合方案的讨论依据。
+- 2026-12-25 21:45 整理[PM Studio 产品共识](docs/pm-studio-product-consensus.md)，完成基于 `e65884c` 的[产品与工程审查](docs/pm-studio-v5-2-product-review.md)。覆盖本期范围、已知遗漏、接续、人工决定及 v5.2 各工作项。审查当时未改代码。
 - 2026-12-25 21:05 PM Studio v5.2 R3 决策卡补「已处理」状态与边界修正（修 F4/F5）：`DecisionCard` 新增可选 `applied_at` / `applied_note`（serde default + skip，≤500 字）；防伪校验允许人类已作答卡在其余字段完全不变时只补这两个字段（清空后相等比较），未作答卡写 → `INVALID_DECISION_CARD`，人类重新作答时清空；`diverged_from_proceeded` 扩到 L1 推翻改选并加 `needs_apply`；`summary.decisions` 新增 `pending_apply` 计数、`needs_apply/applied_at/applied_note` 字段，排序改为 pending_apply → open_l3 → open_l2 → 其它；`supersede`/`reject` 带 answer → `INVALID_INPUT`（改用 decision=answer），有选项的 accept 无 answer/recommended/proceeded_with → `INVALID_INPUT`（请选择一个方案，L1 无选项仍收 `accept`）；`autopilot.md` 增「处理人类答案」；B 面 `decision_cards.mjs` 同步 L1 diverged 与 applied 状态。
 - 2026-12-25 20:55 PM Studio v5.2 R2 capture-snapshot 改经 CLI 事务落盘（修 F2）：`capture-snapshot.mjs` 不再直接 `fs.writeFile` 截图 / tokens / pages / manifest / canvas，全部缓冲后经 `pm-studio --root <root> call changes_prepare --input -`（`auto_apply:true`、`records:[]`）一个 M1 事务提交（`capture-snapshot-<digest(revision+artifacts)[..20]>`、返回 `operation_id`/`revision`、journal 可核）；`--out` 默认 `pm/sources/captured`、`--to-canvas` 同事务合并 `canvas.json`，`--pm-locked` 目标页跳过并列 `skipped_locked`，>4 MiB 截图跳过并报 `skipped_oversize`；新增 `--binary`（缺省 `.pm-studio/runtime/bin/pm-studio` / `PM_STUDIO_BINARY`）与 `PM_STUDIO_BIN`。为让 `pm/sources` 快照可走同一公开入口，`changes_prepare` 的 artifacts 路径守卫由仅 `data_root/artifacts/` 扩为 `data_root/artifacts/` 或 `data_root/sources/`（仍 M1 全量校验，无新工具）。新增 Node 假 Playwright 测试（revision 变化、journal paths、锁定页跳过）。同步 `reverse.md`。
 - 2026-12-25 20:40 PM Studio v5.2 R1 画布收编改走 M1 事务并尊重人类锁与签收（修 F1、F3）：`project_adopt_scan(action:"ingest_html")` 不再用 staging + `fs::rename`，改为组装 `ChangeSet` 走 `workspace.prepare` + `workspace.commit`（`operation_id = adoption-ingest-<digest(source_digest+target+revision)[..20]>`，`ingested_boards[].operation_id` 可核）；`overwrite:true` 且目标非空时 Fail-Closed 检查目标 HTML 的 `--pm-locked` 非 0（内联 style 或 `<style data-pm-overrides="1">`，`CANVAS_LOCKED`）与指向目标目录产物的有效签收（复用 `delivery::signoff::view`，`CANVAS_SIGNED`），无绕过参数；覆盖前把旧文件原样归档到 `.pm-studio/archive/adoption-<operation_id>/`；容量改与 M1 同一把尺（序列化后 `ChangeSet` JSON ≤ 8 MiB、单文件解码后 ≤ 4 MiB，超限 `INGEST_LIMIT_EXCEEDED` 且无残留）；修 F3 `generated_canvas` 改读工作区根；`reverse.md` 同步错误码。新增 6 个 Rust 测试（M1 receipt/paths、锁定与显式 0、有效签收、归档与旧签收 stale、超限无残留、重放幂等）。
@@ -56,6 +62,9 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 17:41 画布新增「新增画板」：左侧画板列表旁的按钮可新建顶层空白 HTML 原稿（名称、宽度、高度，默认 1920×1080），创建后直接进入单页编辑并用「矩形」「文字」工具手动画；新画板自动进入 `canvas.json`、总览、演示、试用、导出与 `design_snapshot`。底层为 `project.save` 新增 `addBoard` 动作：校验名称与尺寸，找 `board-N.html` 无障碍文件名，写 HTML 模板和配置，失败回滚。
 - 2026-12-16 17:34 画布在「演示」旁新增「试用」视图：直接以整窗 iframe 打开当前画板的原稿 HTML（同一预览源、同一份 HTML/CSS/脚本，不生成截图或转译），可像真实用户一样点击、输入和跳转链接，不按画板顺序翻页；底部提供「重新开始」和「退出试用」。复用画布画板/状态模型与保留的 iframe 实例，单页、演示与试用切换不丢状态。
 - 2026-12-16 17:23 按用户要求将可编辑性工具改为提示型：`verify-editability.mjs` 去掉 passed 判定和失败退出码，只输出统计与 findings 提醒；规范文字改为可选提示、非硬性要求，保留 AI 自由发挥。
+
+## 较早完成记录
+
 - 2026-12-16 17:19 新增随包 `verify-editability.mjs` 可编辑性提示工具：真实浏览器逐画板统计 visible/anchored/text/editableText/unbackedText 与 findings（仅提醒）。
 - 2026-12-16 17:10 画布可编辑性前移到生成提示：prototype-plan 方法、任务协议与 canvas 手册以非硬性提示形式补充可编辑性要点，不设生成限制。
 - 2026-12-16 17:03 脚本生成元素也可删除：原先 Delete 对无 `data-pm-source` 的元素只给“暂不支持删除”，现按稳定路径选择器写入 `data-pm-overrides` 的 `display:none` 覆盖项并持久化（可撤销），新增 `deleteOverride` 源码函数与 JSON 动作。
@@ -72,6 +81,10 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-25 22:45 v5.2 DSH 01 验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 184 项通过（studio +4）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 79 项，全量首次 78/79（既有 `v4.9 流程 Tab` 计时 flake，单独重试两次通过）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
+- 2026-12-25 22:22 对照 Git 历史核实 R1–R3，核对 01–10、T1–T7、D01–D08 和里程碑。4 份文档共 176 处本地引用、表格及变更导航检查通过，架构守卫通过。产品实测沿用原记录，本次未重跑。
+- 2026-12-25 22:10 复用调试 CLI 在隔离项目核对两条复盘，复现来源错引及换词未命中，见[实验记录](docs/pm-studio-v5-2-autopilot-revision.md#L110)。修订稿 25 处本地引用和表格、架构守卫均通过。
+- 2026-12-25 21:45 产品审查文档核对 106 个本地链接和锚点，架构守卫通过。隔离 CLI 与内存视图执行[七组案例](docs/pm-studio-v5-2-product-review.md#L178)，复现来源读取、签收版本、报告路径、启动记录、关联、认可误判及概览问题。未做真实宿主生成对照或双窗口并发验收。
 - 2026-12-25 21:05 v5.2 R3 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 180 项通过（lib 5 / doc 21 / setup 32 / studio 112 / workbench 10，新增 2）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 77 项通过（新增 1）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 20:55 v5.2 R2 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 178 项通过；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 76 项通过（新增 1 项）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 20:40 v5.2 R1 同基线验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 178 项通过（lib 5 / doc 21 / setup 32 / studio 110 / workbench 10）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 75 项通过；`python3 -m unittest tests.test_post_generation_hook tests.test_repository_contract -q` 35 项通过；`wc -c` SKILL+workflow = 14,638 B；Core 10 = 7,471 B / Full 41 = 26,880 B 不变。
@@ -89,6 +102,9 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 - 2026-12-16 17:55 画布源码迁移后：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 79 项、`tests/canvas.mjs` 14 项、`tests/project_studio.mjs`/`tests/workbench.mjs` 15 项通过；仓库内 `./target/debug/pm-studio canvas examples/room-booking --no-open` 由内嵌资源直接启动成功。
 - 2026-12-16 17:41 新增画板后：`tests/canvas.mjs` 14 项通过（新增 addBoard 单元用例与 new board dialog 浏览器用例：填名称/1280×720 创建、进入单页 pick、画板列表 5 块、iframe 1280×720、矩形拖画写入 `data-pm-added`）；`cargo test --locked` 79 项与 `cargo fmt --check` 通过。
 - 2026-12-16 17:34 试用视图后：`tests/canvas.mjs` 12 项通过（含 installed studio 用例的 #trial 进入、header 隐藏、Trial 工具条可见、在试用 iframe 内点击「新建预约」、重新开始清掉弹窗、退出回到总览）；`cargo test --locked` 79 项与 `cargo fmt --check` 通过。
+
+## 较早验证记录
+
 - 2026-12-16 17:23 提示型调整后：`tests/canvas.mjs` 12 项通过；editability 用例改为检查 findings（静态空、脚本生成非空）与 notes 非门禁。
 - 2026-12-16 17:19 可编辑性工具后：`tests/canvas.mjs` 12 项通过。
 - 2026-12-16 17:10 可编辑性生成约束后：方法与协议文档已同步（prototype-plan 方法、task workflow、canvas 手册）。

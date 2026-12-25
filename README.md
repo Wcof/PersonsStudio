@@ -4,6 +4,8 @@ PM Studio 4.9.0 是标准产品经理工作台：在现有 Agent 宿主中研讨
 
 [安装与接入](INSTALL.md) · [3.0 工作台设计](docs/pm-studio-v3-design.md) · [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md) · [内置画布](.agents/skills/pm-studio/references/canvas.md) · [方法目录](methods/README.md) · [2.0 完整设计](docs/pm-studio-v2-design.md) · [A 面与 B 面架构](docs/pm-studio-architecture.html#architecture) · [当前进度](ROADMAP.md) · [English](README.en.md)
 
+**产品方向与接续**　PM Studio 的目标是让 PM Agent 帮助用户把想法做成能体验、能判断、能修改的原型。延续讨论先读[产品共识与决策记录](docs/pm-studio-product-consensus.md#decisions)，查问题依据看[产品与工程审查](docs/pm-studio-v5-2-product-review.md)，接手后续开发用 [v5.2 DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md)。实际完成情况以[维护进度](ROADMAP.md)为准。
+
 ## 5.0 架构解耦、过程自由结果强校验与工具面平衡治理
 
 按 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md) 完成 WP0→WP4：
