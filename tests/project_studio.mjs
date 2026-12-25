@@ -17,6 +17,7 @@ import { confidenceOf, domainOf, parseDecisionOptions, parseResearchRecord } fro
 import { normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText, parseDecisionOptions as parseDecisionOptionsFromCards } from '../src/studio/decision_cards.mjs';
 import { evidenceAsset } from '../src/studio/evidence_asset.mjs';
 import { createPluginEnabledCache } from '../src/studio/plugin_cache.mjs';
+import { onboardingPreviewText } from '../src/studio/onboarding_dialog.mjs';
 import { bin, repo, write, call, install, start, fixtures } from './project_studio_fixture.mjs';
 
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1513,4 +1514,12 @@ test('v5.1 WP1: decision_cards 分级排序、L1 折叠日志与 3A 入篮判定
   assert.ok(legacy.options.length >= 1);
   assert.equal(normalizeDecisionEntry({ record: { id: 'plain', status: 'proposed', title: '普通', body: '普通草稿', rationale: '', source: { kind: 'project_document' } } }), null);
   assert.deepEqual(partitionDecisionEntries([{ record: { id: 'plain', status: 'proposed', title: '普通', body: '普通', rationale: '', source: { kind: 'project_document' } } }]).open.length, 0);
+});
+
+test('v5.1 WP0-B: onboarding preview text is human Chinese without internal kind tokens', () => {
+  const html = onboardingPreviewText({ detected_kind: 'html_prototype', page_count: 6, token_count: 18, external_dep_count: 2, spa_risk: false, codegraph_available: false, backend_clue_count: 0, summary: {} });
+  assert.equal(html, '已识别：静态 HTML 原型 · 6 个页面 · 18 个设计 Token · 发现 2 处外链资源提醒');
+  assert.equal(html.includes('html_prototype'), false);
+  const source = onboardingPreviewText({ detected_kind: 'source', page_count: 18, token_count: 4, backend_clue_count: 12, external_dep_count: 0, spa_risk: false, codegraph_available: true, summary: { frameworks: ['React'], ui_libraries: ['Tailwind CSS'] } });
+  assert.equal(source, '已识别：前端 / 全栈工程（React / Tailwind CSS） · 18 个页面 · 4 个设计 Token · 12 条后端线索 · 检测到代码索引');
 });

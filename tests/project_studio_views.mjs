@@ -1825,3 +1825,102 @@ test('v5.1 WP1: 概览决策分级卡 L3 置顶标红、L2 待确认、L1 折叠
   assert.ok(narrow.scrollWidth <= narrow.innerWidth, JSON.stringify(narrow));
   assert.deepEqual(errors, []);
 });
+
+test(
+  'v5.1 WP0-B: onboarding dialog previews, creates and adopts an HTML project with L1 adoption bar',
+  { timeout: 240000 },
+  async (t) => {
+    const { studio, dir, post } = await start(t);
+    const source = path.join(dir, '存量 HTML 原型');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(
+      path.join(source, 'index.html'),
+      '<!doctype html><html><head><meta charset="utf-8"><title>控制台首页</title><script src="https://cdn.tailwindcss.com"></script><link rel="stylesheet" href="styles.css"></head><body><h1>控制台首页</h1><a href="orders.html">订单</a></body></html>',
+    );
+    fs.writeFileSync(
+      path.join(source, 'orders.html'),
+      '<!doctype html><html><head><meta charset="utf-8"><title>订单列表</title></head><body><h1>订单列表</h1></body></html>',
+    );
+    fs.writeFileSync(
+      path.join(source, 'settings.html'),
+      '<!doctype html><html><head><meta charset="utf-8"><title>设置</title></head><body><h1>设置</h1></body></html>',
+    );
+    fs.writeFileSync(path.join(source, 'styles.css'), ':root{--color-brand:#0055ff}');
+    const preview = await post('onboard_preview', { source_root: source });
+    assert.equal(preview.detected_kind, 'html_prototype');
+    assert.equal(preview.page_count, 3);
+    assert.equal(preview.external_dep_count, 1);
+    assert.equal(preview.suggested_name, '存量 HTML 原型');
+    assert.equal(preview.codegraph_available, false);
+    assert.match(preview.summary.text, /静态 HTML 原型/);
+    const target = path.join(dir, '纳管后项目');
+    await post('onboard_create', { mode: 'adopt', name: 'x', target_root: 'relative/path', source_root: source }, 400);
+
+    const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+    const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(20000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = async (value) => {
+        window.copied = value;
+      };
+    });
+    await page.goto(studio);
+    await page.getByRole('heading', { name: '工作台' }).waitFor();
+    await page.getByRole('button', { name: '项目', exact: true }).click();
+    await page.getByRole('heading', { name: '我的项目' }).waitFor();
+    await page.locator('.onboarding-open').waitFor();
+    const order = await page.locator('.library-bar .button').allInnerTexts();
+    assert.ok(order.indexOf('新建 / 纳管项目') >= 0);
+    assert.ok(order.indexOf('新建 / 纳管项目') < order.indexOf('打开本地项目'));
+    await page.locator('.onboarding-open').click();
+    await page.locator('.onboarding-view').waitFor();
+    await page.locator('.onboarding-source').fill(source);
+    await page.locator('.onboarding-source').blur();
+    await page.locator('.onboarding-preview .chip').waitFor();
+    const previewText = await page.locator('.onboarding-preview').innerText();
+    assert.match(previewText, /已识别：静态 HTML 原型/);
+    assert.match(previewText, /3 个页面/);
+    assert.match(previewText, /发现 1 处外链资源提醒/);
+    assert.equal(previewText.includes('html_prototype'), false);
+    assert.equal(await page.locator('.onboarding-ingest').isVisible(), true);
+    assert.equal(await page.locator('.onboarding-ingest').isChecked(), true);
+    assert.equal(await page.locator('.onboarding-target').inputValue(), path.join(dir, '存量 HTML 原型-pm'));
+    assert.equal(await page.locator('.onboarding-name').inputValue(), '存量 HTML 原型');
+    await page.locator('.onboarding-target').fill(target);
+    await page.locator('.onboarding-target').blur();
+    await page.locator('.onboarding-name').fill('纳管后项目');
+    await page.locator('.onboarding-submit').click();
+    await page.locator('.project-name').filter({ hasText: '纳管后项目' }).waitFor({ timeout: 120000 });
+    await page.locator('.overview-adoption').waitFor();
+    const bar = await page.locator('.overview-adoption').innerText();
+    assert.match(bar, /HTML 原型 · 画布基线已收编/);
+    assert.match(bar, /已收编 3 页/);
+    assert.match(bar, /发现 1 处外链资源，建议离线化处理以防验收白屏/);
+    for (const banned of ['html_prototype', 'project_adopt_scan', 'project_open', 'adoption.json', '.pm-studio', 'baseline_ingested', 'L1', 'L2', 'L3']) {
+      assert.equal(bar.includes(banned), false, banned);
+    }
+    assert.equal(await page.locator('.overview-adoption-details').evaluate((node) => node.open), false);
+    assert.match(await page.locator('.overview-adoption-details').textContent(), /存量 HTML 原型/);
+    await page.locator('.overview-adoption-copy').click();
+    const copied = await page.evaluate(() => window.copied || '');
+    assert.match(copied, /references\/reverse\.md/);
+    assert.match(copied, /summary\.adoption/);
+
+    assert.ok(fs.existsSync(path.join(target, '.pm-studio/adoption.json')));
+    assert.ok(fs.existsSync(path.join(target, '.pm-studio/setup.json')));
+    assert.ok(fs.existsSync(path.join(target, '.agents/skills/pm-studio/SKILL.md')));
+    assert.ok(fs.existsSync(path.join(target, 'pm/artifacts/prototype/canvas.json')));
+    assert.match(fs.readFileSync(path.join(target, '.gitignore'), 'utf8'), /^\.pm-studio\/adoption\.json$/m);
+    const listed = await post('list');
+    assert.ok(listed.paths.some((item) => item.path === fs.realpathSync(target)));
+    const opened = await post('open', { path: target });
+    assert.equal(opened.adoption.stage, 'baseline_ingested');
+    assert.equal(opened.adoption.ingested_boards, 3);
+    assert.equal(opened.adoption.external_dep_warnings, 1);
+    assert.deepEqual(errors, []);
+  },
+);

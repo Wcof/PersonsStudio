@@ -52,6 +52,7 @@ fn summary_value(root: &Path, record: &AdoptionRecord) -> Value {
         "ingested_boards": record.ingested_boards.len(),
         "canvas_dir": record.canvas_dir,
         "external_dep_warnings": record.external_dep_warnings.len(),
+        "external_dep_items": record.external_dep_warnings.iter().take(20).collect::<Vec<_>>(),
         "spa_risk": record.summary.spa_risk,
         "codegraph_available": record.codegraph_available,
         "next_action": next_action(record, &stage, changed),

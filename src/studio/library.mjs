@@ -26,7 +26,7 @@ const view = { filter: 'all', query: '' };
 export function library(
   menu,
   status,
-  { openPath, projectForm, projectImage, reload, brand, forget, goWorkbench },
+  { openPath, projectForm, projectImage, reload, brand, forget, goWorkbench, onboarding },
 ) {
   const search = el('input', {
     type: 'search',
@@ -43,6 +43,7 @@ export function library(
     globalTabs('projects', { onWorkbench: goWorkbench, onProjects: reload }),
     el('label', 'library-search', icon('search'), search),
     btn('', reload, 'icon', 'refresh', '刷新项目'),
+    btn('新建 / 纳管项目', onboarding, 'button primary onboarding-open', 'plus'),
     btn('打开本地项目', projectForm, 'button secondary', 'folder'),
   );
   let selected;

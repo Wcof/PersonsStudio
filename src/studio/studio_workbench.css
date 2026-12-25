@@ -712,3 +712,23 @@ textarea {
   gap: 10px;
   flex-wrap: wrap;
 }
+/* v5.1 WP0-B：概览纳管状态条与双目录立项弹窗 */
+.overview-adoption { display: flex; flex-direction: column; gap: 10px; }
+.overview-adoption-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.overview-adoption h2 { margin: 2px 0 0; font-size: 20px; }
+.overview-adoption-drift { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
+.overview-adoption-external { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; }
+.overview-adoption-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.overview-adoption-details summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.overview-adoption-details .small { display: block; margin-top: 4px; word-break: break-all; }
+.onboarding-view { display: flex; flex-direction: column; gap: 14px; }
+.onboarding-view [hidden] { display: none !important; }
+.onboarding-modes { display: flex; gap: 8px; flex-wrap: wrap; }
+.onboarding-mode { border: 1px solid var(--line); border-radius: 9px; background: #f8fafc; color: #334155; padding: 8px 10px; font-size: 13px; cursor: pointer; }
+.onboarding-mode.active { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+.onboarding-preview .chip { white-space: normal; text-align: left; line-height: 1.5; }
+.onboarding-ingest-field { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.onboarding-ingest-field input { width: auto; }
+.onboarding-error { min-height: 18px; margin: 0; color: #b91c1c; font-size: 13px; }
+.onboarding-actions { justify-content: flex-end; }
+.onboarding-same-note { font-size: 12px; }

@@ -45,6 +45,7 @@ const assets = {
   "/features_view.mjs": "text/javascript",
   "/flows_view.mjs": "text/javascript",
   "/decision_cards.mjs": "text/javascript",
+  "/onboarding_dialog.mjs": "text/javascript",
 };
 function reply(res, status, data, type = "application/json") {
   const binaryImage = type.startsWith("image/") && type !== "image/svg+xml";
@@ -84,6 +85,11 @@ export async function start(binary, args, instance = {}) {
     res.setHeader("Cache-Control", "no-store");
     if ("http://" + req.headers.host !== origin) return reply(res, 403, {});
     const route = new URL(req.url, origin).pathname;
+    // v5.1 WP0-B：立项要跑 setup.mjs（拷贝程序 + MCP 探活），单独放宽到 60s。
+    if (route === "/api/onboard_create") {
+      req.setTimeout(60000);
+      res.setTimeout(60000);
+    }
     try {
       if (req.method === "GET" && route === "/api/health")
         return reply(res, 200, {

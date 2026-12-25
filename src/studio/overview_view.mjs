@@ -442,13 +442,47 @@ export function overviewView(data, options = {}) {
     return section;
   }
 
+  const ADOPTION_KINDS = { html_prototype: 'HTML 原型', source: '源码工程', axure: 'Axure 原型', 'pm-docs': '历史文档' };
+  const ADOPTION_STAGES = { bound: '已纳管待理解', baseline_ingested: '画布基线已收编', reverse_drafted: '已完成现状反推', verified: '已验收' };
+  function adoptionInstruction(adoption) {
+    const extras = [];
+    if (adoption.external_dep_warnings) extras.push(`先处理 ${adoption.external_dep_warnings} 处外链资源`);
+    if (adoption.source_drifted) extras.push('先调 project_adopt_scan(action:"check_drift") 只增量刷新上游变动');
+    return `请读取 PM Studio 的逆向与存量接入协议 references/reverse.md，基于 project_open(initialize:null).summary.adoption 继续：${extras.length ? extras.join('，') + '，再' : ''}产出产品现状地图、存量设计 Token 基线与缺口决策卡（三态分离、按 L2/L3 分级），不要重画不改的老页面。`;
+  }
+  function adoptionBar() {
+    const adoption = data.adoption;
+    if (!adoption || typeof adoption !== 'object') return null;
+    const kind = ADOPTION_KINDS[adoption.detected_kind] || '待识别目录';
+    const stage = ADOPTION_STAGES[adoption.stage] || '已纳管';
+    const section = el('section', 'overview-section overview-adoption panel');
+    section.append(
+      el('div', 'overview-adoption-head',
+        el('div', '', el('div', 'overview-brief-kicker', '纳管状态'), el('h2', '', `${kind} · ${stage}`)),
+        chip(`已收编 ${adoption.ingested_boards || 0} 页`, adoption.ingested_boards ? 'green' : ''),
+      ),
+      small(`已识别 ${adoption.page_count || 0} 页${adoption.canvas_dir ? ' · 画布已收编' : ' · 尚未收编到画布'}`),
+    );
+    if (adoption.source_drifted) section.append(box('notice overview-adoption-drift', '上游源目录有新变动，建议同步给 AI 做增量刷新'));
+    if (adoption.external_dep_warnings > 0) section.append(box('notice overview-adoption-external', `发现 ${adoption.external_dep_warnings} 处外链资源，建议离线化处理以防验收白屏`));
+    section.append(box('overview-adoption-actions', btn('复制给 AI 的逆向建档指令', () => void copyCold(adoptionInstruction(adoption), '已复制逆向建档指令'), 'button secondary overview-adoption-copy')));
+    const details = el('details', 'overview-adoption-details', el('summary', '', '查看纳管来源明细'));
+    details.append(el('p', 'overview-adoption-source', '来源目录：' + (adoption.source_root || '—')));
+    if (adoption.source_exists === false) details.append(small('源目录当前不可用，可能已移动或删除。'));
+    for (const warning of (adoption.external_dep_items || []).slice(0, 20)) {
+      details.append(small(`${warning.file}:${warning.line} · ${warning.url}`));
+    }
+    details.append(small('画布目录：' + (adoption.canvas_dir || '尚未收编')));
+    section.append(details);
+    return section;
+  }
   function coldStartInstruction(kind) {
     if (kind === 'new') {
       const idea = coldPrompt.trim() || '一句话描述你想做的产品';
       return `请作为 PM Studio 的产品经理，从 0 到 1 启动新产品：${idea}。先按 PM Studio 工作流完成调研、PRD、原型与验收。`;
     }
     const subdir = coldSubdir.trim();
-    return `请先用 pm-studio 的 project_adopt_scan 只读扫描存量项目${subdir ? '（相对子目录：' + subdir + '）' : ''}，再按「存量项目接入（轻量建档 + 按需懒接入）」只产出产品现状地图、存量设计 Token 基线与文档现状冲突拍板卡（0–3 张），不要全量重写老 PRD 或重画不改的老页面。`;
+    return `请先读 PM Studio 的 references/reverse.md，按逆向与存量接入协议接手已有项目：用 project_adopt_scan(action:"bind") 只读纳管${subdir ? '（项目内相对子目录：' + subdir + '）' : '（外部源目录请传绝对路径 source_root）'}，按识别结果 ingest_html 无损收编或只建轻量现状底座，产出产品现状地图、存量设计 Token 基线与缺口决策卡（三态分离、L2/L3 分级），不要全量重写老 PRD 或重画不改的老页面。`;
   }
 
   async function copyCold(text, message) {
@@ -490,10 +524,13 @@ export function overviewView(data, options = {}) {
     previewB.textContent = previewB.value;
     inputB.oninput = () => { coldSubdir = inputB.value; previewB.value = coldStartInstruction('adopt'); previewB.textContent = previewB.value; };
     pathB.append(
-      el('h3', '', '路径 B · 接入已有存量项目（源码 / Axure HTML / 历史文档）'),
-      small('一键复制 5 分钟轻量扫描并建立现状档案的指令；可填相对子目录。'),
+      el('h3', '', '路径 B · 接入已有项目（AI 画的 HTML / Demo 项目 / 真实工程 / 历史文档）'),
+      small('一键复制 5 分钟轻量扫描并建立现状档案的指令；可填相对子目录，或直接选择源目录与目标目录。'),
       inputB,
-      box('overview-cold-actions', btn('复制存量接入指令', () => void copyCold(previewB.value, '已复制存量项目接入指令'), 'button secondary overview-coldstart-copy-b')),
+      box('overview-cold-actions',
+        btn('复制存量接入指令', () => void copyCold(previewB.value, '已复制存量项目接入指令'), 'button secondary overview-coldstart-copy-b'),
+        btn('新建 / 纳管项目', () => options.openOnboarding?.(), 'button primary overview-coldstart-onboarding'),
+      ),
       previewB,
     );
     card.append(box('overview-coldstart-grid', pathA, pathB));
@@ -503,6 +540,8 @@ export function overviewView(data, options = {}) {
   function render() {
     if (!element.isConnected && element.childNodes.length) return;
     element.replaceChildren();
+    const adoption = adoptionBar();
+    if (adoption) element.append(adoption);
     if (isColdStartOverview(data)) element.append(coldStartCard());
     element.append(briefing());
     redrawNotice();

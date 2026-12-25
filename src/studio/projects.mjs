@@ -14,6 +14,7 @@ import { evidenceAsset } from './evidence_asset.mjs';
 import { createPluginEnabledCache } from './plugin_cache.mjs';
 import { handoffPrompt } from './handoff_bar.mjs';
 import { createCoreClient, parseCoreArgs } from './core_client.mjs';
+import { onboardPreview, onboardCreate } from './onboarding_host.mjs';
 
 const run = promisify(execFile);
 const pluginEnabledCache = createPluginEnabledCache(() => workbenchData());
@@ -590,6 +591,8 @@ const fields = {
   release: ['key', 'dir', 'owner'],
   cover: ['key', 'dir', 'id'],
   pick: [],
+  onboard_preview: ['source_root'],
+  onboard_create: ['mode', 'name', 'target_root', 'source_root', 'ingest_html', 'hosts'],
   summary: ['key'],
   doc_read: ['key', 'path', 'mode', 'anchors', 'anchor', 'line_range', 'platform', 'include_shared', 'module', 'priority', 'story_id', 'feature_id', 'feature_doc'],
   doc_create_scaffold: ['key', 'template'],
@@ -711,15 +714,19 @@ async function runWorkbenchAction(input) {
   return result;
 }
 
+function requestInputValid(method, input) {
+  return Object.hasOwn(fields, method) && input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).every((k) => fields[method].includes(k));
+}
+function onboardingDeps() {
+  return { program, runCoreInput, load, remember, recent };
+}
 export async function request(method, input, initial) {
-  ensure(
-    Object.hasOwn(fields, method) &&
-      input &&
-      typeof input === 'object' &&
-      !Array.isArray(input) &&
-      Object.keys(input).every((k) => fields[method].includes(k)),
-    '请求无效',
-  );
+  ensure(requestInputValid(method, input), '请求无效');
+  if (method === 'onboard_preview') return onboardPreview(input, onboardingDeps());
+  if (method === 'onboard_create') return onboardCreate(input, onboardingDeps());
+  return requestKnown(method, input, initial);
+}
+async function requestKnown(method, input, initial) {
   if (method === 'list') return projectList(initial);
   if (method === 'workbench') {
     const result = await workbenchData(initial);

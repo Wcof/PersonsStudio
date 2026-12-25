@@ -14,6 +14,7 @@ import { overviewView } from './overview_view.mjs';
 import { createReviewCart } from './review_cart.mjs';
 import { featuresView } from './features_view.mjs';
 import { flowsView } from './flows_view.mjs';
+import { onboardingView } from './onboarding_dialog.mjs';
 
 const app = document.querySelector('#app'),
   dialog = document.querySelector('dialog'),
@@ -223,7 +224,7 @@ function slotFrame(view) {
   return frame.element;
 }
 function appendPage(main, page, tab, heading) {
-  const options = { go, copy, onRefresh: refresh, notify, route };
+  const options = { go, copy, onRefresh: refresh, notify, route, openOnboarding: onboardingForm };
   const views = { discovery: discoveryView, verify: verifyView, features: featuresView, flows: flowsView };
   if (page === 'overview') {
     activeView = overviewView(data, {
@@ -445,6 +446,16 @@ function formFor(action, submit, ...fields) {
   };
   return form;
 }
+function onboardingForm() {
+  modal(
+    '新建 / 纳管项目',
+    onboardingView({
+      onCreated: (next) => enter(next, null, true),
+      onClose: close,
+    }),
+  );
+  return dialog;
+}
 function projectForm() {
   const input = el('input', {
     name: 'path',
@@ -550,6 +561,7 @@ function landing(status) {
       openPath,
       projectImage,
       projectForm,
+      onboarding: onboardingForm,
       goWorkbench: () => showWorkbench(true),
       reload: () => showProjects(false),
     }),
