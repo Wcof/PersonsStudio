@@ -16,6 +16,24 @@ source:
   access_status: obtained
 domain: business
 template: decision-card
+decision_card:
+  level: L2
+  question: 用一句话写清需要用户拍板的问题。
+  options:
+    - id: A
+      label: 方案 A（推荐）
+      summary: 说明方案内容与适用条件。
+    - id: B
+      label: 方案 B
+      summary: 说明备选方案内容与代价。
+  recommended: A
+  rationale: 说明推荐理由、依赖和风险。
+  impact_scope:
+    pages: []
+    sections: []
+  proceeded_with: A
+  blocking: false
+  status: open
 ---
 ## 决策问题
 

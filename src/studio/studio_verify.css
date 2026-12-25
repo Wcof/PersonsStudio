@@ -705,3 +705,15 @@ body.studio-immersive .prototype-group.immersive .canvas-host {
 }
 
 @media (max-width: 420px) { .primary-nav .nav-item { padding: 0 8px; font-size: 13px; } }
+
+/* v5.1 WP1 决策分级：L3 置顶标红、L2 待确认、L1 自决日志折叠 */
+.overview-decision-card.is-blocking { border-color: #d94c4c; border-left: 4px solid #d94c4c; background: #fff2f2; }
+.overview-decision-meta { display: flex; flex-wrap: wrap; gap: 8px; color: #6d5a2e; font-size: 12px; overflow-wrap: anywhere; }
+.overview-decision-impact { font-weight: 600; }
+.overview-decision-scope { font-size: 12px; color: #5d5d5d; overflow-wrap: anywhere; }
+.overview-decision-log { margin-top: 10px; border: 1px solid #d9d9d9; border-radius: 10px; padding: 6px 12px; background: #fafafa; }
+.overview-decision-log > summary { cursor: pointer; font-weight: 600; }
+.overview-decision-log-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.overview-decision-log-item { border: 1px solid #e3e3e3; border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.overview-decision-log-actions { display: flex; gap: 8px; }
+.overview-decision-log-options { display: flex; flex-wrap: wrap; gap: 6px; }

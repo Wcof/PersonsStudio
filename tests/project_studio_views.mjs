@@ -1719,3 +1719,123 @@ test('v5.0 WP1: L1 默认可见人类文案不含内部工具名、隐藏路径�
   await page.locator('.review-cart-drawer').waitFor();
   await assertClean('.review-cart-drawer', '变更篮');
 });
+
+test('v5.1 WP1: 概览决策分级卡 L3 置顶标红、L2 待确认、L1 折叠日志与 3A 入篮', { timeout: 180000 }, async (t) => {
+  const { studio, root, post } = await start(t);
+  install(root, '决策分级');
+  const decisionRecord = (id, level, options, recommended) => ({
+    schema_version: 1, id, title: '决策 ' + id, kind: 'source', status: 'proposed',
+    source_refs: [], relations: [], rationale: '', revisit_when: null,
+    source: { kind: 'model_inference', locator: 'model://decision-card', captured_at: '2026-12-25', published_at: null, access_status: 'obtained' },
+    body: '这是一张决策卡。', domain: 'business', assets: [], template: 'decision-card',
+    decision_card: {
+      level, question: '问题：' + id,
+      options: options.map(([oid, label]) => ({ id: oid, label, summary: label + '摘要' })),
+      recommended, rationale: '推荐理由：' + id,
+      impact_scope: { pages: ['orders', 'detail'], rules: ['R12'] },
+      proceeded_with: level === 'L3' ? null : recommended,
+      blocking: level === 'L3', status: level === 'L1' ? 'logged' : 'open',
+    },
+  });
+  const records = [
+    decisionRecord('dec-l1a', 'L1', [['A', '筛选条置顶'], ['B', '筛选条置底']], 'A'),
+    decisionRecord('dec-l2a', 'L2', [['A', '按支付成功日'], ['B', '按订单创建日']], 'A'),
+    decisionRecord('dec-l3', 'L3', [['A', '做小程序'], ['B', '不做小程序']], 'A'),
+    decisionRecord('dec-l2b', 'L2', [['A', '按支付成功日'], ['B', '按订单创建日']], 'A'),
+    decisionRecord('dec-l1b', 'L1', [['A', '筛选条置顶'], ['B', '筛选条置底']], 'A'),
+  ];
+  call(root, 'changes_prepare', {
+    operation_id: 'seed-v51-decisions', expected_revision: call(root, 'project_open', {}).revision,
+    reason: 'v5.1 决策卡夹具', records, artifacts: [], auto_apply: true,
+  });
+  const loaded = await post('open', { path: root });
+  const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
+  const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(studio + '#/p/' + loaded.key + '/overview');
+  await page.locator('.overview-view').waitFor();
+  const cards = page.locator('.overview-decision-card');
+  await cards.first().waitFor();
+  assert.equal(await cards.count(), 3);
+  assert.equal(await cards.nth(0).getAttribute('data-record-id'), 'dec-l3');
+  assert.equal(await cards.nth(0).evaluate((node) => node.classList.contains('is-blocking')), true);
+  assert.match(await cards.nth(0).innerText(), /需要你拍板 · 已暂停该分支/);
+  assert.match(await cards.nth(0).innerText(), /是否做小程序|问题：dec-l3/);
+  const l2a = page.locator('.overview-decision-card[data-record-id="dec-l2a"]');
+  assert.match(await l2a.innerText(), /已按推荐推进 · 待你确认/);
+  assert.match(await l2a.innerText(), /当前已按【按支付成功日】继续推进/);
+  assert.match(await l2a.innerText(), /影响 2 个页面 · 1 条规则/);
+  const log = page.locator('details.overview-decision-log');
+  assert.equal(await log.evaluate((node) => node.open), false);
+  assert.match(await log.locator('summary').innerText(), /AI 自决决策日志（2 项）/);
+  assert.equal(/L[123]/.test(await page.locator('.overview-view').innerText()), false);
+  const metrics = await page.evaluate(() => ({ innerWidth, scrollWidth: document.documentElement.scrollWidth }));
+  assert.ok(metrics.scrollWidth <= metrics.innerWidth, JSON.stringify(metrics));
+
+  // L2 点与 proceeded_with 一致项：直接回写 A 面、不入变更篮
+  await l2a.locator('.overview-choice').first().click();
+  await page.waitForFunction(() => !document.querySelector('.overview-decision-card[data-record-id="dec-l2a"]'));
+  let stored = call(root, 'context_read', { id: 'dec-l2a' }).record;
+  assert.equal(stored.decision_card.status, 'answered');
+  assert.equal(stored.decision_card.answer, 'A');
+  assert.equal(stored.decision_card.answered_by, 'human');
+  assert.equal(stored.status, 'accepted');
+  let cart = await post('review_cart_read', { key: loaded.key });
+  assert.equal(cart.items.some((item) => item.record_id === 'dec-l2a'), false);
+  assert.equal(cart.items.length, 0);
+
+  // L2 改选：自动入变更篮（含 record_id/choice/proceeded_with/impact_scope）
+  await page.locator('.overview-decision-card[data-record-id="dec-l2b"] .overview-choice').nth(1).click();
+  await page.waitForFunction(() => !document.querySelector('.overview-decision-card[data-record-id="dec-l2b"]'));
+  for (let i = 0; i < 40; i++) { cart = await post('review_cart_read', { key: loaded.key }); if (cart.items.some((item) => item.record_id === 'dec-l2b')) break; await page.waitForTimeout(100); }
+  const changed = cart.items.find((item) => item.record_id === 'dec-l2b');
+  assert.ok(changed, JSON.stringify(cart.items));
+  assert.equal(changed.kind, 'decision_choice');
+  assert.equal(changed.choice, 'B');
+  assert.equal(changed.proceeded_with, 'A');
+  assert.deepEqual(changed.impact_scope, { pages: ['orders', 'detail'], sections: [], rules: ['R12'] });
+  assert.equal(call(root, 'context_read', { id: 'dec-l2b' }).record.decision_card.answer, 'B');
+
+  // L3 任一作答解除阻塞并把选择入篮
+  await page.locator('.overview-decision-card[data-record-id="dec-l3"] .overview-choice').first().click();
+  await page.waitForFunction(() => !document.querySelector('.overview-decision-card[data-record-id="dec-l3"]'));
+  assert.equal(call(root, 'context_read', { id: 'dec-l3' }).record.decision_card.status, 'answered');
+  assert.equal(call(root, 'context_read', { id: 'dec-l3' }).record.decision_card.answer, 'A');
+  for (let i = 0; i < 40; i++) { cart = await post('review_cart_read', { key: loaded.key }); if (cart.items.some((item) => item.record_id === 'dec-l3')) break; await page.waitForTimeout(100); }
+  assert.ok(cart.items.some((item) => item.record_id === 'dec-l3' && item.kind === 'decision_choice'));
+
+  // L1 折叠日志：展开，认可不入篮；推翻改选入篮
+  const logAfter = page.locator('details.overview-decision-log');
+  await logAfter.locator('summary').click();
+  await page.locator('.overview-decision-log-item[data-record-id="dec-l1a"] .overview-decision-ack').click();
+  await page.waitForTimeout(600);
+  assert.equal(call(root, 'context_read', { id: 'dec-l1a' }).record.decision_card.status, 'answered');
+  cart = await post('review_cart_read', { key: loaded.key });
+  assert.equal(cart.items.some((item) => item.record_id === 'dec-l1a'), false);
+
+  const logAgain = page.locator('details.overview-decision-log');
+  if (!(await logAgain.evaluate((node) => node.open))) await logAgain.locator('summary').click();
+  await page.locator('.overview-decision-log-item[data-record-id="dec-l1b"] .overview-decision-overturn').click();
+  await page.locator('.overview-decision-log-item[data-record-id="dec-l1b"] .overview-choice').nth(1).click();
+  await page.waitForTimeout(600);
+  assert.equal(call(root, 'context_read', { id: 'dec-l1b' }).record.decision_card.answer, 'B');
+  for (let i = 0; i < 40; i++) { cart = await post('review_cart_read', { key: loaded.key }); if (cart.items.some((item) => item.record_id === 'dec-l1b')) break; await page.waitForTimeout(100); }
+  assert.ok(cart.items.some((item) => item.record_id === 'dec-l1b' && item.kind === 'decision_choice'));
+
+  // 调研视图读取同一份 decision_card：已作答卡片显示「你已拍板：...」
+  await page.getByRole('button', { name: '调研', exact: true }).click();
+  await page.locator('.discovery-cards').waitFor();
+  assert.match(await page.locator('.discovery-card[data-record-id="dec-l2a"]').innerText(), /你已拍板：/);
+  assert.equal(/L[123]/.test(await page.locator('.discovery-view').innerText()), false);
+
+  // 390×844 无横向溢出
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(200);
+  const narrow = await page.evaluate(() => ({ innerWidth, scrollWidth: document.documentElement.scrollWidth }));
+  assert.ok(narrow.scrollWidth <= narrow.innerWidth, JSON.stringify(narrow));
+  assert.deepEqual(errors, []);
+});

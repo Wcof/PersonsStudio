@@ -122,6 +122,7 @@ pub fn prepare(
             domain: None,
             assets: Vec::new(),
             template: None,
+            decision_card: None,
         });
     }
     records.push(KnowledgeRecord {
@@ -139,6 +140,7 @@ pub fn prepare(
         domain: None,
         assets: Vec::new(),
         template: None,
+        decision_card: None,
     });
     let path = workspace.data_path(&format!("exports/{}.json", input.id));
     if workspace.exists(&path)? {

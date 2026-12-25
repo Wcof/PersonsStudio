@@ -6619,3 +6619,323 @@ fn v50_single_canvas_multiple_dirs_diagnostics_and_primary_selection() {
         "product/pm/artifacts/canvas-b"
     );
 }
+
+fn v51_decision_card_record(id: &str, level: &str) -> Value {
+    let mut record = source(id, "model_inference", "决策卡正文（自动化测试）");
+    record["title"] = json!("决策卡");
+    record["template"] = json!("decision-card");
+    record["rationale"] = json!("决策卡说明");
+    record["decision_card"] = match level {
+        "L1" => json!({
+            "level": "L1", "question": "筛选条放上面还是下面？",
+            "options": [{"id": "A", "label": "放上面"}], "recommended": "A",
+            "rationale": "在顶部更容易发现且随时可改。", "proceeded_with": "A",
+            "blocking": false, "status": "logged"
+        }),
+        "L2" => json!({
+            "level": "L2", "question": "跨月订单的账单归期按哪一天算？",
+            "options": [{"id": "A", "label": "按支付成功日"}, {"id": "B", "label": "按订单创建日"}],
+            "recommended": "A", "rationale": "与财务对账口径一致。",
+            "impact_scope": {"pages": ["orders"], "rules": ["R12"]},
+            "proceeded_with": "A", "blocking": false, "status": "open"
+        }),
+        _ => json!({
+            "level": "L3", "question": "是否做小程序？",
+            "options": [{"id": "A", "label": "做"}, {"id": "B", "label": "不做"}],
+            "recommended": "A", "rationale": "方向与成本很高，不能替用户猜。",
+            "blocking": true, "status": "open"
+        }),
+    };
+    record
+}
+
+#[test]
+fn v51_decision_card_levels_validation_matrix() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source(
+            "dec-user",
+            "user_statement",
+            "用户确认可以调整筛选条",
+        )],
+        vec![],
+    );
+    fn submit(
+        project: &Project,
+        records: Vec<Value>,
+    ) -> Result<Value, pm_studio::contracts::StudioError> {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        api::execute(
+            project.root(),
+            "changes_prepare",
+            json!({
+                "operation_id": format!("v51-matrix-{}", SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)),
+                "expected_revision": project.revision(),
+                "reason": "v5.1 决策卡校验矩阵",
+                "records": records,
+                "artifacts": []
+            }),
+        )
+    }
+    let code = |result: Result<Value, pm_studio::contracts::StudioError>| -> String {
+        match result {
+            Ok(_) => "OK".into(),
+            Err(error) => error.code,
+        }
+    };
+
+    // L3 漏 blocking:true
+    let mut bad = v51_decision_card_record("v51-l3-blocking", "L3");
+    bad["decision_card"]["blocking"] = json!(false);
+    assert_eq!(code(submit(&project, vec![bad])), "INVALID_DECISION_CARD");
+    // L3 填 proceeded_with
+    let mut bad = v51_decision_card_record("v51-l3-proceeded", "L3");
+    bad["decision_card"]["proceeded_with"] = json!("A");
+    assert_eq!(code(submit(&project, vec![bad])), "INVALID_DECISION_CARD");
+    // L2 缺 recommended
+    let mut bad = v51_decision_card_record("v51-l2-recommended", "L2");
+    bad["decision_card"]
+        .as_object_mut()
+        .unwrap()
+        .remove("recommended");
+    assert_eq!(code(submit(&project, vec![bad])), "INVALID_DECISION_CARD");
+    // L2 缺 proceeded_with
+    let mut bad = v51_decision_card_record("v51-l2-proceeded", "L2");
+    bad["decision_card"]
+        .as_object_mut()
+        .unwrap()
+        .remove("proceeded_with");
+    assert_eq!(code(submit(&project, vec![bad])), "INVALID_DECISION_CARD");
+    // L2 选项不足 2 个
+    let mut bad = v51_decision_card_record("v51-l2-options", "L2");
+    bad["decision_card"]["options"] = json!([{"id": "A", "label": "只有一项"}]);
+    assert_eq!(code(submit(&project, vec![bad])), "INVALID_DECISION_CARD");
+    // L1 blocking:true 不合法
+    let mut bad = v51_decision_card_record("v51-l1-blocking", "L1");
+    bad["decision_card"]["blocking"] = json!(true);
+    assert_eq!(code(submit(&project, vec![bad])), "INVALID_DECISION_CARD");
+    // L2 状态不能是 answered（AI 写）
+    let mut bad = v51_decision_card_record("v51-l2-answered", "L2");
+    bad["decision_card"]["status"] = json!("answered");
+    assert_eq!(
+        code(submit(&project, vec![bad])),
+        "DECISION_ANSWER_REQUIRES_HUMAN"
+    );
+    // L2 写 answered_by human
+    let mut bad = v51_decision_card_record("v51-l2-human", "L2");
+    bad["decision_card"]["answered_by"] = json!("human");
+    assert_eq!(
+        code(submit(&project, vec![bad])),
+        "DECISION_ANSWER_REQUIRES_HUMAN"
+    );
+
+    // L1 合法：status logged 且 RecordStatus::Proposed 通过
+    let mut ok = v51_decision_card_record("v51-l1-ok", "L1");
+    ok["decision_card"]["status"] = json!("logged");
+    let prepared = submit(&project, vec![ok]).unwrap();
+    let prepared_id = prepared["operation_id"].as_str().unwrap().to_string();
+    project.write("changes_apply", json!({"id": prepared_id}));
+    let stored = project.call("context_read", json!({"id": "v51-l1-ok"}));
+    assert_eq!(stored["record"]["status"], "proposed");
+    assert_eq!(stored["record"]["decision_card"]["level"], "L1");
+    assert_eq!(stored["record"]["decision_card"]["status"], "logged");
+
+    // L3 合法通过
+    let ok = v51_decision_card_record("v51-l3-ok", "L3");
+    assert_eq!(code(submit(&project, vec![ok])), "OK");
+
+    // 老项目无 decision_card：正常解析且不写空字段，旧正文门禁仍有效
+    let mut legacy = source("v51-legacy", "model_inference", "旧 decision-card 正文");
+    legacy["template"] = json!("decision-card");
+    legacy["status"] = json!("proposed");
+    legacy["body"] = json!("## 可选方案\n- 方案 A：只有一个方案\n");
+    assert_eq!(
+        code(submit(&project, vec![legacy])),
+        "TEMPLATE_STRUCTURE_INVALID"
+    );
+    let plain = source("v51-plain", "model_inference", "普通观察");
+    let prepared = submit(&project, vec![plain]).unwrap();
+    let prepared_id = prepared["operation_id"].as_str().unwrap().to_string();
+    project.write("changes_apply", json!({"id": prepared_id}));
+    let stored = project.call("context_read", json!({"id": "v51-plain"}));
+    assert!(stored["record"].get("decision_card").is_none());
+    let raw = fs::read_to_string(project.root().join("product/pm/sources/v51-plain.md")).unwrap();
+    assert!(!raw.contains("decision_card"));
+}
+
+#[test]
+fn v51_decision_human_answer_divergence_and_summary() {
+    let mut project = Project::new();
+    let records = vec![
+        v51_decision_card_record("v51-l2-a", "L2"),
+        v51_decision_card_record("v51-l2-b", "L2"),
+        v51_decision_card_record("v51-l3-a", "L3"),
+        v51_decision_card_record("v51-l1-a", "L1"),
+    ];
+    project.changes(records, vec![]);
+
+    let summary = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary["open_l3"], 1);
+    assert_eq!(summary["open_l2"], 2);
+    assert_eq!(summary["logged_l1"], 1);
+    assert_eq!(summary["answered"], 0);
+    assert_eq!(summary["diverged"], 0);
+    let items = summary["items"].as_array().unwrap();
+    assert_eq!(items[0]["id"], "v51-l3-a");
+    assert_eq!(items[0]["level"], "L3");
+    assert_eq!(items[0]["blocking"], true);
+    assert_eq!(items[0]["proceeded_with"], Value::Null);
+    assert_eq!(
+        items[0]["impact_scope"]["rules"],
+        json!(["R12"])
+            .as_array()
+            .map(|_| Value::Null)
+            .unwrap_or(Value::Null)
+    );
+    // 排序：L3 open → L2 open → L1 logged
+    assert!(
+        items
+            .iter()
+            .position(|item| item["id"] == "v51-l3-a")
+            .unwrap()
+            < items
+                .iter()
+                .position(|item| item["id"] == "v51-l2-a")
+                .unwrap()
+    );
+    assert!(
+        items
+            .iter()
+            .position(|item| item["id"] == "v51-l2-a")
+            .unwrap()
+            < items
+                .iter()
+                .position(|item| item["id"] == "v51-l1-a")
+                .unwrap()
+    );
+
+    // L2 选推荐项：diverged=false
+    let chosen = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v51-l2-a",
+        "answer",
+        Some("A"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(chosen["diverged_from_proceeded"], false);
+    assert_eq!(chosen["decision_card"]["status"], "answered");
+    assert_eq!(chosen["decision_card"]["answered_by"], "human");
+    assert_eq!(chosen["status"], "accepted");
+    assert!(chosen["decision_card"]["answered_at"].is_number());
+
+    // L2 改选：diverged=true
+    let diverged = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v51-l2-b",
+        "answer",
+        Some("B"),
+        Some("按创建日更好对账"),
+    )
+    .unwrap();
+    assert_eq!(diverged["diverged_from_proceeded"], true);
+    // 自定义方案缺 rationale 拒绝
+    let error = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v51-l3-a",
+        "answer",
+        Some("custom"),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "INVALID_INPUT");
+    // 不在选项中的 answer 拒绝
+    let error = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v51-l3-a",
+        "answer",
+        Some("ZZ"),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "INVALID_INPUT");
+
+    let summary = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert_eq!(summary["answered"], 2);
+    assert_eq!(summary["diverged"], 1);
+    assert_eq!(summary["open_l2"], 0);
+    let items = summary["items"].as_array().unwrap();
+    // L2 diverged 排在新作答的 L3 answered 之前
+    assert_eq!(items[0]["id"], "v51-l3-a");
+    assert_eq!(items[1]["id"], "v51-l2-b");
+    assert_eq!(items[1]["diverged_from_proceeded"], true);
+
+    // 已有人类作答的卡：Agent 改 answer 或 question → DECISION_ANSWER_REQUIRES_HUMAN
+    let stored = project.call("context_read", json!({"id": "v51-l2-a"}))["record"].clone();
+    let mut tampered = stored.clone();
+    tampered["decision_card"]["answer"] = json!("B");
+    let error = api::execute(project.root(), "changes_prepare", json!({
+        "operation_id": "v51-tamper-answer", "expected_revision": project.revision(), "reason": "篡改",
+        "records": [tampered], "artifacts": []
+    })).unwrap_err();
+    assert_eq!(error.code, "DECISION_ANSWER_REQUIRES_HUMAN");
+    let mut tampered = stored.clone();
+    tampered["decision_card"]["question"] = json!("换一个问题？");
+    let error = api::execute(project.root(), "changes_prepare", json!({
+        "operation_id": "v51-tamper-question", "expected_revision": project.revision(), "reason": "篡改",
+        "records": [tampered], "artifacts": []
+    })).unwrap_err();
+    assert_eq!(error.code, "DECISION_ANSWER_REQUIRES_HUMAN");
+    // 原样重保存放行
+    api::execute(project.root(), "changes_prepare", json!({
+        "operation_id": "v51-keep-answer", "expected_revision": project.revision(), "reason": "原样",
+        "records": [stored.clone()], "artifacts": []
+    })).unwrap();
+    // 标记 superseded 且答案不变放行
+    let mut superseded = stored.clone();
+    superseded["decision_card"]["status"] = json!("superseded");
+    api::execute(project.root(), "changes_prepare", json!({
+        "operation_id": "v51-supersede-answer", "expected_revision": project.revision(), "reason": "归档",
+        "records": [superseded], "artifacts": []
+    })).unwrap();
+}
+
+#[test]
+fn v51_decision_budget_and_examples() {
+    let all = api::tools().unwrap();
+    let core = api::mcp_tools(api::McpProfile::Core).unwrap();
+    assert_eq!(all.len(), 41);
+    assert_eq!(core.len(), 10);
+    let all_bytes = serde_json::to_string(&all).unwrap().len();
+    let core_bytes = serde_json::to_string(&core).unwrap().len();
+    eprintln!("V51_BUDGET core={core_bytes} all={all_bytes}");
+    assert!(core_bytes <= 7_500, "core compact JSON {core_bytes}");
+    assert!(all_bytes <= 34_000, "full compact JSON {all_bytes}");
+    assert_eq!(api::tool_examples("changes_prepare").len(), 2);
+    let example = &api::tool_examples("changes_prepare")[1];
+    assert!(example["records"][0]["decision_card"]["level"] == "L2");
+    let parsed: pm_studio::api::Request =
+        serde_json::from_value(json!({"tool": "changes_prepare", "arguments": example})).unwrap();
+    let _ = parsed;
+    let root = env!("CARGO_MANIFEST_DIR");
+    let skill = fs::read(format!("{root}/.agents/skills/pm-studio/SKILL.md")).unwrap();
+    let workflow = fs::read(format!(
+        "{root}/.agents/skills/pm-studio/references/workflow.md"
+    ))
+    .unwrap();
+    eprintln!(
+        "V51_SKILL_BYTES {} + {} = {}",
+        skill.len(),
+        workflow.len(),
+        skill.len() + workflow.len()
+    );
+    assert!(skill.len() + workflow.len() <= 15_000);
+    let autopilot = fs::read_to_string(format!(
+        "{root}/.agents/skills/pm-studio/references/autopilot.md"
+    ))
+    .unwrap();
+    assert!(autopilot.contains("阻塞停靠") && autopilot.contains("decision_card"));
+    let setup =
+        fs::read_to_string(format!("{root}/.agents/skills/pm-studio/scripts/setup.mjs")).unwrap();
+    assert!(setup.contains("references/autopilot.md"));
+}

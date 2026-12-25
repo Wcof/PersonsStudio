@@ -1,0 +1,71 @@
+# 自主运行：决策分级（v5.1）
+
+> 一句话：**小问题自决并记日志，中问题按推荐先行待确认，大方向绝不猜——挂起并等用户拍板。**
+
+## 四级决策（按「可逆性 × 影响范围」判定）
+
+| 级别 | 含义 | 典型示例 | 你的行为 | 存到什么状态 |
+| --- | --- | --- | --- | --- |
+| 自决 | 极小、随时可改、零业务风险 | 措辞润色、字段展示顺序 | 直接做，不落卡、不记日志 | 不存 |
+| 自决并记录 | 局部交互或低风险细节，易修改 | 提示文案、弹窗 vs 抽屉、筛选条位置 | 自行决定并继续推进，落一条决策卡 | `level:"L1"`, `status:"logged"`, `blocking:false` |
+| 推荐先行 | 有业务影响但返工范围可控 | 业务规则边界、模块划分、默认策略 | 给 ≥2 选项 + 推荐理由，**按 `proceeded_with` 先行推进**，落决策卡 | `level:"L2"`, `status:"open"`, `blocking:false`，`recommended` 与 `proceeded_with` 必填 |
+| 阻塞停靠 | 方向、范围、目标用户、成本、合规等高代价决策 | 是否做小程序、是否接企业微信实名认证 | **绝不猜，该分支暂停**（无关分支可继续），落决策卡 | `level:"L3"`, `status:"open"`, `blocking:true`, `proceeded_with:null` |
+
+判定边界：
+- 方向 / 范围 / 目标用户 / 成本 / 合规 一律是阻塞停靠，**严禁降格成“推荐先行”**；拿不准时按更高级别处理。
+- 微末措辞、字段顺序不要升格成“推荐先行”——自决即可；只有需要留下可追溯记录的低风险选择才用“自决并记录”。
+- 同一件事不要拆成多张卡；一个问题一张卡。每个待确认的 L2/L3 决策都必须有 `question`、`rationale`、至少 2 个 `options`，并在 `impact_scope` 写清影响的页面、章节、规则 ID。
+
+## 怎么写决策卡（0 新增工具）
+
+用现有 `changes_prepare(auto_apply:true)` 的 `records[]` 写一条 `KnowledgeRecord`，唯一新增的是可选的 `decision_card` 对象（老记录没有这个字段，完全兼容）。最小 L2 模板：
+
+```json
+{
+  "operation_id": "decision-card-1",
+  "expected_revision": "<project_revision>",
+  "reason": "记录 L2 推荐先行决策卡",
+  "auto_apply": true,
+  "artifacts": [],
+  "records": [{
+    "schema_version": 1, "id": "dec-billing-boundary", "title": "账单出账边界",
+    "kind": "source", "status": "proposed", "source_refs": ["src-user"], "relations": [],
+    "rationale": "", "revisit_when": null,
+    "source": {"kind": "model_inference", "locator": "model://decision-card", "captured_at": "2026-12-25", "published_at": null, "access_status": "obtained"},
+    "body": "按推荐方案先行推进。", "domain": "business", "assets": [], "template": "decision-card",
+    "decision_card": {
+      "level": "L2", "question": "跨月订单的账单归期按哪一天算？",
+      "options": [{"id": "A", "label": "方案 A：按支付成功日归期", "summary": "与财务对账口径一致"}, {"id": "B", "label": "方案 B：按订单创建日归期"}],
+      "recommended": "A", "rationale": "支付成功日与财务对账口径一致。",
+      "impact_scope": {"pages": ["orders"], "rules": ["R12"]},
+      "proceeded_with": "A", "blocking": false, "status": "open"
+    }
+  }]
+}
+```
+
+- L1：`level:"L1"`、`status:"logged"`、`blocking:false`；可空 `options`，`proceeded_with` 可指向选项（无选项时写 `null`，把结论写在 `rationale`）。
+- L2：至少 2 个 options，`recommended` 与 `proceeded_with` 必填。
+- L3：至少 2 个 options，`blocking:true` 且 `proceeded_with:null`。
+- `decision_card.status` 初始只能是 `logged`（L1）或 `open`（L2/L3）。
+- **红线**：严禁写 `status:"answered"`、`answer`、`answer_note`、`answered_by:"human"`、`answered_at`——那些是工作台人类作答专用，AI 写入会被 `DECISION_ANSWER_REQUIRES_HUMAN` 拒绝。
+
+## 接续与推进：先读 `project_open(initialize:null).summary.decisions`
+
+```json
+{"open_l3": 1, "open_l2": 2, "logged_l1": 3, "answered": 1, "diverged": 1,
+ "items": [{"id": "dec-auth", "level": "L3", "status": "open", "blocking": true, "question": "...",
+            "recommended": "A", "proceeded_with": null, "answer": null, "diverged_from_proceeded": false,
+            "impact_scope": {"pages": ["login"], "sections": ["sec-auth"], "rules": ["R01"]}}]}
+```
+
+- `open_l3 > 0`：只推进无关分支，暂停 `impact_scope` 受影响的章节/页面/规则分支。
+- `diverged > 0`（L2 改选）：用 `impact_scope` 调 `change_impact`，按影响范围更新 PRD / 原型后复验。
+- 人类已答 L3：恢复对应暂停分支并继续交付。
+- `logged_l1` 只是日志，不阻塞；用户可在工作台认可或推翻改选。
+- 需要单卡详情时用 `context_read` 读该记录。
+
+## 作答的 3A 入篮规则（工作台自动处理）
+
+- L2 选择与 `proceeded_with` 一致：直接回写 A 面，**不入变更篮**。
+- L2 改选 / 自定义、L3 任一作答、L1 被推翻改选：自动加入变更篮待处理。

@@ -16,8 +16,8 @@ license: MIT
 
 ## 双速路由
 
-- **⚡ 快速模式（`gate_mode: "fast"`，默认）**：直接写静态多页 HTML + CSS（可附 `canvas.json`）；一页一 `.html`，主结构静态。局部改先 `change_impact`/`design_snapshot`；有 `--pm-locked` 或需整轮回滚/实时光标才 `design_edit`。B 面：`workbench_requests` list→claim→改→complete。
-- **🔒 严格模式（`gate_mode: "strict"` 或正式评审/验收）**：批量 `pm_tool_search(names:[...], include_schema:true)` 查书（≤12），走真实调研、浏览器实测、`artifact_check` 与签收门禁（可选 `task_*` 长程追踪）。`studio-set-gate-mode` 仅本地 CLI。
+- **快速模式(默认)**：直接写静态多页 HTML + CSS（可附 `canvas.json`）；一页一 `.html`，主结构静态。局部改先 `change_impact`/`design_snapshot`；有 `--pm-locked` 或需整轮回滚/实时光标才 `design_edit`。B 面：`workbench_requests` list→claim→改→complete。
+- **🔒 严格模式（`gate_mode: "strict"` 或正式评审/验收）**：批量 `pm_tool_search(names:[...], include_schema:true)` 查书，走真实调研、浏览器实测、`artifact_check` 与签收门禁。`studio-set-gate-mode` 仅本地 CLI。
 
 快速模式禁读 `references/workflow.md` / `verification.md` / `design-reuse.md`。
 
@@ -26,6 +26,7 @@ license: MIT
 - 安装/升级：[install.md](references/install.md)、[hosts.md](references/hosts.md)；严格协议：[workflow.md](references/workflow.md)；模板：`references/templates/`
 - 设计研究：[design-reuse.md](references/design-reuse.md)、`method_read(prototype-plan)`；画布：[canvas.md](references/canvas.md)、[canvas-advanced.md](references/canvas-advanced.md)
 - 验收：[verification.md](references/verification.md)；工作台：[workbench.md](references/workbench.md)
+- 决策分级与自主运行：[autopilot.md](references/autopilot.md)
 
 ## 高速路径与防爆仓
 

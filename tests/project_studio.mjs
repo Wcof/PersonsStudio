@@ -14,6 +14,7 @@ import { handoffRequestId, handoffPrompt } from '../src/studio/handoff_bar.mjs';
 import { resolveBoardForSection, screenshotForBoard } from '../src/studio/prd_view.mjs';
 import { layoutMermaid, parseMermaid } from '../src/studio/mermaid_lite.mjs';
 import { confidenceOf, domainOf, parseDecisionOptions, parseResearchRecord } from '../src/studio/discovery_view.mjs';
+import { normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, parseDecisionOptions as parseDecisionOptionsFromCards } from '../src/studio/decision_cards.mjs';
 import { evidenceAsset } from '../src/studio/evidence_asset.mjs';
 import { createPluginEnabledCache } from '../src/studio/plugin_cache.mjs';
 import { bin, repo, write, call, install, start, fixtures } from './project_studio_fixture.mjs';
@@ -1446,3 +1447,63 @@ test('project state requires current tasks and evidence independently of session
 });
 
 await import('./project_studio_views.mjs');
+
+
+test('v5.1 WP1: decision_cards 分级排序、L1 折叠日志与 3A 入篮判定', () => {
+  assert.equal(parseDecisionOptionsFromCards, parseDecisionOptions);
+  const card = (id, level, extra = {}) => ({
+    record: {
+      id, title: '决策 ' + id, kind: 'source', status: 'proposed', rationale: '', body: '',
+      source: { kind: 'model_inference', locator: 'model://decision-card', captured_at: '2026-12-25', access_status: 'obtained' },
+      decision_card: {
+        level, question: '问题 ' + id,
+        options: [{ id: 'A', label: '方案 A', summary: '说明 A' }, { id: 'B', label: '方案 B', summary: '说明 B' }],
+        recommended: 'A', rationale: '推荐理由', proceeded_with: level === 'L3' ? null : 'A',
+        blocking: level === 'L3', status: level === 'L1' ? 'logged' : 'open',
+        ...extra,
+      },
+    },
+  });
+  const l3 = normalizeDecisionEntry(card('d3', 'L3'));
+  const l2 = normalizeDecisionEntry(card('d2', 'L2'));
+  const l1 = normalizeDecisionEntry(card('d1', 'L1'));
+  assert.equal(l3.blocking, true);
+  assert.equal(l2.proceededWith, 'A');
+  assert.equal(l1.status, 'logged');
+  assert.equal(levelBadge(l3).text, '需要你拍板 · 已暂停该分支');
+  assert.equal(levelBadge(l3).tone, 'red');
+  assert.equal(levelBadge(l2).text, '已按推荐推进 · 待你确认');
+  assert.equal(levelBadge(l1).text, 'AI 已自决 · 可随时推翻');
+  for (const badge of [levelBadge(l3), levelBadge(l2), levelBadge(l1)]) assert.equal(/L[123]/.test(badge.text), false);
+  assert.equal(levelBadge({ level: 'L2', status: 'answered' }).text, '你已拍板');
+  assert.equal(impactScopeText({ pages: ['p1', 'p2'], sections: ['s1'], rules: ['R01'] }), '影响 2 个页面 · 1 个章节 · 1 条规则');
+  assert.equal(impactScopeText({}), '');
+
+  const parts = partitionDecisionEntries([card('d1', 'L1'), card('d2', 'L2'), card('d3', 'L3')].map((e) => e));
+  assert.deepEqual(parts.open.map((e) => e.record.id), ['d3', 'd2']);
+  assert.deepEqual(parts.l1Logs.map((e) => e.record.id), ['d1']);
+  assert.equal(parts.answered.length, 0);
+
+  // 3A：L2 与 proceeded_with 一致 → 不入篮；改选/自定义 → 入篮；L3 任一作答 → 入篮；L1 认可 false、推翻 true
+  assert.equal(shouldEnqueueCartOnAnswer(l2, 'A'), false);
+  assert.equal(shouldEnqueueCartOnAnswer(l2, 'B'), true);
+  assert.equal(shouldEnqueueCartOnAnswer(l2, 'custom'), true);
+  assert.equal(shouldEnqueueCartOnAnswer(l3, 'A'), true);
+  assert.equal(shouldEnqueueCartOnAnswer(l3, 'custom'), true);
+  assert.equal(shouldEnqueueCartOnAnswer(l1, 'A'), false);
+  assert.equal(shouldEnqueueCartOnAnswer(l1, 'B'), true);
+
+  // 已作答 L2 改选：answered + diverged
+  const answered = normalizeDecisionEntry(card('d2', 'L2', { status: 'answered', answer: 'B', answered_by: 'human', answered_at: 1 }));
+  assert.equal(answered.diverged, true);
+  assert.equal(levelBadge(answered).text, '你已拍板');
+  assert.equal(partitionDecisionEntries([card('d2', 'L2', { status: 'answered', answer: 'B' })]).answered.length, 1);
+
+  // 老项目无 decision_card 降级兼容：模型推断 still 待拍板；普通来源草稿不再误入。
+  const legacy = normalizeDecisionEntry({ record: { id: 'legacy', status: 'proposed', title: '旧推断', body: '可选方案\n- 方案 A（推荐）：保持单列布局，学习成本低\n- 方案 B：分成两栏，信息压缩更高', rationale: '', source: { kind: 'model_inference' } } });
+  assert.equal(legacy.structured, false);
+  assert.equal(legacy.level, 'L2');
+  assert.ok(legacy.options.length >= 1);
+  assert.equal(normalizeDecisionEntry({ record: { id: 'plain', status: 'proposed', title: '普通', body: '普通草稿', rationale: '', source: { kind: 'project_document' } } }), null);
+  assert.deepEqual(partitionDecisionEntries([{ record: { id: 'plain', status: 'proposed', title: '普通', body: '普通', rationale: '', source: { kind: 'project_document' } } }]).open.length, 0);
+});

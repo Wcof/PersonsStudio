@@ -185,11 +185,14 @@ async fn run() -> StudioResult<()> {
             let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
             let id = arguments["id"].as_str().ok_or_else(usage)?;
             let decision = arguments["decision"].as_str().ok_or_else(usage)?;
+            let answer = arguments["answer"].as_str();
             let rationale = arguments["rationale"].as_str();
             println!(
                 "{}",
                 format_json(
-                    &pm_studio::memory::record_decide(&root, id, decision, rationale)?,
+                    &pm_studio::memory::record_decide_with_answer(
+                        &root, id, decision, answer, rationale
+                    )?,
                     pretty
                 )?
             );

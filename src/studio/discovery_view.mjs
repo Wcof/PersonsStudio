@@ -3,6 +3,17 @@
 import { api } from './client.mjs';
 import { el, box, btn, small, chip, label, markdown } from './elements.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
+import {
+  confidenceOf,
+  parseDecisionOptions,
+  normalizeDecisionEntry,
+  partitionDecisionEntries,
+  levelBadge,
+  shouldEnqueueCartOnAnswer,
+  impactScopeText,
+} from './decision_cards.mjs';
+
+export { confidenceOf, parseDecisionOptions } from './decision_cards.mjs';
 
 const UI_DOMAIN_PATTERN = /design\s*system|ant\s*design|carbon|组件规范|样式|配色|\btoken\b|\bui\b|布局/i;
 
@@ -11,20 +22,6 @@ export function domainOf(record) {
   if (record?.domain === 'ui' || record?.domain === 'business') return record.domain;
   const text = [record?.title, record?.body, record?.rationale].filter(Boolean).join('\n');
   return UI_DOMAIN_PATTERN.test(text) ? 'ui' : 'business';
-}
-
-export function confidenceOf(record) {
-  const kind = record.source?.kind;
-  if (kind === 'external_observation') return 'external';
-  if (kind === 'model_inference') return 'inference';
-  if (
-    ['user_statement', 'project_document', 'implementation_evidence'].includes(kind) ||
-    record.kind === 'decision' ||
-    record.status === 'accepted'
-  ) {
-    return 'confirmed';
-  }
-  return 'other';
 }
 
 function textOf(value) {
@@ -209,36 +206,6 @@ export function parseResearchRecord(record) {
     original: body,
     structured: false,
   };
-}
-
-/** 解析 `可选方案（方案 A / 方案 B）` 结构；没有预设选项时返回空数组（走兼容三选一）。 */
-export function parseDecisionOptions(record) {
-  const body = textOf(record.body).replaceAll('**', '');
-  const lines = body.split('\n');
-  const options = [];
-  for (const raw of lines) {
-    const line = raw.replace(/^[\s>*#-]+/, '').trim();
-    const match = /^(?:方案\s*)?([A-D])(?:\s*[（(]([^）)]*)[）)])?\s*[：:、.\）)]\s*(.+)$/.exec(line);
-    if (match && match[3].trim().length > 1) {
-      options.push({
-        value: match[1],
-        title: `方案 ${match[1]}`,
-        description: match[3].trim(),
-        recommended: Boolean(match[2]?.includes('推荐')),
-      });
-    }
-  }
-  // 括号标注优先：选项自身注明「推荐」时不再读正文，避免正文里提到的其它方案名改变推荐项。
-  if (options.some((option) => option.recommended)) return options;
-  let recommended = '';
-  const rec = /推荐(?:方案|选项)?[^\n]{0,16}?方案\s*([A-D])/.exec(body);
-  if (rec) recommended = rec[1];
-  else {
-    const line = lines.find((item) => item.includes('推荐') && /方案\s*[A-D]/.test(item));
-    recommended = line?.match(/方案\s*([A-D])/)?.[1] || '';
-  }
-  for (const option of options) option.recommended = option.value === recommended;
-  return options;
 }
 
 function confidenceBadge(group, record) {
@@ -506,7 +473,62 @@ export function discoveryView(data, options = {}) {
     });
   }
 
+  async function answerStructured(record, chosenId, note) {
+    if (busy) return;
+    busy = true;
+    try {
+      const entry = normalizeDecisionEntry({ record });
+      await api('record_decide', { key: data.key, id: record.id, decision: 'answer', answer: chosenId, rationale: note });
+      if (shouldEnqueueCartOnAnswer(entry, chosenId)) {
+        try {
+          await api('review_cart_add', {
+            key: data.key, kind: 'decision_choice', title: '已拍板：' + entry.question,
+            summary: note || entry.rationale || entry.question, record_id: record.id, source_ref: record.id,
+            choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
+          });
+          announce();
+        } catch {}
+      }
+      notice = shouldEnqueueCartOnAnswer(entry, chosenId) ? '已记下你的选择，并自动加入变更篮' : '已记下你的选择';
+      await reload(notice);
+    } catch (e) {
+      error = e.message;
+      draw();
+    } finally {
+      busy = false;
+    }
+  }
+
+  function structuredDecisionArea(record) {
+    const entry = normalizeDecisionEntry({ record });
+    const wrap = box('discovery-decision-options');
+    const badge = levelBadge(entry);
+    wrap.append(el('h4', '', '这一项，等你拍板'), chip(badge.text, badge.tone));
+    if (entry.rationale) wrap.append(small(entry.rationale));
+    if (entry.level === 'L2' && entry.proceededWith) {
+      const chosen = entry.options.find((option) => option.id === entry.proceededWith);
+      wrap.append(small('已按「' + (chosen?.label || entry.proceededWith) + '」先行推进'));
+    }
+    for (const option of entry.options) {
+      const button = btn('', () => answerStructured(record, option.id), 'decision-option' + (option.recommended ? ' recommended' : ''));
+      button.append(el('strong', '', option.label), el('span', '', option.summary), option.recommended ? chip('AI 推荐', 'amber') : null);
+      wrap.append(button);
+    }
+    wrap.append(btn('改用其他方案', () => { alternativeFor = record.id; alternativeText = ''; draw(); }, 'condition-option alternative-option'));
+    if (alternativeFor === record.id) {
+      const area = el('textarea', { className: 'discovery-alternative', rows: 2, placeholder: '写下你的方案与理由', 'aria-label': '改用其他方案的理由' });
+      area.value = alternativeText;
+      area.oninput = () => (alternativeText = area.value);
+      wrap.append(box('discovery-alternative-form', area, btn('确认我的方案', async () => {
+        if (!alternativeText.trim()) { error = '请写明你的替代方案与理由'; draw(); return; }
+        await answerStructured(record, 'custom', alternativeText.trim());
+      }, 'button primary'), btn('取消', () => { alternativeFor = null; draw(); }, 'link')));
+    }
+    return wrap;
+  }
+
   function decisionArea(record) {
+    if (record.decision_card && typeof record.decision_card === 'object') return structuredDecisionArea(record);
     const wrap = box('discovery-decision-options');
     wrap.append(el('h4', '', '这一项，等你拍板'));
     const preset = parseDecisionOptions(record);
@@ -542,6 +564,20 @@ export function discoveryView(data, options = {}) {
       }, 'button primary'), btn('取消', () => { alternativeFor = null; draw(); }, 'link')));
     }
     return wrap;
+  }
+
+  function appendDecisionArea(card, record, group) {
+    const structured = record.decision_card && typeof record.decision_card === 'object' ? record.decision_card : null;
+    if (structured) {
+      if (structured.status === 'open') card.append(decisionArea(record));
+      else if (structured.status === 'answered') {
+        const answered = normalizeDecisionEntry({ record });
+        const picked = answered.options.find((option) => option.id === answered.answer);
+        card.append(box('discovery-decided', '你已拍板：' + (picked?.label || answered.answer || ''), answered.answerNote ? small(answered.answerNote) : null));
+      }
+      return;
+    }
+    if (group === 'inference' && record.status === 'proposed') card.append(decisionArea(record));
   }
 
   function recordCard(entry) {
@@ -598,7 +634,7 @@ export function discoveryView(data, options = {}) {
     card.append(approach);
     if (domain === 'ui') card.append(referenceGallery(record));
 
-    if (group === 'inference' && record.status === 'proposed') card.append(decisionArea(record));
+    appendDecisionArea(card, record, group);
 
     const source = record.source || {};
     const footnote = el('details', 'discovery-footnote');
@@ -621,10 +657,9 @@ export function discoveryView(data, options = {}) {
   function draw() {
     element.replaceChildren();
     const records = data.records || [];
-    const isPending = (record) =>
-      record.status === 'proposed' &&
-      (confidenceOf(record) === 'inference' || record.kind === 'decision');
-    const pending = records.filter(({ record }) => isPending(record)).length;
+    const pendingIds = new Set(partitionDecisionEntries(records).open.map((entry) => entry.record.id));
+    const isPending = (record) => pendingIds.has(record.id);
+    const pending = pendingIds.size;
     const business = records.filter(({ record }) => domainOf(record) === 'business').length;
     const ui = records.filter(({ record }) => domainOf(record) === 'ui').length;
     const top = box('discovery-toolbar');

@@ -103,14 +103,53 @@ pub fn tool_examples(name: &str) -> Vec<Value> {
                 }]
             }
         })],
-        "changes_prepare" => vec![json!({
-            "operation_id": "record-decision-1",
-            "expected_revision": "<project_revision>",
-            "reason": "记录已确认的结算规则",
-            "records": [],
-            "artifacts": [{"path": "pm/artifacts/decision.md", "content": "# 结算规则\n\n已确认。"}],
-            "auto_apply": true
-        })],
+        "changes_prepare" => vec![
+            json!({
+                "operation_id": "record-decision-1",
+                "expected_revision": "<project_revision>",
+                "reason": "记录已确认的结算规则",
+                "records": [],
+                "artifacts": [{"path": "pm/artifacts/decision.md", "content": "# 结算规则\n\n已确认。"}],
+                "auto_apply": true
+            }),
+            json!({
+                "operation_id": "decision-card-l2-1",
+                "expected_revision": "<project_revision>",
+                "reason": "记录 L2 推荐先行决策卡",
+                "auto_apply": true,
+                "records": [{
+                    "schema_version": 1,
+                    "id": "dec-billing-boundary",
+                    "title": "账单出账边界",
+                    "kind": "source",
+                    "status": "proposed",
+                    "source_refs": ["src-user"],
+                    "relations": [],
+                    "rationale": "",
+                    "revisit_when": null,
+                    "source": {"kind": "model_inference", "locator": "model://decision-card", "captured_at": "2026-12-25", "published_at": null, "access_status": "obtained"},
+                    "body": "按推荐方案先行推进；如改选请在概览页作答。",
+                    "domain": "business",
+                    "assets": [],
+                    "template": "decision-card",
+                    "decision_card": {
+                        "level": "L2",
+                        "question": "跨月订单的账单归期按哪一天算？",
+                        "options": [
+                            {"id": "A", "label": "方案 A：按支付成功日归期", "summary": "与财务对账口径一致"},
+                            {"id": "B", "label": "方案 B：按订单创建日归期", "summary": "与下单时间一致"}
+                        ],
+                        "recommended": "A",
+                        "rationale": "支付成功日与财务对账口径一致，返工范围可控。",
+                        "impact_scope": {"pages": ["orders"], "rules": ["R12"]},
+                        "proceeded_with": "A",
+                        "blocking": false,
+                        "status": "open"
+                    }
+                }],
+                "artifacts": []
+            }),
+        ],
         "workbench_todo" => vec![
             json!({"action": "create", "title": "核对结算边界", "priority": "high"}),
             json!({"action": "update", "id": "todo-1", "status": "done"}),

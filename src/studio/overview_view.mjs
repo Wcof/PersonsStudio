@@ -1,7 +1,14 @@
 // v4.5 WP2：项目首屏——本轮简报、待我拍板、待你验收与页面快捷地图。
 import { api } from './client.mjs';
 import { el, box, btn, small, chip } from './elements.mjs';
-import { confidenceOf, parseDecisionOptions, parseResearchRecord } from './discovery_view.mjs';
+import { parseResearchRecord } from './discovery_view.mjs';
+import {
+  parseDecisionOptions,
+  partitionDecisionEntries,
+  levelBadge,
+  shouldEnqueueCartOnAnswer,
+  impactScopeText,
+} from './decision_cards.mjs';
 import { screenshotForBoard } from './prd_view.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
 import { announceReviewCartChange } from './review_cart.mjs';
@@ -85,9 +92,14 @@ export function overviewView(data, options = {}) {
   let busy = false;
   let coldPrompt = '';
   let coldSubdir = '';
+  let logOpen = false;
 
   const records = data.records || [];
-  const pendingDecisions = records.filter(({ record }) => record.status === 'proposed');
+  const decisionParts = partitionDecisionEntries(records);
+  const pendingDecisions = decisionParts.open;
+  const l1Logs = decisionParts.l1Logs;
+  const blockingDecisions = pendingDecisions.filter((entry) => entry.level === 'L3' && entry.blocking).length;
+  const confirmingDecisions = pendingDecisions.filter((entry) => entry.level === 'L2').length;
   const allRules = new Set();
   const coveredRules = new Set();
   for (const artifact of data.artifacts || []) {
@@ -149,7 +161,120 @@ export function overviewView(data, options = {}) {
     busy = false;
   }
 
+  function optionLabel(entry, id) {
+    return entry.options.find((item) => item.id === id)?.label || id || '';
+  }
+
+  async function answerStructured(entry, chosenId, note) {
+    if (busy) return;
+    busy = true;
+    try {
+      await api('record_decide', { key: data.key, id: entry.record.id, decision: 'answer', answer: chosenId, rationale: note });
+      const enqueue = shouldEnqueueCartOnAnswer(entry, chosenId);
+      if (enqueue) {
+        await api('review_cart_add', {
+          key: data.key, kind: 'decision_choice', title: '已拍板：' + entry.question,
+          summary: note || entry.rationale || entry.question, record_id: entry.record.id, source_ref: entry.record.id,
+          choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
+        });
+        announceReviewCartChange();
+      }
+      notice = enqueue ? '已记下你的选择，并自动加入变更篮' : '已记下你的选择：按推荐继续推进';
+      await options.onRefresh?.();
+    } catch (e) { error = e.message; render(); }
+    busy = false;
+  }
+
+  async function acknowledgeL1(entry) {
+    if (busy) return;
+    busy = true;
+    try {
+      await api('record_decide', { key: data.key, id: entry.record.id, decision: 'accept', rationale: '认可该自决' });
+      notice = '已认可该自决';
+      await options.onRefresh?.();
+    } catch (e) { error = e.message; render(); }
+    busy = false;
+  }
+
+  function scopeDetails(scope) {
+    const parts = [...(scope?.pages || []), ...(scope?.sections || []), ...(scope?.rules || [])];
+    if (!parts.length) return null;
+    const details = el('details', 'overview-decision-scope');
+    details.append(el('summary', '', '查看影响范围原项'), el('p', '', parts.join(' · ')));
+    return details;
+  }
+
+  function structuredDecisionCard(entry) {
+    const badge = levelBadge(entry);
+    const card = el('article', 'overview-decision-card' + (entry.level === 'L3' ? ' is-blocking' : ''));
+    card.dataset.recordId = entry.record.id;
+    card.dataset.level = entry.level;
+    card.append(el('div', 'overview-decision-head', el('h3', '', entry.question), chip(badge.text, badge.tone)));
+    if (entry.rationale) card.append(el('p', 'overview-decision-summary', '推荐理由：' + entry.rationale));
+    const meta = box('overview-decision-meta');
+    if (entry.level === 'L3') meta.append(el('span', '', '该分支已暂停；其他无关分支可继续'));
+    if (entry.level === 'L2' && entry.proceededWith) meta.append(el('span', '', '当前已按【' + optionLabel(entry, entry.proceededWith) + '】继续推进'));
+    const impact = impactScopeText(entry.impactScope);
+    if (impact) meta.append(el('span', 'overview-decision-impact', impact));
+    if (meta.childNodes.length) card.append(meta);
+    const choices = box('overview-choices');
+    for (const option of entry.options) {
+      const button = btn('', () => answerStructured(entry, option.id), 'overview-choice' + (option.recommended ? ' recommended' : ''));
+      button.append(el('strong', '', option.label), el('span', '', option.summary), option.recommended ? chip('AI 推荐', 'amber') : null);
+      choices.append(button);
+    }
+    choices.append(btn('改用其他方案', () => { altFor = entry.record.id; altText = ''; render(); }, 'overview-choice overview-choice-alt'));
+    if (altFor === entry.record.id) {
+      const area = el('textarea', { className: 'overview-alt-text', rows: 2, placeholder: '写下你希望采用的方案与理由', 'aria-label': '其他方案' });
+      area.value = altText;
+      area.oninput = () => (altText = area.value);
+      choices.append(box('overview-alt-form', area, btn('确认我的方案', () => { if (altText.trim()) answerStructured(entry, 'custom', altText.trim()); }, 'button primary'), btn('取消', () => { altFor = null; render(); }, 'link')));
+    }
+    card.append(choices);
+    const details = scopeDetails(entry.impactScope);
+    if (details) card.append(details);
+    return card;
+  }
+
+  function l1LogItem(entry) {
+    const row = box('overview-decision-log-item');
+    row.dataset.recordId = entry.record.id;
+    row.append(el('strong', '', entry.question));
+    const adopted = optionLabel(entry, entry.proceededWith) || entry.proceededWith || '';
+    row.append(small('采用：' + adopted + (entry.rationale ? ' · ' + entry.rationale : '')));
+    row.append(chip(levelBadge(entry).text, levelBadge(entry).tone));
+    if (entry.status === 'answered') {
+      row.append(small('你已拍板：' + (optionLabel(entry, entry.answer) || entry.answer || '')));
+      return row;
+    }
+    const actions = box('overview-decision-log-actions');
+    actions.append(btn('认可', () => acknowledgeL1(entry), 'link overview-decision-ack'), btn('推翻并改选', () => { altFor = entry.record.id; altText = ''; render(); }, 'link overview-decision-overturn'));
+    row.append(actions);
+    if (altFor === entry.record.id) {
+      const options = box('overview-decision-log-options');
+      for (const option of entry.options) options.append(btn(option.label, () => answerStructured(entry, option.id), 'overview-choice'));
+      const area = el('textarea', { className: 'overview-alt-text', rows: 2, placeholder: '写下你希望采用的方案与理由', 'aria-label': '其他方案' });
+      area.value = altText;
+      area.oninput = () => (altText = area.value);
+      options.append(box('overview-alt-form', area, btn('确认我的方案', () => { if (altText.trim()) answerStructured(entry, 'custom', altText.trim()); }, 'button primary'), btn('取消', () => { altFor = null; render(); }, 'link')));
+      row.append(options);
+    }
+    return row;
+  }
+
+  function decisionLog() {
+    const details = el('details', 'overview-decision-log');
+    details.open = logOpen;
+    details.ontoggle = () => { logOpen = details.open; };
+    details.append(el('summary', '', `AI 自决决策日志（${l1Logs.length} 项）`));
+    const list = box('overview-decision-log-list');
+    for (const entry of l1Logs) list.append(l1LogItem(entry));
+    details.append(list);
+    return details;
+  }
+
   function decisionCard(entry) {
+    if (entry.structured) return structuredDecisionCard(entry);
     const record = entry.record;
     const parsed = parseResearchRecord(record);
     const card = el('article', 'overview-decision-card');
@@ -297,7 +422,7 @@ export function overviewView(data, options = {}) {
     section.append(
       el('div', 'overview-brief-kicker', '本轮简报'),
       el('h2', '', '3 秒看懂这一轮交付'),
-      el('p', 'overview-brief-line', `调研结论 ${records.length} 条，待拍板 ${pendingDecisions.length} 项 · 规则覆盖 ${covered}/${allRules.size}（${rate}%）· 原型页面 ${boards.length} 个 · 待签收 ${pendingSign} 项 · 机器实测通过 ${machinePassed} 项`),
+      el('p', 'overview-brief-line', `调研结论 ${records.length} 条，待拍板 ${pendingDecisions.length} 项（阻塞待拍板 ${blockingDecisions} 项 · 待确认 ${confirmingDecisions} 项）· 规则覆盖 ${covered}/${allRules.size}（${rate}%）· 原型页面 ${boards.length} 个 · 待签收 ${pendingSign} 项 · 机器实测通过 ${machinePassed} 项`),
     );
     const metrics = box('overview-metrics');
     for (const [labelText, value, note] of [
@@ -383,6 +508,7 @@ export function overviewView(data, options = {}) {
     decision.append(el('div', 'overview-section-head', el('h2', '', '待你拍板'), small('选择题决策卡：点一项就能拍板，或加入下轮补研清单')));
     if (pendingDecisions.length) decision.append(box('overview-decision-grid', pendingDecisions.map(decisionCard)));
     else decision.append(box('empty', '没有待你拍板的开放分歧'));
+    if (l1Logs.length) decision.append(decisionLog());
     element.append(decision);
     element.append(signoffQueue());
     element.append(pageStrip());

@@ -44,6 +44,7 @@ const assets = {
   "/lightbox.mjs": "text/javascript",
   "/features_view.mjs": "text/javascript",
   "/flows_view.mjs": "text/javascript",
+  "/decision_cards.mjs": "text/javascript",
 };
 function reply(res, status, data, type = "application/json") {
   const binaryImage = type.startsWith("image/") && type !== "image/svg+xml";

@@ -88,8 +88,9 @@ fn dispatch(method: &str, params: &Value) -> StudioResult<Value> {
         "studio-record-decide" => {
             let id = input["id"].as_str().ok_or_else(missing)?;
             let decision = input["decision"].as_str().ok_or_else(missing)?;
+            let answer = input["answer"].as_str();
             let rationale = input["rationale"].as_str();
-            pm_studio::memory::record_decide(&root, id, decision, rationale)
+            pm_studio::memory::record_decide_with_answer(&root, id, decision, answer, rationale)
         }
         "studio-source-asset-upload" => {
             pm_studio::memory::studio_source_asset_upload(&root, &input)

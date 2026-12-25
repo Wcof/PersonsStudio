@@ -66,6 +66,7 @@ pub fn prepare(workspace: &Workspace, input: ImportInput) -> StudioResult<serde_
             domain: None,
             assets: Vec::new(),
             template: None,
+            decision_card: None,
         });
         let sections = if path.ends_with(".md") {
             markdown_sections(&content)
@@ -114,6 +115,7 @@ pub fn prepare(workspace: &Workspace, input: ImportInput) -> StudioResult<serde_
                 domain: None,
                 assets: Vec::new(),
                 template: None,
+                decision_card: None,
             });
         }
         imported.push(serde_json::json!({"path":path,"digest":content_digest,"source_id":source_id,"fields":mapping}));

@@ -1,6 +1,12 @@
 //! Markdown 知识、来源和决定的语义校验、检索与健康检查。
 
+pub mod decision;
 pub mod experience;
+
+pub use decision::{
+    DecisionCard, DecisionCardStatus, DecisionImpactScope, DecisionLevel, DecisionOption,
+    record_decide, record_decide_with_answer,
+};
 
 use crate::{
     contracts::{
@@ -107,6 +113,9 @@ pub struct KnowledgeRecord {
     /// 显式声明的轻量结构模板；未声明时只做宽容提醒，绝不阻断自由记录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// 可选结构化决策卡元数据（v5.1 WP1）；老记录缺省为 None，完全兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_card: Option<decision::DecisionCard>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,6 +233,7 @@ pub fn records(workspace: &Workspace) -> StudioResult<BTreeMap<String, ContextHi
             domain: None,
             assets: Vec::new(),
             template: None,
+            decision_card: None,
         };
         if records
             .insert(
@@ -499,10 +509,11 @@ fn validate_record_template(record: &KnowledgeRecord) -> StudioResult<()> {
             }
         }
         "decision-card"
-            if record
-                .source
-                .as_ref()
-                .is_some_and(|source| source.kind == SourceKind::ModelInference)
+            if record.decision_card.is_none()
+                && record
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.kind == SourceKind::ModelInference)
                 && record.status == RecordStatus::Proposed =>
         {
             let count = record
@@ -557,6 +568,11 @@ fn prepare_records_with_guards(
         validate_id(&record.id)?;
         validate_record_assets(&record, &workspace.data_path("sources/assets"))?;
         validate_record_template(&record)?;
+        decision::validate_decision_card(
+            &record,
+            inventory.get(&record.id).map(|hit| &hit.record),
+            enforce_upsert_guards,
+        )?;
         if record.id.starts_with("personal-") {
             return Err(StudioError::new(
                 "READ_ONLY_SCOPE",
@@ -849,72 +865,6 @@ pub fn search_terms(query: &str) -> BTreeSet<String> {
     terms
 }
 
-/// Studio 本地同源「调研拍板」：只改 KnowledgeRecord 的 status 与 rationale，走标准 Workspace 修订。
-pub fn record_decide(
-    root: &std::path::Path,
-    id: &str,
-    decision: &str,
-    rationale: Option<&str>,
-) -> StudioResult<serde_json::Value> {
-    let workspace = Workspace::open(root)?;
-    let inventory = records(&workspace)?;
-    let hit = inventory
-        .get(id)
-        .ok_or_else(|| StudioError::new("RECORD_NOT_FOUND", id, "刷新调研视图后重试"))?;
-    let original = hit.record.clone();
-    let next_status = match decision {
-        "accept" => RecordStatus::Accepted,
-        "supersede" | "reject" => RecordStatus::Superseded,
-        other => {
-            return Err(StudioError::new(
-                "INVALID_INPUT",
-                format!("未知 record_decide 决定 {other}"),
-                "decision 使用 accept 或 supersede",
-            ));
-        }
-    };
-    let mut updated = original.clone();
-    updated.status = next_status;
-    let note = rationale.map(str::trim).filter(|text| !text.is_empty());
-    if let Some(note) = note {
-        let line = format!("人工拍板：{note}");
-        updated.rationale = if original.rationale.trim().is_empty() {
-            line
-        } else if original.rationale.contains(&line) {
-            original.rationale.clone()
-        } else {
-            format!("{}\n{line}", original.rationale.trim_end())
-        };
-    } else if updated.rationale.trim().is_empty() {
-        updated.rationale = if decision == "accept" {
-            "工作台人工确认采纳为事实".into()
-        } else {
-            "工作台人工标记驳回/替代".into()
-        };
-    }
-    let changes = prepare_records_with_guards(&workspace, vec![updated.clone()], false)?;
-    let revision = workspace.snapshot()?.revision;
-    let operation_id = format!(
-        "record-decide-{}",
-        &digest(format!("{id}:{decision}:{revision}").as_bytes())[..20]
-    );
-    let change = crate::contracts::ChangeSet {
-        operation_id: operation_id.clone(),
-        expected_revision: revision,
-        reason: "工作台人工确认调研记录状态与 rationale".into(),
-        changes,
-    };
-    workspace.prepare(&change)?;
-    let receipt = workspace.commit(change)?;
-    Ok(serde_json::json!({
-        "id": id,
-        "status": match next_status { RecordStatus::Accepted => "accepted", RecordStatus::Superseded => "superseded", _ => "proposed" },
-        "rationale": updated.rationale,
-        "operation_id": operation_id,
-        "revision": receipt.revision,
-    }))
-}
-
 fn raster_kind(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
         Some("png")
@@ -1204,6 +1154,7 @@ pub fn retro_record(
             domain: None,
             assets: Vec::new(),
             template: None,
+            decision_card: None,
         });
         source_id = Some(id);
     }
@@ -1227,6 +1178,7 @@ pub fn retro_record(
         domain: None,
         assets: Vec::new(),
         template: None,
+        decision_card: None,
     };
     proposed.push(record);
     let changes = prepare_records(&workspace, proposed)?;

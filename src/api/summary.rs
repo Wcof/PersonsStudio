@@ -114,5 +114,93 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
             &prototype_dir_list
         )?);
     }
+    if let Some(decisions) = decisions_summary(workspace) {
+        summary["decisions"] = decisions;
+    }
     Ok(summary)
+}
+
+fn decision_rank(card: &crate::memory::DecisionCard) -> u8 {
+    use crate::memory::{DecisionCardStatus as Status, DecisionLevel as Level};
+    match (card.level, card.status) {
+        (Level::L3, Status::Open) => 0,
+        (Level::L2, Status::Open) => 1,
+        (Level::L2, Status::Answered) if card.diverged_from_proceeded() => 2,
+        (Level::L3, Status::Answered) => 3,
+        (Level::L2, Status::Answered) => 4,
+        (Level::L1, Status::Logged) => 5,
+        _ => 6,
+    }
+}
+
+/// v5.1 WP1：开局总览的决策分级摘要；无 decision_card 的老项目不附加该键。
+fn decisions_summary(workspace: &Workspace) -> Option<Value> {
+    use crate::memory::{DecisionCardStatus as Status, DecisionLevel as Level};
+    let inventory = crate::memory::records(workspace).ok()?;
+    let mut cards: Vec<(&str, &crate::memory::DecisionCard)> = inventory
+        .values()
+        .filter(|hit| !hit.id.starts_with("personal-"))
+        .filter_map(|hit| {
+            hit.record
+                .decision_card
+                .as_ref()
+                .map(|card| (hit.id.as_str(), card))
+        })
+        .collect();
+    if cards.is_empty() {
+        return None;
+    }
+    let mut open_l3 = 0;
+    let mut open_l2 = 0;
+    let mut logged_l1 = 0;
+    let mut answered = 0;
+    let mut diverged = 0;
+    for (_, card) in &cards {
+        if card.level == Level::L3 && card.status == Status::Open {
+            open_l3 += 1;
+        }
+        if card.level == Level::L2 && card.status == Status::Open {
+            open_l2 += 1;
+        }
+        if card.level == Level::L1 && card.status == Status::Logged {
+            logged_l1 += 1;
+        }
+        if card.status == Status::Answered {
+            answered += 1;
+        }
+        if card.diverged_from_proceeded() {
+            diverged += 1;
+        }
+    }
+    cards.sort_by(|a, b| {
+        decision_rank(a.1)
+            .cmp(&decision_rank(b.1))
+            .then(a.0.cmp(b.0))
+    });
+    let items: Vec<Value> = cards
+        .into_iter()
+        .take(32)
+        .map(|(id, card)| {
+            json!({
+                "id": id,
+                "level": card.level,
+                "status": card.status,
+                "blocking": card.blocking,
+                "question": card.question,
+                "recommended": card.recommended,
+                "proceeded_with": card.proceeded_with,
+                "answer": card.answer,
+                "diverged_from_proceeded": card.diverged_from_proceeded(),
+                "impact_scope": card.impact_scope,
+            })
+        })
+        .collect();
+    Some(json!({
+        "open_l3": open_l3,
+        "open_l2": open_l2,
+        "logged_l1": logged_l1,
+        "answered": answered,
+        "diverged": diverged,
+        "items": items,
+    }))
 }
