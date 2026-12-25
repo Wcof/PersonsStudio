@@ -14,7 +14,7 @@ import { handoffRequestId, handoffPrompt } from '../src/studio/handoff_bar.mjs';
 import { resolveBoardForSection, screenshotForBoard } from '../src/studio/prd_view.mjs';
 import { layoutMermaid, parseMermaid } from '../src/studio/mermaid_lite.mjs';
 import { confidenceOf, domainOf, parseDecisionOptions, parseResearchRecord } from '../src/studio/discovery_view.mjs';
-import { normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, parseDecisionOptions as parseDecisionOptionsFromCards } from '../src/studio/decision_cards.mjs';
+import { normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText, parseDecisionOptions as parseDecisionOptionsFromCards } from '../src/studio/decision_cards.mjs';
 import { evidenceAsset } from '../src/studio/evidence_asset.mjs';
 import { createPluginEnabledCache } from '../src/studio/plugin_cache.mjs';
 import { bin, repo, write, call, install, start, fixtures } from './project_studio_fixture.mjs';
@@ -1492,6 +1492,13 @@ test('v5.1 WP1: decision_cards 分级排序、L1 折叠日志与 3A 入篮判定
   assert.equal(shouldEnqueueCartOnAnswer(l3, 'custom'), true);
   assert.equal(shouldEnqueueCartOnAnswer(l1, 'A'), false);
   assert.equal(shouldEnqueueCartOnAnswer(l1, 'B'), true);
+
+  // 已作答的人类可读文本：不把内部 token custom / accept 裸露到 L1。
+  assert.equal(answerDisplayText({ answer: 'custom' }), '自定义方案');
+  assert.equal(answerDisplayText({ answer: 'custom', answerNote: '改成底部筛选条' }), '自定义方案：改成底部筛选条');
+  assert.equal(answerDisplayText({ answer: 'accept' }), '已认可当前方案');
+  assert.equal(answerDisplayText({ answer: 'B', options: [{ id: 'A', label: '方案 A' }, { id: 'B', label: '方案 B' }] }), '方案 B');
+  for (const raw of ['custom', 'accept']) assert.equal(answerDisplayText({ answer: raw }).includes(raw), false);
 
   // 已作答 L2 改选：answered + diverged
   const answered = normalizeDecisionEntry(card('d2', 'L2', { status: 'answered', answer: 'B', answered_by: 'human', answered_at: 1 }));

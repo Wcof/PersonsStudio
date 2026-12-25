@@ -8,6 +8,7 @@ import {
   levelBadge,
   shouldEnqueueCartOnAnswer,
   impactScopeText,
+  answerDisplayText,
 } from './decision_cards.mjs';
 import { screenshotForBoard } from './prd_view.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
@@ -244,7 +245,8 @@ export function overviewView(data, options = {}) {
     row.append(small('采用：' + adopted + (entry.rationale ? ' · ' + entry.rationale : '')));
     row.append(chip(levelBadge(entry).text, levelBadge(entry).tone));
     if (entry.status === 'answered') {
-      row.append(small('你已拍板：' + (optionLabel(entry, entry.answer) || entry.answer || '')));
+      row.append(small('你已拍板：' + answerDisplayText(entry)));
+      if (entry.answerNote) row.append(small('备注：' + entry.answerNote));
       return row;
     }
     const actions = box('overview-decision-log-actions');

@@ -29,7 +29,7 @@
   "artifacts": [],
   "records": [{
     "schema_version": 1, "id": "dec-billing-boundary", "title": "账单出账边界",
-    "kind": "source", "status": "proposed", "source_refs": ["src-user"], "relations": [],
+    "kind": "source", "status": "proposed", "source_refs": [], "relations": [],
     "rationale": "", "revisit_when": null,
     "source": {"kind": "model_inference", "locator": "model://decision-card", "captured_at": "2026-12-25", "published_at": null, "access_status": "obtained"},
     "body": "按推荐方案先行推进。", "domain": "business", "assets": [], "template": "decision-card",

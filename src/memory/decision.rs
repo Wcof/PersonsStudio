@@ -369,6 +369,7 @@ pub fn record_decide_with_answer(
             let chosen = picked
                 .map(str::to_owned)
                 .or_else(|| card.recommended.clone())
+                .or_else(|| card.proceeded_with.clone())
                 .unwrap_or_else(|| "accept".to_owned());
             apply_answer(&mut updated, &chosen, note, now_ms());
         } else if let Some(chosen) = picked.map(str::to_owned) {

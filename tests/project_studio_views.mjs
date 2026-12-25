@@ -1776,6 +1776,16 @@ test('v5.1 WP1: 概览决策分级卡 L3 置顶标红、L2 待确认、L1 折叠
   const metrics = await page.evaluate(() => ({ innerWidth, scrollWidth: document.documentElement.scrollWidth }));
   assert.ok(metrics.scrollWidth <= metrics.innerWidth, JSON.stringify(metrics));
 
+  // 调研页 L1 logged 卡用 levelBadge 的中文徽章，不再误贴「待你拍板」
+  await page.getByRole('button', { name: '调研', exact: true }).click();
+  await page.locator('.discovery-cards').waitFor();
+  const l1Discovery = page.locator('.discovery-card[data-record-id="dec-l1a"]');
+  assert.equal((await l1Discovery.innerText()).includes('待你拍板'), false);
+  assert.match(await l1Discovery.innerText(), /AI 已自决 · 可随时推翻/);
+  await page.getByRole('button', { name: '概览', exact: true }).click();
+  await page.locator('.overview-view').waitFor();
+  await page.locator('.overview-decision-card').first().waitFor();
+
   // L2 点与 proceeded_with 一致项：直接回写 A 面、不入变更篮
   await l2a.locator('.overview-choice').first().click();
   await page.waitForFunction(() => !document.querySelector('.overview-decision-card[data-record-id="dec-l2a"]'));
@@ -1820,9 +1830,17 @@ test('v5.1 WP1: 概览决策分级卡 L3 置顶标红、L2 待确认、L1 折叠
   const logAgain = page.locator('details.overview-decision-log');
   if (!(await logAgain.evaluate((node) => node.open))) await logAgain.locator('summary').click();
   await page.locator('.overview-decision-log-item[data-record-id="dec-l1b"] .overview-decision-overturn').click();
-  await page.locator('.overview-decision-log-item[data-record-id="dec-l1b"] .overview-choice').nth(1).click();
+  const l1bItem = page.locator('.overview-decision-log-item[data-record-id="dec-l1b"]');
+  await l1bItem.locator('.overview-alt-text').fill('改成底部筛选条');
+  await l1bItem.getByRole('button', { name: '确认我的方案', exact: true }).click();
   await page.waitForTimeout(600);
-  assert.equal(call(root, 'context_read', { id: 'dec-l1b' }).record.decision_card.answer, 'B');
+  assert.equal(call(root, 'context_read', { id: 'dec-l1b' }).record.decision_card.answer, 'custom');
+  const logAfterCustom = page.locator('details.overview-decision-log');
+  if (!(await logAfterCustom.evaluate((node) => node.open))) await logAfterCustom.locator('summary').click();
+  const l1bAnsweredText = await page.locator('.overview-decision-log-item[data-record-id="dec-l1b"]').innerText();
+  assert.match(l1bAnsweredText, /你已拍板：自定义方案：改成底部筛选条/);
+  assert.match(l1bAnsweredText, /备注：改成底部筛选条/);
+  assert.equal(/custom|accept/.test(l1bAnsweredText), false);
   for (let i = 0; i < 40; i++) { cart = await post('review_cart_read', { key: loaded.key }); if (cart.items.some((item) => item.record_id === 'dec-l1b')) break; await page.waitForTimeout(100); }
   assert.ok(cart.items.some((item) => item.record_id === 'dec-l1b' && item.kind === 'decision_choice'));
 

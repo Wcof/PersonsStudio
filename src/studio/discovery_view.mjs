@@ -3,16 +3,7 @@
 import { api } from './client.mjs';
 import { el, box, btn, small, chip, label, markdown } from './elements.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
-import {
-  confidenceOf,
-  parseDecisionOptions,
-  normalizeDecisionEntry,
-  partitionDecisionEntries,
-  levelBadge,
-  shouldEnqueueCartOnAnswer,
-  impactScopeText,
-} from './decision_cards.mjs';
-
+import { confidenceOf, parseDecisionOptions, normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText } from './decision_cards.mjs';
 export { confidenceOf, parseDecisionOptions } from './decision_cards.mjs';
 
 const UI_DOMAIN_PATTERN = /design\s*system|ant\s*design|carbon|组件规范|样式|配色|\btoken\b|\bui\b|布局/i;
@@ -572,8 +563,7 @@ export function discoveryView(data, options = {}) {
       if (structured.status === 'open') card.append(decisionArea(record));
       else if (structured.status === 'answered') {
         const answered = normalizeDecisionEntry({ record });
-        const picked = answered.options.find((option) => option.id === answered.answer);
-        card.append(box('discovery-decided', '你已拍板：' + (picked?.label || answered.answer || ''), answered.answerNote ? small(answered.answerNote) : null));
+        card.append(box('discovery-decided', '你已拍板：' + answerDisplayText(answered), answered.answerNote ? small(answered.answerNote) : null));
       }
       return;
     }
@@ -591,13 +581,15 @@ export function discoveryView(data, options = {}) {
     card.dataset.domain = domain;
     card.classList.add('discovery-domain-' + domain);
     const domainBadge = chip(domain === 'ui' ? 'UI 样式' : '业务', (domain === 'ui' ? 'blue' : 'green') + ' discovery-domain');
+    const decisionView = record.decision_card ? normalizeDecisionEntry({ record }) : null;
+    const headBadge = decisionView ? levelBadge(decisionView) : null;
     const head = box(
       'discovery-card-head',
       domainBadge,
       el('h3', 'discovery-title', parsed.title),
-      confidenceBadge(group, record),
+      headBadge ? chip(headBadge.text, headBadge.tone) : confidenceBadge(group, record),
     );
-    if (record.kind !== 'decision') {
+    if (!decisionView && record.kind !== 'decision') {
       if (group === 'inference' && record.status === 'proposed') head.append(chip('待你拍板', 'amber'));
       else if (record.status === 'superseded') head.append(chip('已被取代', ''));
     }

@@ -148,6 +148,15 @@ export function levelBadge(card) {
   return { text: '待你确认', tone: 'amber' };
 }
 
+/** 已作答的人类可读文本：绝不把内部 token（custom / accept）裸露到 L1 界面。 */
+export function answerDisplayText(entry) {
+  const answer = entry?.answer || '';
+  if (answer === 'custom') return entry.answerNote ? '自定义方案：' + entry.answerNote : '自定义方案';
+  if (answer === 'accept') return '已认可当前方案';
+  const matched = (entry?.options || []).find((option) => option.id === answer);
+  return matched?.label || answer || '';
+}
+
 /** 3A：作答是否入变更篮（L2 选 proceeded_with → false 直接落盘；其余改选/阻塞/推翻 → true）。 */
 export function shouldEnqueueCartOnAnswer(card, chosenId) {
   const level = card?.level;

@@ -6914,6 +6914,7 @@ fn v51_decision_budget_and_examples() {
     assert_eq!(api::tool_examples("changes_prepare").len(), 2);
     let example = &api::tool_examples("changes_prepare")[1];
     assert!(example["records"][0]["decision_card"]["level"] == "L2");
+    assert_eq!(example["records"][0]["source_refs"], json!([]));
     let parsed: pm_studio::api::Request =
         serde_json::from_value(json!({"tool": "changes_prepare", "arguments": example})).unwrap();
     let _ = parsed;
@@ -6935,7 +6936,42 @@ fn v51_decision_budget_and_examples() {
     ))
     .unwrap();
     assert!(autopilot.contains("阻塞停靠") && autopilot.contains("decision_card"));
+    assert!(!autopilot.contains("src-user"));
     let setup =
         fs::read_to_string(format!("{root}/.agents/skills/pm-studio/scripts/setup.mjs")).unwrap();
     assert!(setup.contains("references/autopilot.md"));
+}
+
+#[test]
+fn v51_decision_accept_fallback_prefers_recommended_then_proceeded_with() {
+    let mut project = Project::new();
+    let mut record = v51_decision_card_record("v51-accept-fallback", "L1");
+    {
+        let card = record["decision_card"].as_object_mut().unwrap();
+        card.remove("recommended");
+        card.insert(
+            "options".into(),
+            json!([{"id": "A", "label": "顶部"}, {"id": "B", "label": "底部"}]),
+        );
+        card.insert("proceeded_with".into(), json!("B"));
+    }
+    project.changes(vec![record], vec![]);
+    let result =
+        pm_studio::memory::record_decide(project.root(), "v51-accept-fallback", "accept", None)
+            .unwrap();
+    assert_eq!(result["decision_card"]["answer"], "B");
+
+    let mut fallback = v51_decision_card_record("v51-accept-fallback-2", "L1");
+    {
+        let card = fallback["decision_card"].as_object_mut().unwrap();
+        card.remove("recommended");
+        card.insert("options".into(), json!([]));
+        card.insert("proceeded_with".into(), Value::Null);
+    }
+    project.changes(vec![fallback], vec![]);
+    let result =
+        pm_studio::memory::record_decide(project.root(), "v51-accept-fallback-2", "accept", None)
+            .unwrap();
+    assert_eq!(result["decision_card"]["answer"], "accept");
+    assert_eq!(result["decision_card"]["status"], "answered");
 }

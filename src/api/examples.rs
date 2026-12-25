@@ -123,7 +123,7 @@ pub fn tool_examples(name: &str) -> Vec<Value> {
                     "title": "账单出账边界",
                     "kind": "source",
                     "status": "proposed",
-                    "source_refs": ["src-user"],
+                    "source_refs": [],
                     "relations": [],
                     "rationale": "",
                     "revisit_when": null,
