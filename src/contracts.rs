@@ -199,3 +199,8 @@ pub struct CommitReceipt {
     pub revision: String,
     pub paths: Vec<String>,
 }
+
+// v5.2 DSH-05a：serde 默认的布尔值不序列化辅助（TaskContract.autopilot）。
+pub(crate) fn is_false(value: &bool) -> bool {
+    !*value
+}

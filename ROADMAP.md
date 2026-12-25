@@ -41,6 +41,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-25 23:15 PM Studio v5.2 DSH 05a 检查点（未完成 05b/05c）：`TaskContract` 新增可选 `autopilot: bool`（serde default false，默认不序列化），旧 TaskContract 兼容；其余自主收尾、报告模板与 `task_finish` 关卡仍待接续，不是 05 完成。
 - 2026-12-25 23:10 PM Studio v5.2 DSH 04 A4 前移：新增 `references/ingest.md`（来源稳定身份、source.kind 四类、locator/captured_at/access_status、同址更新与失败不冒充已核实、决策分级与最少提问），SKILL.md 一行导航与 setup.mjs skillFiles 登记；SKILL+workflow 14704 B ≤ 15000，新增预算断言。
 - 2026-12-25 23:05 PM Studio v5.2 DSH 03 签收版本与证据：`SignoffInput` 新增阅读时 `expected_artifact_digest`/`expected_verification_digest`（缺 `SIGNOFF_VERSION_REQUIRED`，与登记不符或原稿/输入已变报 `SIGNOFF_VERSION_CONFLICT`，且不落签收）；`studio.artifact` 暴露 `artifact_digest`/`verification_digest`，概览/验收单项/批量/放大图签收请求都带这两个摘要；`signoff::view` 同时按产物与验证契约摘要判 stale，新增 `stale_reasons`/`stale_reason`，历史仍可读。概览复用 `deliveryLabel` 状态，机器实测只数 `trust_tier=machine`，规则改称用例关联，无截图不写「已实拍」，缩略图/放大图仅用该 artifact 的截图。
 - 2026-12-25 22:52 PM Studio v5.2 DSH 02 认可、改选与部分成功：无选项 L1 `accept` 不再判 diverged/needs_apply（显式换方案、custom、L3 仍按原分级；B 面 decision_cards 同步）；`summary.decisions` 增 `status=ok/empty/read_error`、`total/shown/truncated/remaining/remaining_ids`（截断可 `context_read(remaining_ids)` 取回）；B 面 `overview_view` 作答成功但 `review_cart_add` 失败显示「已记录你的选择，加入变更篮失败」并提供 `overview-retry-cart` 只补入篮的幂等重试（卡片+答案版本+操作 ID 作 item id，localStorage 跨刷新恢复，旧答案失效不复活）；`review_cart_add` 白名单允许传入 id。

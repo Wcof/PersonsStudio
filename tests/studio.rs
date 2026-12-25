@@ -5200,12 +5200,23 @@ fn v47_change_tier_ui_local_delivers_without_research_and_full_delivery_stays_st
     let legacy: TaskContract =
         serde_json::from_value(contract("discuss", "project", "model_first")).unwrap();
     assert_eq!(legacy.change_tier, ChangeTier::FullDelivery);
+    assert_eq!(legacy.autopilot, false);
     assert!(
         serde_json::to_value(&legacy)
             .unwrap()
             .get("change_tier")
             .is_none()
     );
+    assert!(
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("autopilot")
+            .is_none()
+    );
+    let mut auto: TaskContract =
+        serde_json::from_value(contract("discuss", "project", "model_first")).unwrap();
+    auto.autopilot = true;
+    assert_eq!(serde_json::to_value(&auto).unwrap()["autopilot"], true);
     let mut project = Project::new();
     project.changes(
         vec![

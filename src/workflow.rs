@@ -1,5 +1,4 @@
 //! 任务契约、检查点和接续，宿主执行模型与工具动作。
-
 use crate::{
     contracts::{ChangeSet, FileChange, StudioError, StudioResult, validate_id},
     knowledge::{self, Assessment},
@@ -9,7 +8,6 @@ use crate::{
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Interaction {
@@ -78,6 +76,8 @@ pub struct TaskContract {
         skip_serializing_if = "is_full_delivery"
     )]
     pub change_tier: ChangeTier,
+    #[serde(default, skip_serializing_if = "crate::contracts::is_false")]
+    pub autopilot: bool,
 }
 
 fn default_steps() -> u64 {
