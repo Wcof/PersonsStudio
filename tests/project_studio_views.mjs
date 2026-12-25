@@ -1334,13 +1334,17 @@ test(
 );
 
 test(
-  'v4.8 WP2: gate mode pill toggles through /api/gate_mode and stays within 390px',
+  'v5.1 WP0: top bar drops dual gate pill, legacy strict project opens, 390px has no overflow',
   { timeout: 120000 },
   async (t) => {
     const { studio, root, post } = await start(t);
-    install(root, '门禁测试');
+    install(root, '门禁兼容测试');
+    const projectFile = path.join(root, '.pm-studio/project.json');
+    const config = JSON.parse(fs.readFileSync(projectFile, 'utf8'));
+    config.gate_mode = 'strict';
+    fs.writeFileSync(projectFile, JSON.stringify(config, null, 2));
     const loaded = await post('open', { path: root });
-    assert.equal(loaded.gateMode, 'fast');
+    assert.equal(loaded.gateMode, 'strict');
     const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
     const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
     t.after(() => browser.close());
@@ -1351,63 +1355,27 @@ test(
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('request', (request) => {
       const url = new URL(request.url());
-      if (url.pathname === '/api/gate_mode') gateRequests.push(JSON.parse(request.postData() || '{}'));
+      if (url.pathname === '/api/gate_mode') gateRequests.push(request.postData() || '');
     });
     await page.goto(studio + '#open=' + loaded.key);
-    await page.locator('.gate-mode-pill').waitFor();
-    assert.equal(await page.locator('.gate-mode-pill').count(), 1);
-    assert.equal(await page.locator('.gate-mode-pill').getAttribute('data-gate-mode'), 'fast');
-    assert.equal(await page.locator('.gate-mode-pill').innerText(), '快速迭代');
-    assert.equal(
-      await page.locator('.gate-mode-pill').getAttribute('title'),
-      '当前为快速迭代模式：日常画原型与微调不触发强门禁，点击切换为严格交付模式',
-    );
-    assert.equal(
-      await page.locator('.gate-mode-pill').evaluate((node) => node.nextElementSibling?.classList.contains('engine-entry')),
-      true,
-      '胶囊必须紧邻「引擎 / 调试」左侧',
-    );
-    await page.locator('.gate-mode-pill').click();
-    await page.locator('.gate-mode-pill[data-gate-mode="strict"]').waitFor();
-    assert.equal(await page.locator('.gate-mode-pill').innerText(), '严格交付');
-    assert.equal(
-      await page.locator('#toast').innerText(),
-      '已切换为「严格交付」模式：正式验收门禁已开启',
-    );
-    assert.deepEqual(gateRequests, [{ key: loaded.key, gate_mode: 'strict' }]);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.pm-studio/project.json'), 'utf8')).gate_mode, 'strict');
-    await page.reload();
-    await page.locator('.gate-mode-pill[data-gate-mode="strict"]').waitFor();
-    assert.equal(await page.locator('.gate-mode-pill').innerText(), '严格交付');
-    await page.locator('.gate-mode-pill').click();
-    await page.locator('.gate-mode-pill[data-gate-mode="fast"]').waitFor();
-    assert.equal(
-      await page.locator('#toast').innerText(),
-      '已切换为「快速迭代」模式：日常画图零阻断',
-    );
-    assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.pm-studio/project.json'), 'utf8')).gate_mode, 'fast');
+    await page.locator('.project-name').filter({ hasText: '门禁兼容测试' }).waitFor();
+    assert.equal(await page.locator('.gate-mode-pill').count(), 0);
+    assert.equal(await page.locator('[data-gate-mode]').count(), 0);
+    const barText = await page.locator('.project-bar').innerText();
+    assert.equal(barText.includes('快速迭代'), false);
+    assert.equal(barText.includes('严格交付'), false);
+    await page.locator('.engine-entry').waitFor();
+    assert.deepEqual(gateRequests, []);
+    assert.equal(JSON.parse(fs.readFileSync(projectFile, 'utf8')).gate_mode, 'strict');
 
     const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await mobile.goto(studio + '#open=' + loaded.key);
-    await mobile.locator('.gate-mode-pill').waitFor();
-    assert.equal(await mobile.locator('.gate-mode-pill').innerText(), '快速');
-    const metrics = await mobile.evaluate(() => {
-      const pill = document.querySelector('.gate-mode-pill').getBoundingClientRect();
-      const engine = document.querySelector('.engine-entry').getBoundingClientRect();
-      const overlap = !(pill.right <= engine.left || engine.right <= pill.left || pill.bottom <= engine.top || engine.bottom <= pill.top);
-      return {
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-        overlap,
-        pillRight: pill.right,
-        pillLeft: pill.left,
-      };
-    });
-    assert.deepEqual(
-      { scrollWidth: metrics.scrollWidth, innerWidth: metrics.innerWidth, overlap: metrics.overlap },
-      { scrollWidth: 390, innerWidth: 390, overlap: false },
-    );
-    assert.ok(metrics.pillLeft >= 0 && metrics.pillRight <= 390);
+    await mobile.locator('.project-name').filter({ hasText: '门禁兼容测试' }).waitFor();
+    const metrics = await mobile.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.deepEqual(metrics, { scrollWidth: 390, innerWidth: 390 });
     assert.deepEqual(errors, []);
     await mobile.close();
   },

@@ -610,7 +610,6 @@ const fields = {
   record_decide: ['key', 'id', 'decision', 'answer', 'rationale'],
   artifact_signoff: ['key', 'artifact_id', 'scope', 'decision', 'comment', 'request_id'],
   retro_record: ['key', 'title', 'body'],
-  gate_mode: ['key', 'gate_mode'],
 };
 export function setup(binary, paths, origin) {
   program = binary;
@@ -722,7 +721,6 @@ export async function request(method, input, initial) {
     '请求无效',
   );
   if (method === 'list') return projectList(initial);
-  if (method === 'gate_mode') return setGateMode(input.key, input.gate_mode);
   if (method === 'workbench') {
     const result = await workbenchData(initial);
     pluginEnabledCache.update(result);
@@ -762,14 +760,4 @@ export async function request(method, input, initial) {
     result.warnings.push('最近项目列表未保存。');
   }
   return result;
-}
-
-/** 项目级双速开关：只经 studio-set-gate-mode 的 M1 事务写入，再刷新项目快照。 */
-export async function setGateMode(key, gateMode) {
-  ensure(gateMode === 'fast' || gateMode === 'strict', '请求无效');
-  const item = current(key);
-  await runCoreInput(['--root', item.root, 'studio-set-gate-mode', '--input', '-'], {
-    gate_mode: gateMode,
-  });
-  return load(item.root);
 }

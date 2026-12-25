@@ -13,6 +13,9 @@ let stopState;
 const invocationId = `hook-${randomUUID()}`;
 let sessionId = null, observedEvent = 'InvalidInput', baselineSaved = false;
 const runId = process.env.PM_STUDIO_RUN_ID || null;
+// v5.1：默认单一轻量模式；仅回归测试显式设置该变量时保留旧式全量基线阻断分支。
+const strictHook = process.env.PM_STUDIO_STRICT_HOOK === '1';
+const SNAPSHOT_MODE = 'unified';
 let checkedTaskIds = [];
 
 /** 元数据经 Rust 唯一入口保存；记录失败不改变业务检查结论。 */
@@ -38,18 +41,6 @@ function call(tool, input = {}, taskId = null) {
   });
   if (result.error || result.status !== 0) throw new Error(`${tool} 检查失败：${result.error?.message ?? result.stderr.slice(-1500)}`);
   return JSON.parse(result.stdout);
-}
-
-/** Node 侧 <2ms 轻量读取：快速通道不拉起 Rust 子进程。 */
-function readGateMode(root) {
-  const declared = process.env.PM_STUDIO_GATE_MODE;
-  if (declared === 'fast' || declared === 'strict') return declared;
-  try {
-    const config = JSON.parse(fs.readFileSync(path.join(root, '.pm-studio/project.json'), 'utf8'));
-    return config?.gate_mode === 'strict' ? 'strict' : 'fast';
-  } catch {
-    return 'fast';
-  }
 }
 
 function countPendingRequests(root) {
@@ -179,7 +170,6 @@ function summarizeIssues(issues) {
   if (issues.length > 3) reason += `（另有 ${issues.length - 3} 项，调用 pm_tool_call(artifact_status) 查看详情）`;
   const hints = [...new Set(issues.flatMap(hintsForIssue))].slice(0, 3);
   if (hints.length) reason += `。下一步：${hints.join('；')}。`;
-  reason += '若只想快速改图，可在 Studio 顶栏切回「快速迭代」模式。';
   return reason;
 }
 
@@ -207,7 +197,6 @@ async function main() {
   const cwd = fs.realpathSync(input.cwd);
   if (cwd !== root && !cwd.startsWith(`${root}${path.sep}`)) { observe('skipped', 'none', 0, 'OUTSIDE_PROJECT'); console.log('{}'); return; }
   if (!fs.existsSync(path.join(root, '.pm-studio/project.json'))) { observe('skipped', 'none', 0, 'PROJECT_NOT_INITIALIZED'); console.log('{}'); return; }
-  const gateMode = readGateMode(root);
   let directory = root;
   for (const part of ['.pm-studio', 'runtime', 'hook-state']) {
     directory = path.join(directory, part);
@@ -229,12 +218,12 @@ async function main() {
     if (fs.readdirSync(directory).length >= 256 && !fs.existsSync(file)) throw new Error('Hook 会话快照已达到 256 项，请清理过期会话后重试');
     const pendingCount = countPendingRequests(root);
     const previousPending = Number.isSafeInteger(state?.pending_count) ? state.pending_count : 0;
-    if (gateMode === 'fast') {
+    if (!strictHook) {
       const fullTasks = snapshotFullDeliveryTasks(root);
-      const previousFullTasks = state?.mode === 'fast' && state.full_tasks && typeof state.full_tasks === 'object' ? state.full_tasks : {};
+      const previousFullTasks = state?.mode === SNAPSHOT_MODE && state.full_tasks && typeof state.full_tasks === 'object' ? state.full_tasks : {};
       const changedRunning = changedFullDeliveryTaskIds(fullTasks, previousFullTasks).filter((id) => fullTasks[id].status === 'running');
       // L0 零打扰：非首轮、模式未变、无新增变更篮、无本轮新增/变更的 running full_delivery —— 0 子进程、{} 退出。
-      if (state && state.mode === 'fast' && pendingCount <= previousPending && changedRunning.length === 0) {
+      if (state && state.mode === SNAPSHOT_MODE && pendingCount <= previousPending && changedRunning.length === 0) {
         // 静默路径也必须把本轮真实起点写回（快照或待处理数有变化时），保证下一轮 Stop 的对比基准正确。
         if (pendingCount !== previousPending || JSON.stringify(fullTasks) !== JSON.stringify(previousFullTasks))
           save(file, { ...state, pending_count: pendingCount, full_tasks: fullTasks });
@@ -242,9 +231,9 @@ async function main() {
         return;
       }
       // L1 轻指针：首轮 / 模式切换 / 新增待处理派单；不调用 inspect 扫历史任务。
-      save(file, { mode: 'fast', announced: true, pending_count: pendingCount, tasks: null, full_tasks: fullTasks, failures: 0, fingerprint: '' });
+      save(file, { mode: SNAPSHOT_MODE, announced: true, pending_count: pendingCount, tasks: null, full_tasks: fullTasks, failures: 0, fingerprint: '' });
       observe('success', 'none', 0);
-      let line = `[PM Studio · 快速迭代模式] 原型/PRD/产品迭代路由见 ${path.join(root, '.agents/skills/pm-studio/SKILL.md')}；日常改图直写静态多页 HTML 或用 design_edit，不强制重流程。`;
+      let line = `[PM Studio] 原型/PRD/产品迭代路由见 ${path.join(root, '.agents/skills/pm-studio/SKILL.md')}；日常改图直写静态多页 HTML 或用 design_edit，过程自由、结果负责。`;
       if (pendingCount > 0) line += ` 工作台有 ${pendingCount} 条待处理变更篮派单，如需处理请调 workbench_requests(action:"list")。`;
       if (changedRunning.length) line += ` 本轮新增或变更的 full_delivery 任务：${changedRunning.join('、')}；请按合同推进，完成后任务仍需通过 task_finish 与产物校验。`;
       console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: line } }));
@@ -263,13 +252,13 @@ async function main() {
     return;
   }
 
-  if (gateMode === 'fast') {
+  if (!strictHook) {
     // 只检查本轮新建或 status/revision/stage 发生变化的 full_delivery 任务；历史遗留未触碰的记录不再阻断。
     const fullTasks = snapshotFullDeliveryTasks(root);
-    const previousFullTasks = state?.mode === 'fast' && state.full_tasks && typeof state.full_tasks === 'object' ? state.full_tasks : {};
+    const previousFullTasks = state?.mode === SNAPSHOT_MODE && state.full_tasks && typeof state.full_tasks === 'object' ? state.full_tasks : {};
     const changed = changedFullDeliveryTaskIds(fullTasks, previousFullTasks);
     if (!changed.length) { console.log('{}'); return; }
-    stopState = { file, baseline: state ?? { mode: 'fast', announced: true, pending_count: 0, tasks: null, full_tasks: previousFullTasks, failures: 0, fingerprint: '' } };
+    stopState = { file, baseline: state ?? { mode: SNAPSHOT_MODE, announced: true, pending_count: 0, tasks: null, full_tasks: previousFullTasks, failures: 0, fingerprint: '' } };
     if (!Number.isSafeInteger(stopState.baseline.failures) || stopState.baseline.failures < 0) stopState.baseline.failures = 0;
     const current = inspect(changed);
     const issues = Object.values(current).flatMap(task => task.issues);
@@ -288,8 +277,8 @@ async function main() {
   let issues;
   if (baseline.tasks && typeof baseline.tasks === 'object' && !Array.isArray(baseline.tasks)) {
     issues = Object.entries(current).filter(([id, task]) => JSON.stringify(task) !== JSON.stringify(baseline.tasks[id])).flatMap(([, task]) => task.issues);
-  } else if (baseline.mode === 'fast') {
-    // 本轮中途由 fast 切到 strict：没有本轮基线，回退检查所有 running 任务。
+  } else if (baseline.mode === SNAPSHOT_MODE) {
+    // 仅测试环境中途开启旧式严格 Hook：没有本轮基线，回退检查所有 running 任务。
     issues = Object.entries(current).filter(([, task]) => task.status === 'running').flatMap(([, task]) => task.issues);
   } else {
     throw new Error('缺少有效的本轮 Hook 起点，请重新提交需求，或对当前任务执行显式 --task 检查');

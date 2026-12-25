@@ -48,7 +48,7 @@ Codex 和 ZCode 的项目级信任不能通过复制文件代替。DeepSeek over
 
 Hook 注册 `UserPromptSubmit` 和 `Stop`，记录本轮起点并检查本轮变化；等待状态允许交还用户，本轮运行中的任务和新失效的完成证据要求继续处理。相同失败限制继续次数且保留未完成诊断。范围及显式检查见 [安装协议](install.md)。真实 MCP 探测通过，不代表宿主已信任配置或模型已调用工具。
 
-MCP 默认只暴露 10 个核心工具（`tools/list` 紧凑 JSON ≤7,500 B）；其余 31 个标准工具用 `pm_tool_search` 查书、`pm_tool_call` 调用，`tools/call` 仍直接受理全部 41 个标准工具 + 18 个历史兼容别名（全部 54 个历史工具名 100% 兼容）。需要旧式全量暴露时设 `PM_STUDIO_MCP_PROFILE=full`。`gate_mode` 为 `fast`（默认）时 Hook 每轮用 Node 轻量读取 `.pm-studio/runs/*.json` 的 `full_delivery` 任务语义快照（status/revision/stage，不以 mtime 为判据），不拉起 Rust 子进程：只有首轮、模式切换、待处理变更篮增加，或本轮新增/变更了 running 的 full_delivery 任务才注入 1 行轻提示并列出任务 ID，静默轮也会原子写回快照。fast 的 `Stop` 只检查本轮新建或 status/revision/stage 变化的 full_delivery 任务（含本轮刚 completed 的复验）；历史遗留未触碰的 running 任务不再拦截，`task_status(waiting_input/waiting_capability)` 正常放行；`strict` 与显式 `--task` 仍走完整基线对比门禁。
+MCP 默认只暴露 10 个核心工具（`tools/list` 紧凑 JSON ≤7,500 B）；其余 31 个标准工具用 `pm_tool_search` 查书、`pm_tool_call` 调用，`tools/call` 仍直接受理全部 41 个标准工具 + 18 个历史兼容别名（全部 54 个历史工具名 100% 兼容）。需要旧式全量暴露时设 `PM_STUDIO_MCP_PROFILE=full`。v5.1 起只有单一实用默认模式：Hook 每轮用 Node 轻量读取 `.pm-studio/runs/*.json` 的 `full_delivery` 任务语义快照（status/revision/stage，不以 mtime 为判据），不拉起 Rust 子进程；只有首轮、待处理变更篮增加，或本轮新增/变更了 running 的 full_delivery 任务才注入 1 行轻提示并列出任务 ID，静默轮也会原子写回快照。`Stop` 只检查本轮新建或 status/revision/stage 变化的 full_delivery 任务（含本轮刚 completed 的复验）；历史遗留未触碰的 running 任务不再拦截，`task_status(waiting_input/waiting_capability)` 正常放行。`project.json` 的历史 `gate_mode` 字段仅静默兼容，不再影响 Hook；显式 `--task <id>` 永远完整核验，回归测试旧式全量基线阻断协议需显式设 `PM_STUDIO_STRICT_HOOK=1`。
 
 Buddy 的 Stop 使用 `hookSpecificOutput.permissionDecision: deny` 和原因；`continue:false` 在已核对的 WorkBuddy 发行包中不设置 `blocking`，不会触发模型续跑。以实际宿主日志验收续跑，探针仅记录 `block_requested`。`diagnostics` 区分原生事件与 `ExplicitCheck`，不得将手动 CLI 通过当作原生 Hook 验收。
 

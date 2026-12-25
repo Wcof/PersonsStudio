@@ -8,22 +8,15 @@ license: MIT
 
 共享 CLI/MCP **41** 标准工具（MCP 默认 **10 核心**，其余用 `pm_tool_search` 查书、`pm_tool_call` 调用；**54 历史工具名**全部通过兼容别名继续受理）。
 
-## 过程自由、结果负责
+## 工作方式与底线
 
-- 不限制 AI 的思考顺序、调研手段或编辑方式（原生文件读写与 `doc_edit`/`design_edit` 均可，唯不可破坏人类锁与受管状态）。
-- `task_start`/`task_checkpoint` 是**长程跨会话的可选账本**，不是强制过程打卡。
-- **快捷结果闭环**：无需重任务，可直接对交付物执行 `artifact_register` + `verify-browser.mjs` + `design_measure` + `artifact_check` + B 面人工签收。
-
-## 双速路由
-
-- **快速模式(默认)**：直接写静态多页 HTML + CSS（可附 `canvas.json`）；一页一 `.html`，主结构静态。局部改先 `change_impact`/`design_snapshot`；有 `--pm-locked` 或需整轮回滚/实时光标才 `design_edit`。B 面：`workbench_requests` list→claim→改→complete。
-- **🔒 严格模式（`gate_mode: "strict"` 或正式评审/验收）**：批量 `pm_tool_search(names:[...], include_schema:true)` 查书，走真实调研、浏览器实测、`artifact_check` 与签收门禁。`studio-set-gate-mode` 仅本地 CLI。
-
-快速模式禁读 `references/workflow.md` / `verification.md` / `design-reuse.md`。
+- **过程自由**：不限思考顺序、调研手段或编辑方式（原生文件读写与 `doc_edit`/`design_edit` 均可）；不强制 `task_*` 四阶段打卡，不强制大表单 `PrototypePlan`/`verification_cases` 登记。`task_*` 是长程跨会话的可选账本；交付可走快捷结果闭环：`artifact_register` + `verify-browser.mjs` + `design_measure` + `artifact_check` + B 面人工签收。
+- **三条默认底线**：① 权责安全——不伪造 `human_signoff` 与决策卡人类作答，不破坏 `--pm-locked`，不写只读源目录，不绕 M1 写受管状态；② 轻量物理真实性——原型改动后默认跑 `design_measure` 或 `verify-browser.mjs --preview` 检查渲染、溢出、白屏与外链，原稿改后旧签收自动 `stale`；③ 诚实与结构整洁——外部调研给真实出处或标离线/推断，拿不准的落 WP1 L2/L3 决策卡，保持唯一画布、一页一 `.html`、零机器 ID/`FR-xx`/`HTTP 200` 泄漏。
+- **正式评审 / 验收**：按需读 `verification.md` 走完整浏览器实测与 `artifact_check`，并用 `task_finish` 或 `hook.mjs --task <id>` 显式核验。不再有 fast/strict 双速开关。
 
 ## 懒加载导航
 
-- 安装/升级：[install.md](references/install.md)、[hosts.md](references/hosts.md)；严格协议：[workflow.md](references/workflow.md)；模板：`references/templates/`
+- 安装/升级：[install.md](references/install.md)、[hosts.md](references/hosts.md)；任务协议：[workflow.md](references/workflow.md)；模板：`references/templates/`
 - 设计研究：[design-reuse.md](references/design-reuse.md)、`method_read(prototype-plan)`；画布：[canvas.md](references/canvas.md)、[canvas-advanced.md](references/canvas-advanced.md)
 - 验收：[verification.md](references/verification.md)；工作台：[workbench.md](references/workbench.md)
 - 决策分级与自主运行：[autopilot.md](references/autopilot.md)
@@ -32,22 +25,15 @@ license: MIT
 
 - 开局看 `project_open(initialize:null)` 的只读 `summary`：`docs`、`prototype_dirs`、`pending_requests`、`active_tasks`。
 - **L0→L1→L2**：多端先建 feature-list/business-flow；按端 `doc_read(mode:"features", platform)`→`slice(story_id/feature_id)`；`flows` 读图。
-- **禁对大 PRD 整篇 `read_file`**：先 `doc_read(mode:"outline")`→`section`；按页 `slice(board:"<file>.html")`；`contract` 同支持过滤。
+- **禁对大 PRD 整篇 `read_file`**：先 `doc_read(mode:"outline")`→`section`；按页 `slice(board:"<file>.html")`。
 - `doc_edit` 默认静默同步 `.rules.json`；`changes_prepare(auto_apply:true)` 一步原子提交。
-- 画布：`design_read`→`design_edit`（`change.action` 必填）；批量写文件用 `design_generation` 报 `begin/update/end/cancel`。
+- 画布：`design_read`→`design_edit`；批量写文件用 `design_generation` 报 `begin/update/end/cancel`。
 - 查书：`pm_tool_search(names:[...], include_schema:true)` 拿完整 Schema 与 `examples`。
-- `method_read` 大参考先 `outline`→`section`（超 16k 默认截 12k，`digest` 仍按全文）。
-- `artifact_register(refresh_digests:true)` 用 `upsert_verification_cases` / `remove_verification_case_ids` 增量改用例。
-- `workbench_requests(claim)` 内联 `handoff_content`（≤16 KiB）；`kind:"canvas"` 返 hash/stale/target_context→`design_edit(scope:"file", file_hashes)`。
-- `artifact_status` 默认摘要；选择器用 `#id`/`[data-testid]`；默认 1920×1080，单页+总览同交。
+- `artifact_register(refresh_digests:true)` 增量改用例；`artifact_status` 默认摘要；选择器用 `#id`/`[data-testid]`；默认 1920×1080，单页+总览同交。
 
 ## 红线
 
-### 全局红线（快速与严格模式均须遵守）
-- 不伪造 `human_signoff`；不破坏性编辑锁定元素/章节。
+- 不伪造 `human_signoff` 或决策卡的人类作答；不破坏性编辑锁定元素/章节。
 - 不把机器 ID／`HTTP 200`／演示条／`FR-xx` 写进用户正文或原型。
-- 原型保持一页一 `.html` + 静态主结构；**唯一画布**：每项目仅 1 个正式画布目录（见 workflow.md）；不绕 M1 事务直写受管状态。
-
-### 仅严格交付模式红线（`gate_mode: "strict"` 或用户明确要求正式评审/验收）
-- 外部检索必须落 `external_observation`；离线写 `unavailable` / `bundled`，严禁本地文件冒充外部证据。
-- 必须浏览器实测、`artifact_check`，完成前 `hook.mjs --task <id>` 或 `task_finish` 门禁；仅 `passed:true` / `task_finish` 成功才可宣称完成。
+- 原型保持一页一 `.html` + 静态主结构；**唯一画布**：每项目仅 1 个正式画布目录；不绕 M1 事务直写受管状态。
+- 外部检索必须落 `external_observation`；离线写 `unavailable` / `bundled`，严禁本地文件冒充外部证据。浏览器实测、`artifact_check` 与显式核验按需执行，仅 `passed:true` 或 `task_finish` 成功才可宣称正式交付通过。

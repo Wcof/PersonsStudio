@@ -127,3 +127,9 @@ WP1–WP7 只解决**单个需求内的自主交付**。要成为独当一面的
 - 不继续投入工作台首页/待办/插件市场。
 - 不做知识库 wiki、Agent 间通信、IM（仅保持 Markdown 知识格式）。
 - 不让 AI 产生 `human_signoff` 或代人作答决策卡。
+
+## 7. 实施进展（2026-12-25）
+
+- **WP1 决策分级协议与决策卡数据**：已完成（提交 `d368f9b`、修复 `2a8c857`）。
+- **单一实用默认模式（Milestone 1）**：已完成。合并 `fast`/`strict` 为单一实用默认模式；`hook.mjs` 不再读取历史 `gate_mode`，显式 `--task` 完整核验，`PM_STUDIO_STRICT_HOOK=1` 仅用于旧式阻断回归；B 面移除顶栏双模式胶囊；Rust `ProjectConfig.gate_mode` 与 `studio-set-gate-mode` 保留静默兼容。`SKILL.md + workflow.md` 14,575 B。
+- **WP0 双目录纳管与全路径逆向（A 面优先）**：Milestone 2 实施中；**B 面薄壳**：Milestone 3 待实施。

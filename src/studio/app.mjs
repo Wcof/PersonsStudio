@@ -35,7 +35,6 @@ let canvas,
   slotFrames = [],
   activeView = null,
   reviewCart = null,
-  gateSwitching = false,
   catalogLoading = false;
 const row = (...items) => box('row', items);
 function recovery(message, retry) {
@@ -223,48 +222,6 @@ function slotFrame(view) {
   slotFrames.push(frame);
   return frame.element;
 }
-function gateControl() {
-  const gateStrict = data.gateMode === 'strict';
-  const gateButton = el(
-    'button',
-    {
-      type: 'button',
-      className: 'gate-mode-pill ' + (gateStrict ? 'strict' : 'fast'),
-      title: gateStrict
-        ? '当前为严格交付模式：Hook 强制校验 PRD 对齐与浏览器实测，点击切回快速迭代模式'
-        : '当前为快速迭代模式：日常画原型与微调不触发强门禁，点击切换为严格交付模式',
-      'aria-label': gateStrict ? '当前为严格交付模式，点击切回快速迭代模式' : '当前为快速迭代模式，点击切换为严格交付模式',
-      'aria-pressed': gateStrict ? 'true' : 'false',
-      'data-gate-mode': gateStrict ? 'strict' : 'fast',
-    },
-    el('span', 'gate-mode-full', gateStrict ? '严格交付' : '快速迭代'),
-    el('span', 'gate-mode-short', gateStrict ? '严格' : '快速'),
-  );
-  gateButton.onclick = async () => {
-    if (gateSwitching || gateButton.disabled || busy) return;
-    gateSwitching = true;
-    gateButton.disabled = true;
-    gateButton.setAttribute('aria-busy', 'true');
-    const next = gateStrict ? 'fast' : 'strict';
-    try {
-      data = await api('gate_mode', { key: data.key, gate_mode: next });
-      draw(scrollY);
-      notify(
-        next === 'strict'
-          ? '已切换为「严格交付」模式：正式验收门禁已开启'
-          : '已切换为「快速迭代」模式：日常画图零阻断',
-      );
-    } catch (e) {
-      gateButton.disabled = false;
-      gateButton.removeAttribute('aria-busy');
-      notify(e.message);
-    } finally {
-      gateSwitching = false;
-    }
-  };
-  return gateButton;
-}
-
 function appendPage(main, page, tab, heading) {
   const options = { go, copy, onRefresh: refresh, notify, route };
   const views = { discovery: discoveryView, verify: verifyView, features: featuresView, flows: flowsView };
@@ -328,7 +285,6 @@ function draw(y = 0) {
   const heading = el('h1', isDetail ? 'detail-heading' : 'visually-hidden', title);
   const engineCount = (data.tasks || []).filter(activeTask).length;
   reviewCart = createReviewCart(data, { notify, go });
-  const gateButton = gateControl();
   const engineEntry = btn(
     [el('span', '', '引擎 / 调试'), engineCount ? el('span', 'engine-badge', String(engineCount)) : null],
     () => go(enginePage),
@@ -362,7 +318,6 @@ function draw(y = 0) {
       box(
         'tools',
         reviewCart.button,
-        gateButton,
         engineEntry,
         btn(
           [el('span', '', '搜索'), el('kbd', '', menu.mac ? '⌘ K' : 'Ctrl K')],

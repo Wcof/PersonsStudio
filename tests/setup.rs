@@ -466,6 +466,10 @@ fn hook_env(root: &Path, host: &str, event: &str, env: &[(&str, &str)]) -> Value
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn strict_hook(root: &Path, host: &str, event: &str) -> Value {
+    hook_env(root, host, event, &[("PM_STUDIO_STRICT_HOOK", "1")])
+}
+
 fn set_strict(root: &Path) {
     let mut workspace = pm_studio::workspace::Workspace::open(root).unwrap();
     workspace
@@ -492,8 +496,8 @@ fn hooks_block_new_unfinished_tasks_but_allow_waiting_and_unrelated_turns() {
         "deepseek-harness",
     ];
     for host in hosts {
-        hook(dir.path(), host, "UserPromptSubmit");
-        assert_eq!(hook(dir.path(), host, "Stop"), json!({}));
+        strict_hook(dir.path(), host, "UserPromptSubmit");
+        assert_eq!(strict_hook(dir.path(), host, "Stop"), json!({}));
     }
     mutate(
         dir.path(),
@@ -501,7 +505,7 @@ fn hooks_block_new_unfinished_tasks_but_allow_waiting_and_unrelated_turns() {
         json!({"id":"task","contract":{"goal":"讨论售后","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
     );
     for host in hosts {
-        let blocked = hook(dir.path(), host, "Stop");
+        let blocked = strict_hook(dir.path(), host, "Stop");
         if ["codebuddy", "workbuddy"].contains(&host) {
             assert_eq!(blocked["hookSpecificOutput"]["permissionDecision"], "deny");
         } else {
@@ -509,9 +513,9 @@ fn hooks_block_new_unfinished_tasks_but_allow_waiting_and_unrelated_turns() {
         }
         assert!(blocked["reason"].as_str().unwrap().contains("尚未完成"));
         for _ in 0..2 {
-            assert!(hook(dir.path(), host, "Stop")["reason"].is_string());
+            assert!(strict_hook(dir.path(), host, "Stop")["reason"].is_string());
         }
-        let stopped = hook(dir.path(), host, "Stop");
+        let stopped = strict_hook(dir.path(), host, "Stop");
         assert!(stopped["decision"].is_null());
         assert!(stopped["continue"].is_null());
         assert!(
@@ -527,7 +531,7 @@ fn hooks_block_new_unfinished_tasks_but_allow_waiting_and_unrelated_turns() {
         json!({"id":"task","task_revision":1,"status":"waiting_input","reason":"等待用户确认范围"}),
     );
     for host in hosts {
-        assert_eq!(hook(dir.path(), host, "Stop"), json!({}));
+        assert_eq!(strict_hook(dir.path(), host, "Stop"), json!({}));
     }
     mutate(
         dir.path(),
@@ -535,8 +539,8 @@ fn hooks_block_new_unfinished_tasks_but_allow_waiting_and_unrelated_turns() {
         json!({"id":"task","task_revision":2,"status":"running","reason":"用户补充了目标"}),
     );
     for host in hosts {
-        hook(dir.path(), host, "UserPromptSubmit");
-        assert_eq!(hook(dir.path(), host, "Stop"), json!({}));
+        strict_hook(dir.path(), host, "UserPromptSubmit");
+        assert_eq!(strict_hook(dir.path(), host, "Stop"), json!({}));
     }
 }
 
@@ -545,7 +549,7 @@ fn hook_errors_have_bounded_retries_and_reset_on_the_next_prompt() {
     let dir = tempfile::tempdir().unwrap();
     assert!(setup(dir.path()).status.success());
     set_strict(dir.path());
-    let strict = [("PM_STUDIO_GATE_MODE", "strict")];
+    let strict = [("PM_STUDIO_STRICT_HOOK", "1")];
     let project = dir.path().join(".pm-studio/project.json");
     let config = fs::read(&project).unwrap();
     for host in [
@@ -950,8 +954,8 @@ fn completed_task_hook_rechecks_actual_inputs_and_evidence() {
     assert_eq!(observed["counts"]["usage:cli:success"], 1);
     assert_eq!(observed["latest_gates"]["usage:spec"]["gate_passed"], true);
     assert!(observed["latest_gates"]["usage:spec"]["verification_digest"].is_string());
-    hook(root, "codex", "UserPromptSubmit");
-    assert_eq!(hook(root, "codex", "Stop"), json!({}));
+    strict_hook(root, "codex", "UserPromptSubmit");
+    assert_eq!(strict_hook(root, "codex", "Stop"), json!({}));
     let task_path = root.join(".pm-studio/runs/task.json");
     let original_task = fs::read(&task_path).unwrap();
     let mut legacy_task: Value = serde_json::from_slice(&original_task).unwrap();
@@ -960,7 +964,7 @@ fn completed_task_hook_rechecks_actual_inputs_and_evidence() {
         .unwrap()
         .remove("research");
     fs::write(&task_path, serde_json::to_vec(&legacy_task).unwrap()).unwrap();
-    let blocked = hook(root, "codex", "Stop");
+    let blocked = strict_hook(root, "codex", "Stop");
     assert!(blocked.to_string().contains("RESEARCH_REQUIRED"));
     fs::write(&task_path, original_task).unwrap();
     fs::write(
@@ -968,7 +972,7 @@ fn completed_task_hook_rechecks_actual_inputs_and_evidence() {
         "改为 30 天，未经重新检查",
     )
     .unwrap();
-    let result = hook(root, "codex", "Stop");
+    let result = strict_hook(root, "codex", "Stop");
     assert_eq!(result["decision"], "block");
     let observed = pm_studio::observability::diagnostics(root).unwrap();
     assert_eq!(
@@ -993,14 +997,14 @@ fn completed_task_hook_rechecks_actual_inputs_and_evidence() {
     );
     // 历史完成任务的登记丢失：保存有问题的基线，但不毒化新任务。
     fs::remove_file(root.join("pm/manifests/spec.json")).unwrap();
-    assert!(hook(root, "workbuddy", "UserPromptSubmit")["hookSpecificOutput"].is_object());
-    assert_eq!(hook(root, "workbuddy", "Stop"), json!({}));
+    assert!(strict_hook(root, "workbuddy", "UserPromptSubmit")["hookSpecificOutput"].is_object());
+    assert_eq!(strict_hook(root, "workbuddy", "Stop"), json!({}));
     mutate(
         root,
         "task_start",
         json!({"id":"new-task","contract":{"goal":"新需求","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
     );
-    let blocked = hook(root, "workbuddy", "Stop");
+    let blocked = strict_hook(root, "workbuddy", "Stop");
     assert_eq!(blocked["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(blocked["reason"].as_str().unwrap().contains("new-task"));
     assert!(!blocked["reason"].as_str().unwrap().contains("缺少有效"));
@@ -1573,7 +1577,7 @@ fn v48_fast_hook_first_prompt_is_one_line_then_l0_quiet_and_stop_ignores_complet
     let line = first["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(line.starts_with("[PM Studio · 快速迭代模式]"));
+    assert!(line.starts_with("[PM Studio]"));
     assert!(line.contains(".agents/skills/pm-studio/SKILL.md"));
     assert!(!line.contains("setup.json"));
     assert!(!line.contains("task_finish"));
@@ -1641,33 +1645,43 @@ fn v48_fast_pending_cart_pointer_and_active_full_delivery_task_is_targeted() {
     assert!(reason.contains("active-full"));
     assert!(reason.contains("尚未完成"));
     assert!(reason.contains("pm_tool_call(task_status)"));
-    assert!(reason.contains("Studio 顶栏切回「快速迭代」模式"));
+    assert!(!reason.contains("顶栏"));
 }
 
 #[test]
-fn v48_fast_to_strict_mid_round_falls_back_to_running_and_explicit_task_always_checks() {
+fn v51_single_mode_ignores_legacy_strict_gate_mode_and_explicit_task_checks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     assert!(setup(root).status.success());
-    hook(root, "codex", "UserPromptSubmit");
     mutate(
         root,
         "task_start",
-        json!({"id":"switch-task","contract":{"goal":"中途切换门禁","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
+        json!({"id":"legacy-strict","contract":{"goal":"历史遗留任务","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
     );
-    // 模拟用户在 fast 轮次中途把顶栏切到 strict：本轮 baseline.tasks 仍是 null。
+    // 老项目 project.json 残留 gate_mode: strict。
     set_strict(root);
+    let first = hook(root, "codex", "UserPromptSubmit");
+    let line = first["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(line.starts_with("[PM Studio]"), "{line}");
+    assert!(!line.contains("严格交付模式"));
+    // 单一实用模式：历史未触碰任务不再被 Stop 重阻塞（旧 strict 会阻断）。
+    assert_eq!(hook(root, "codex", "Stop"), json!({}));
+    // 本轮新建的 full_delivery 任务仍走轻量检查。
+    mutate(
+        root,
+        "task_start",
+        json!({"id":"fresh-task","contract":{"goal":"本轮新任务","interaction":"discuss","scope":"project","strategy":"model_first","artifacts":[],"acceptance":["确认范围"],"authorization_basis":"用户要求"}}),
+    );
     let blocked = hook(root, "codex", "Stop");
     assert_eq!(blocked["decision"], "block");
-    assert!(blocked["reason"].as_str().unwrap().contains("尚未完成"));
-    assert!(!blocked["reason"].as_str().unwrap().contains("缺少有效"));
+    let reason = blocked["reason"].as_str().unwrap();
+    assert!(reason.contains("fresh-task"));
+    assert!(!reason.contains("legacy-strict"));
+    assert!(!reason.contains("顶栏"));
 
-    // 显式 --task 在 fast 下也永远不走快速通道。
-    let mut workspace = pm_studio::workspace::Workspace::open(root).unwrap();
-    workspace
-        .set_gate_mode(pm_studio::workspace::GateMode::Fast)
-        .unwrap();
-    drop(workspace);
+    // 显式 --task 在单一模式下仍完整核验。
     let mut child = Command::new("node")
         .arg(root.join(".pm-studio/runtime/hook.mjs"))
         .args([
@@ -1678,7 +1692,7 @@ fn v48_fast_to_strict_mid_round_falls_back_to_running_and_explicit_task_always_c
             "--host",
             "cli",
             "--task",
-            "switch-task",
+            "legacy-strict",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1690,7 +1704,7 @@ fn v48_fast_to_strict_mid_round_falls_back_to_running_and_explicit_task_always_c
     assert_eq!(output.status.code(), Some(2));
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["passed"], false);
-    assert_eq!(value["tasks"]["switch-task"]["status"], "running");
+    assert_eq!(value["tasks"]["legacy-strict"]["status"], "running");
 }
 
 #[test]
