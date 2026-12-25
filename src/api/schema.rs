@@ -42,6 +42,8 @@ const WORKBENCH_REQUEST_SCOPES: &[&str] = &["project", "personal", "all"];
 const WORKBENCH_REQUEST_STATUSES: &[&str] =
     &["pending", "claimed", "done", "rejected", "cancelled"];
 const DESIGN_EDIT_SCOPES: &[&str] = &["global", "file"];
+const PROJECT_ADOPT_ACTIONS: &[&str] = &["scan", "bind", "ingest_html", "check_drift"];
+const PROJECT_ADOPT_MODES: &[&str] = &["auto", "html_prototype", "source", "axure", "pm-docs"];
 const DESIGN_CHANGE_ACTIONS: &[&str] = &[
     "edit",
     "insert",
@@ -131,6 +133,10 @@ fn apply_schema_contracts(name: &str, input: &mut Value) {
                     version.insert("default".into(), json!(1));
                 }
             }
+        }
+        "project_adopt_scan" => {
+            set_property_enum(input, "action", PROJECT_ADOPT_ACTIONS);
+            set_property_enum(input, "mode", PROJECT_ADOPT_MODES);
         }
         "pm_tool_search" => set_property_enum(input, "category", TOOL_SEARCH_CATEGORIES),
         "method_read" => set_property_enum(input, "mode", METHOD_READ_MODES),

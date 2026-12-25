@@ -150,6 +150,11 @@ pub fn tool_examples(name: &str) -> Vec<Value> {
                 "artifacts": []
             }),
         ],
+        "project_adopt_scan" => vec![
+            json!({"action": "bind", "source_root": "/abs/path/to/upstream"}),
+            json!({"action": "ingest_html"}),
+            json!({"action": "check_drift"}),
+        ],
         "workbench_todo" => vec![
             json!({"action": "create", "title": "核对结算边界", "priority": "high"}),
             json!({"action": "update", "id": "todo-1", "status": "done"}),

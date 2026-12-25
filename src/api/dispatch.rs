@@ -86,7 +86,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
             return execute_workbench_inbox(input);
         }
         Request::WorkbenchProtocol(_) => return Ok(crate::workbench::protocol()),
-        Request::ProjectAdoptScan(input) => return crate::adoption::scan(root, input),
+        Request::ProjectAdoptScan(input) => return crate::adoption::handle(root, input),
         _ => {}
     }
     if let Request::RuntimeDiagnostics(input) = request {

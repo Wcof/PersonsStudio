@@ -405,6 +405,7 @@ pub fn project(root: &Path) -> StudioResult<Value> {
         "mode": config.mode,
         "gateMode": config.gate_mode,
         "dataRoot": config.data_root,
+        "adoption": crate::adoption::studio_summary(ws.root()),
         "primary_prototype_dir": primary_prototype_dir,
         "revision": revision,
         "tasks": tasks,

@@ -9,7 +9,7 @@
 
 ## 1. 开局、接续与存量建档
 
-1. **打开**：`project_open`（已有项目传 `null`；首次 `initialize` 填名称/模式/数据目录等）。其只读 `summary` 附 `docs`、`prototype_dirs`、`pending_requests`、`active_tasks`（纯文件扫描），先看它。随后 `task_list`；旧任务用 `TaskContract.parent_id` 关联，`task_resume` 看 `delivery_status`/`invalidated_inputs`/`completion_issues`。已有外部 HTML / Demo / 源码 / Axure / 历史文档时，先读 `references/reverse.md`：`project_adopt_scan` 只读纳管（`bind`→`ingest_html`→`check_drift`），按三态分离协议产出轻量现状底座。
+1. **打开**：`project_open`（已有项目传 `null`；首次 `initialize` 填名称/模式/数据目录等）。其只读 `summary` 附 `docs`、`prototype_dirs`、`pending_requests`、`active_tasks`（纯文件扫描），先看它。随后 `task_list`；旧任务用 `TaskContract.parent_id` 关联，`task_resume` 看 `delivery_status`/`invalidated_inputs`/`completion_issues`。已有外部 HTML / Demo / 源码 / Axure / 历史文档时，先读 [reverse.md](reverse.md)：`project_adopt_scan` 只读纳管（`bind`→`ingest_html`→`check_drift`），按三态分离协议产出轻量现状底座。
 2. **创建任务**：`interaction`（`discuss`|`deliver`）、`scope`（`demo`|`project`）、`strategy`（`model_first`|`search_first`）独立填。`task_start` 提交 `{id, contract}`（目标、产物 ID、验收、授权依据、`context_refs`）；**直接使用已返回的 `task`/`context`/`next_action`/`project_revision`，不要再调 `task_resume`**。先查内部知识 `context_search`/`context_read`。
 <a id="run-observation"></a>
 3. **运行观测**：顶层带 `_trace:{task_id,run_id}`（CLI 可设 `PM_STUDIO_TASK_ID`/`PM_STUDIO_RUN_ID`）；外部工具在 `StageResult.activities` 声明 `tool`/`outcome`/`evidence_refs`。排障 `runtime_diagnostics` 或 `diagnostics --task <id> --run <run>`；未观察到 ≠ 未调用。

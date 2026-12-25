@@ -3129,6 +3129,7 @@ fn portable_skill_references_resolve_inside_distribution() {
                         root.join("scripts/hook.mjs"),
                         root.join("scripts/verify-browser.mjs"),
                         root.join("scripts/verify-editability.mjs"),
+                        root.join("scripts/capture-snapshot.mjs"),
                         root.join("scripts/request-example.py"),
                     ]
                     .contains(&path)
@@ -5993,7 +5994,8 @@ fn v481_tool_search_names_returns_full_schema_and_all_examples_deserialize() {
                     "workbench_inbox",
                     "v1_import",
                     "workbench_plugin_manage",
-                    "workbench_plugin_use"
+                    "workbench_plugin_use",
+                    "project_adopt_scan"
                 ]
                 .contains(&tool.name.as_ref())
             );
@@ -6974,4 +6976,432 @@ fn v51_decision_accept_fallback_prefers_recommended_then_proceeded_with() {
             .unwrap();
     assert_eq!(result["decision_card"]["answer"], "accept");
     assert_eq!(result["decision_card"]["status"], "answered");
+}
+
+fn v51_snapshot_dir(root: &Path) -> Vec<(String, String)> {
+    fn visit(root: &Path, dir: &Path, rows: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let kind = entry.file_type().unwrap();
+            let rel = entry
+                .path()
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if kind.is_symlink() {
+                rows.push((rel, "symlink".into()));
+            } else if kind.is_dir() {
+                visit(root, &entry.path(), rows);
+            } else {
+                rows.push((rel, digest(&fs::read(entry.path()).unwrap())));
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    visit(root, root, &mut rows);
+    rows
+}
+
+#[test]
+fn v51_wp0_html_prototype_scan_reports_external_deps_and_spa_risk() {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(
+        source.path().join("index.html"),
+        "<!doctype html><html><head><title>控制台首页</title><link rel=\"stylesheet\" href=\"styles.css\"><script src=\"https://cdn.tailwindcss.com\"></script></head><body><h1>控制台</h1><form><input name=\"q\"><button>搜索</button></form><a href=\"orders.html\">订单</a><img src=\"https://cdn.example.com/hero.png\"></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("orders.html"),
+        "<!doctype html><html><head><title>订单</title></head><body><h1>订单列表</h1><a href=\"index.html\">首页</a></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("settings.html"),
+        "<!doctype html><html><head><title>设置</title></head><body><h1>设置</h1></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("styles.css"),
+        ":root{--color-brand:#0055ff;--radius-card:12px}\nbody{background:url(https://cdn.example.com/bg.png)}\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/hosts", source.path().join("leak.txt")).unwrap();
+    let result = api::execute(
+        source.path(),
+        "project_adopt_scan",
+        json!({"source_root": source.path()}),
+    )
+    .unwrap();
+    assert_eq!(result["detected_kind"], "html_prototype");
+    assert_eq!(result["summary"]["page_count"], 3);
+    assert_eq!(result["summary"]["external_dep_count"], 3);
+    assert_eq!(result["summary"]["spa_risk"], false);
+    assert_eq!(result["summary"]["files_scanned"], 4);
+    let warnings = result["external_dep_warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|warning| warning["kind"] == "script"
+        && warning["url"] == "https://cdn.tailwindcss.com"
+        && warning["file"] == "index.html"
+        && warning["line"] == 1));
+    assert!(warnings.iter().any(|warning| warning["kind"] == "css-url"
+        && warning["url"] == "https://cdn.example.com/bg.png"
+        && warning["file"] == "styles.css"
+        && warning["line"] == 2));
+    assert!(
+        result["design_tokens"]
+            .to_string()
+            .contains("--color-brand")
+    );
+    let index = result["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|page| page["file"] == "index.html")
+        .unwrap();
+    assert_eq!(index["title"], "控制台首页");
+    assert_eq!(index["h1"], "控制台");
+    assert_eq!(index["forms"], 1);
+    assert!(index["links"].to_string().contains("orders.html"));
+    assert!(!result.to_string().contains("leak.txt"));
+
+    let spa = tempfile::tempdir().unwrap();
+    fs::write(
+        spa.path().join("app.html"),
+        "<!doctype html><html><head><title>单页应用</title></head><body><div id=\"app\"></div><script>function view(){document.body.innerHTML='<p>x</p>';document.body.innerHTML='<p>x</p>';document.body.innerHTML='<p>x</p>';document.body.innerHTML='<p>x</p>';document.body.innerHTML='<p>x</p>';document.body.innerHTML='<p>x</p>';} history.pushState({}, '', '/orders');</script></body></html>",
+    )
+    .unwrap();
+    let result = api::execute(
+        spa.path(),
+        "project_adopt_scan",
+        json!({"source_root": spa.path()}),
+    )
+    .unwrap();
+    assert_eq!(result["detected_kind"], "html_prototype");
+    assert_eq!(result["summary"]["spa_risk"], true);
+}
+
+#[test]
+fn v51_wp0_source_scan_handles_monorepo_backend_clues_and_codegraph() {
+    let source = tempfile::tempdir().unwrap();
+    fs::create_dir_all(source.path().join("web/src/pages")).unwrap();
+    fs::create_dir_all(source.path().join("web/src/router")).unwrap();
+    fs::create_dir_all(source.path().join("backend")).unwrap();
+    fs::create_dir_all(source.path().join("prisma")).unwrap();
+    fs::create_dir_all(source.path().join(".codegraph")).unwrap();
+    fs::write(
+        source.path().join("web/package.json"),
+        r#"{"dependencies":{"react":"^18","tailwindcss":"^3"},"devDependencies":{"vite":"^5"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("web/src/pages/Orders.tsx"),
+        "export default function Orders(){return null}",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("web/src/router/index.tsx"),
+        "export const routes=[{path:'/dashboard'}]",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("backend/openapi.yaml"),
+        "openapi: 3.0.0\npaths: {}\n",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("prisma/schema.prisma"),
+        "model Order { id Int @id }\n",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("backend/routes.ts"),
+        "router.get('/api/orders', handler)",
+    )
+    .unwrap();
+    fs::write(source.path().join(".codegraph/index.json"), "{}").unwrap();
+    let result = api::execute(
+        source.path(),
+        "project_adopt_scan",
+        json!({"source_root": source.path()}),
+    )
+    .unwrap();
+    assert_eq!(result["detected_kind"], "source");
+    assert_eq!(result["codegraph_available"], true);
+    assert_eq!(result["summary"]["frameworks"], json!(["React"]));
+    assert_eq!(result["summary"]["ui_libraries"], json!(["Tailwind CSS"]));
+    let routes: Vec<String> = result["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|page| page["route"].as_str().map(str::to_string))
+        .collect();
+    assert!(routes.iter().any(|route| route == "/orders"), "{routes:?}");
+    assert!(
+        routes.iter().any(|route| route == "/dashboard"),
+        "{routes:?}"
+    );
+    let clues = result["backend_clues"].to_string();
+    assert!(clues.contains("openapi.yaml"));
+    assert!(clues.contains("prisma/schema.prisma"));
+    assert!(result["summary"]["backend_clue_count"].as_u64().unwrap() >= 2);
+}
+
+#[test]
+fn v51_wp0_bind_ingest_check_drift_and_summary_stay_readonly_on_source() {
+    let source = tempfile::tempdir().unwrap();
+    fs::write(
+        source.path().join("index.html"),
+        "<!doctype html><html><head><title>控制台首页</title><script src=\"https://cdn.tailwindcss.com\"></script></head><body><h1>控制台</h1><a href=\"orders.html\">订单</a></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("orders.html"),
+        "<!doctype html><html><head><title>订单</title></head><body><h1>订单列表</h1><a href=\"index.html\">首页</a></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("settings.html"),
+        "<!doctype html><html><head><title>设置</title></head><body><h1>设置</h1></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        source.path().join("styles.css"),
+        ":root{--color-brand:#0055ff}\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/hosts", source.path().join("leak.txt")).unwrap();
+    let before = v51_snapshot_dir(source.path());
+
+    let workspace = tempfile::tempdir().unwrap();
+    api::execute(
+        workspace.path(),
+        "project_open",
+        json!({"initialize":{"schema_version":1,"id":"adopt","name":"纳管项目","mode":"project","data_root":"pm","personal_roots":[]}}),
+    )
+    .unwrap();
+    let fresh = api::execute(workspace.path(), "project_open", json!({})).unwrap();
+    assert!(fresh["summary"].get("adoption").is_none());
+
+    let rejected = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"bind","source_root":"/"}),
+    )
+    .unwrap_err();
+    assert_eq!(rejected.code, "PATH_REJECTED");
+    let relative = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"bind","source_root":"../outside"}),
+    )
+    .unwrap_err();
+    assert_eq!(relative.code, "PATH_REJECTED");
+
+    let bound = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"bind","source_root":source.path()}),
+    )
+    .unwrap();
+    assert_eq!(bound["action"], "bind");
+    assert_eq!(bound["detected_kind"], "html_prototype");
+    assert_eq!(bound["adoption"]["stage"], "bound");
+    assert_eq!(bound["adoption"]["same_directory"], false);
+    assert_eq!(bound["external_dep_warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        bound["external_dep_warnings"][0]["url"],
+        "https://cdn.tailwindcss.com"
+    );
+    assert!(workspace.path().join(".pm-studio/adoption.json").is_file());
+    assert_eq!(v51_snapshot_dir(source.path()), before);
+
+    let ingested = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap();
+    assert_eq!(ingested["ok"], true);
+    assert_eq!(ingested["canvas_dir"], "pm/artifacts/prototype");
+    assert_eq!(ingested["stage"], "baseline_ingested");
+    assert_eq!(ingested["external_dep_count"], 1);
+    assert_eq!(ingested["ingested_boards"].as_array().unwrap().len(), 3);
+    let canvas_dir = workspace.path().join("pm/artifacts/prototype");
+    assert!(canvas_dir.join("canvas.json").is_file());
+    assert!(canvas_dir.join("index.html").is_file());
+    assert!(canvas_dir.join("styles.css").is_file());
+    assert!(!canvas_dir.join("leak.txt").exists());
+    let canvas: Value =
+        serde_json::from_slice(&fs::read(canvas_dir.join("canvas.json")).unwrap()).unwrap();
+    assert_eq!(canvas["version"], 1);
+    assert_eq!(canvas["pages"].as_array().unwrap().len(), 3);
+    let index_board = ingested["ingested_boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|board| board["board_file"] == "index.html")
+        .unwrap();
+    assert_eq!(
+        index_board["source_sha256"],
+        digest(&fs::read(source.path().join("index.html")).unwrap())
+    );
+    assert_eq!(index_board["external_dep_count"], 1);
+    assert_eq!(v51_snapshot_dir(source.path()), before);
+
+    let summary = api::execute(workspace.path(), "project_open", json!({})).unwrap();
+    let adoption = &summary["summary"]["adoption"];
+    assert_eq!(adoption["detected_kind"], "html_prototype");
+    assert_eq!(adoption["stage"], "baseline_ingested");
+    assert_eq!(adoption["source_exists"], true);
+    assert_eq!(adoption["source_drifted"], false);
+    assert_eq!(adoption["page_count"], 3);
+    assert_eq!(adoption["ingested_boards"], 3);
+    assert_eq!(adoption["canvas_dir"], "pm/artifacts/prototype");
+    assert_eq!(adoption["external_dep_warnings"], 1);
+    assert_eq!(adoption["spa_risk"], false);
+    assert_eq!(adoption["codegraph_available"], false);
+    assert!(
+        adoption["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("清理 1 处外链 CDN")
+    );
+
+    let adoption_bytes = fs::read(workspace.path().join(".pm-studio/adoption.json")).unwrap();
+    let unchanged = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"check_drift"}),
+    )
+    .unwrap();
+    assert_eq!(unchanged["source_drifted"], false);
+    assert_eq!(
+        fs::read(workspace.path().join(".pm-studio/adoption.json")).unwrap(),
+        adoption_bytes
+    );
+    assert_eq!(v51_snapshot_dir(source.path()), before);
+
+    let orders = source.path().join("orders.html");
+    let mut html = fs::read_to_string(&orders).unwrap();
+    html.push_str("<p>新增一行</p>");
+    fs::write(&orders, html).unwrap();
+    let drifted = api::execute(workspace.path(), "project_open", json!({})).unwrap();
+    assert_eq!(drifted["summary"]["adoption"]["source_drifted"], true);
+    let drift = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"check_drift"}),
+    )
+    .unwrap();
+    assert_eq!(drift["source_drifted"], true);
+    assert_eq!(drift["changed"], json!(["orders.html"]));
+    assert_eq!(drift["added"], json!([]));
+    assert_eq!(drift["removed"], json!([]));
+
+    let refused = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html"}),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "CANVAS_NOT_EMPTY");
+    let overwritten = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","overwrite":true}),
+    )
+    .unwrap();
+    assert_eq!(overwritten["ok"], true);
+    assert!(
+        fs::read_to_string(canvas_dir.join("orders.html"))
+            .unwrap()
+            .contains("新增一行")
+    );
+    assert!(
+        fs::read_to_string(canvas_dir.join("canvas.json"))
+            .unwrap()
+            .contains("orders.html")
+    );
+    assert_eq!(
+        api::execute(workspace.path(), "project_open", json!({})).unwrap()["summary"]["adoption"]["source_drifted"],
+        false
+    );
+
+    let escape = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","target_dir":"../outside"}),
+    )
+    .unwrap_err();
+    assert_eq!(escape.code, "PATH_REJECTED");
+}
+
+#[test]
+fn v51_wp0_same_directory_bind_skips_managed_data_to_avoid_self_loop() {
+    let workspace = tempfile::tempdir().unwrap();
+    api::execute(
+        workspace.path(),
+        "project_open",
+        json!({"initialize":{"schema_version":1,"id":"self","name":"同目录纳管","mode":"project","data_root":"pm","personal_roots":[]}}),
+    )
+    .unwrap();
+    fs::write(workspace.path().join("index.html"), "<h1>根首页</h1>").unwrap();
+    fs::create_dir_all(workspace.path().join("legacy")).unwrap();
+    fs::write(workspace.path().join("legacy/page.html"), "<h1>旧页面</h1>").unwrap();
+    fs::create_dir_all(workspace.path().join("pm/artifacts/prototype")).unwrap();
+    fs::write(
+        workspace.path().join("pm/artifacts/prototype/old.html"),
+        "<h1>受管画布不应被自扫描</h1>",
+    )
+    .unwrap();
+    fs::create_dir_all(workspace.path().join(".agents/skills/pm-studio")).unwrap();
+    fs::write(
+        workspace.path().join(".agents/skills/pm-studio/SKILL.md"),
+        "# skill",
+    )
+    .unwrap();
+    let bound = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"bind","source_root":workspace.path()}),
+    )
+    .unwrap();
+    assert_eq!(bound["adoption"]["same_directory"], true);
+    assert_eq!(bound["detected_kind"], "html_prototype");
+    assert_eq!(bound["summary"]["page_count"], 2);
+    assert_eq!(bound["summary"]["files_scanned"], 2);
+    assert!(!bound.to_string().contains("受管画布不应被自扫描"));
+    let ingested = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"ingest_html","target_dir":"pm/artifacts/imported"}),
+    )
+    .unwrap();
+    assert_eq!(ingested["canvas_dir"], "pm/artifacts/imported");
+    assert!(
+        workspace
+            .path()
+            .join("pm/artifacts/imported/index.html")
+            .is_file()
+    );
+    assert!(
+        !workspace
+            .path()
+            .join("pm/artifacts/imported/legacy")
+            .exists()
+            || workspace
+                .path()
+                .join("pm/artifacts/imported/legacy/page.html")
+                .is_file()
+    );
+    let again = api::execute(
+        workspace.path(),
+        "project_adopt_scan",
+        json!({"action":"bind","source_root":workspace.path()}),
+    )
+    .unwrap();
+    assert_eq!(again["summary"]["files_scanned"], 2);
 }

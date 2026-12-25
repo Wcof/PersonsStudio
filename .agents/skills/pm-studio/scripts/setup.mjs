@@ -266,8 +266,8 @@ async function main() {
   };
   const jsonPlan = (relative, content) => plan(relative, `${JSON.stringify(content, null, 2)}\n`);
   const skillRoot = projectPath(root, '.agents/skills/pm-studio');
-  const skillFiles = ['SKILL.md', 'references/install.md', 'references/hosts.md', 'references/workflow.md', 'references/workbench.md', 'references/design-baseline.md', 'references/design-reuse.md', 'references/verification.md', 'scripts/setup.mjs', 'scripts/hook.mjs', 'scripts/verify-browser.mjs', 'scripts/verify-editability.mjs', 'scripts/request-example.py', 'agents/openai.yaml',
-    'references/canvas.md', 'references/canvas-advanced.md', 'references/autopilot.md', 'references/templates/prd-feature.md', 'references/templates/prd-full.md', 'references/templates/prd-logic.md', 'references/templates/research-external.md', 'references/templates/decision-card.md', 'references/templates/feature-list.md', 'references/templates/business-flow.md'];
+  const skillFiles = ['SKILL.md', 'references/install.md', 'references/hosts.md', 'references/workflow.md', 'references/workbench.md', 'references/design-baseline.md', 'references/design-reuse.md', 'references/verification.md', 'scripts/setup.mjs', 'scripts/hook.mjs', 'scripts/verify-browser.mjs', 'scripts/verify-editability.mjs', 'scripts/capture-snapshot.mjs', 'scripts/request-example.py', 'agents/openai.yaml',
+    'references/canvas.md', 'references/canvas-advanced.md', 'references/autopilot.md', 'references/reverse.md', 'references/templates/prd-feature.md', 'references/templates/prd-full.md', 'references/templates/prd-logic.md', 'references/templates/research-external.md', 'references/templates/decision-card.md', 'references/templates/feature-list.md', 'references/templates/business-flow.md'];
   // Skill 安装器也能从源码或宿主的独立 Skill 副本运行。
   for (const relative of skillFiles) {
     plan(`.agents/skills/pm-studio/${relative}`, fs.readFileSync(path.join(scriptDir, '..', relative), 'utf8'));
@@ -363,7 +363,7 @@ async function main() {
   let ignoreText = fs.existsSync(ignore) ? fs.readFileSync(ignore, 'utf8') : '';
   // 项目配置、任务与业务证据可共享，本机缓存、恢复日志和未交接的编辑状态只留在本机。
   const localState = ['runtime/', 'canvas/', 'setup.json', 'docs/', 'review-cart.json*',
-    'workspace.lock', 'transactions/', 'prepared/', 'workbench/', 'handoffs/', 'tmp/'];
+    'workspace.lock', 'transactions/', 'prepared/', 'workbench/', 'handoffs/', 'tmp/', 'adoption.json'];
   for (const entry of [...localState.map(name => '.pm-studio/' + name), '.tmp/']) {
     if (!ignoreText.split(/\r?\n/).includes(entry)) ignoreText += `${ignoreText && !ignoreText.endsWith('\n') ? '\n' : ''}${entry}\n`;
   }

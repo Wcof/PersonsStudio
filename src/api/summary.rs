@@ -117,6 +117,9 @@ pub(super) fn project_open_summary(workspace: &Workspace) -> StudioResult<Value>
     if let Some(decisions) = decisions_summary(workspace) {
         summary["decisions"] = decisions;
     }
+    if let Some(adoption) = crate::adoption::summary_for_workspace(workspace) {
+        summary["adoption"] = adoption;
+    }
     Ok(summary)
 }
 
