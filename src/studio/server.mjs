@@ -278,24 +278,41 @@ export async function start(binary, args, instance = {}) {
   httpd.listen(port, "127.0.0.1");
   await once(httpd, "listening");
   origin = "http://127.0.0.1:" + httpd.address().port;
-  roots = setup(binary, args.filter((s) => s !== "--no-open"), origin);
-  // 全局实例登记供同版本复用和异版本原地接管；权限 0o600，内容仅本机可读。
-  fs.mkdirSync(path.dirname(instanceFile), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(
-    instanceFile,
-    JSON.stringify({
-      schema_version: 1,
+  roots = setup(binary, args.filter((s) => s !== "--no-open"), origin, {
+    originalBinary: instance.originalBinary || binary,
+  });
+  // 全局实例登记供同版本复用和异版本原地接管；临时文件 + rename 原子落盘，权限 0o600。
+  const instanceDir = path.dirname(instanceFile);
+  fs.mkdirSync(instanceDir, { recursive: true, mode: 0o700 });
+  const instanceTmp = `${instanceFile}.${process.pid}.${Date.now()}.tmp`;
+  const instancePayload = JSON.stringify({
+    schema_version: 1,
+    pid: process.pid,
+    port: httpd.address().port,
+    origin,
+    version: instance.version,
+    binary_sha256: instance.binarySha256,
+    instance_token: instanceToken,
+    started_at: Date.now(),
+  });
+  try {
+    fs.writeFileSync(instanceTmp, instancePayload, { mode: 0o600, flag: "wx" });
+    fs.chmodSync(instanceTmp, 0o600);
+    fs.renameSync(instanceTmp, instanceFile);
+  } catch (error) {
+    try { fs.rmSync(instanceTmp, { force: true }); } catch {}
+    try { httpd.close(); } catch {}
+    try { httpd.closeAllConnections(); } catch {}
+    throw error;
+  }
+  if (typeof instance.onReady === "function") {
+    await instance.onReady({
       pid: process.pid,
       port: httpd.address().port,
       origin,
-      version: instance.version,
-      binary_sha256: instance.binarySha256,
-      instance_token: instanceToken,
-      started_at: Date.now(),
-    }),
-    { mode: 0o600 },
-  );
-  fs.chmodSync(instanceFile, 0o600);
+      instanceFile,
+    });
+  }
   const cleanupInstance = () => {
     try {
       const current = JSON.parse(fs.readFileSync(instanceFile, "utf8"));

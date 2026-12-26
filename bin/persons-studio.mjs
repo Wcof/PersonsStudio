@@ -101,7 +101,7 @@ function resolveBinary() {
 
 async function withInstanceLock(run) {
   fs.mkdirSync(workbench, { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 15000;
   let descriptor = null;
   while (descriptor === null) {
     try {
@@ -204,45 +204,98 @@ const version = execFileSync(executable, ["--version"], { encoding: "utf8" })
 const binarySha256 = fileDigest(executable);
 
 let reused = null;
+let runtimeHome = null;
+function cleanupRuntimeHome() {
+  if (!runtimeHome) return;
+  const target = runtimeHome;
+  runtimeHome = null;
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch {
+    /* 清理失败不影响退出 */
+  }
+}
+
+async function launchWithSnapshot() {
+  // 运行期使用独立临时快照二进制，避免原构建产物被删除或覆盖时读写失效。
+  runtimeHome = fs.mkdtempSync(path.join(os.tmpdir(), "persons-studio-"));
+  process.once("exit", cleanupRuntimeHome);
+  const binary = path.join(
+    runtimeHome,
+    process.platform === "win32" ? "pm-studio.exe" : "pm-studio",
+  );
+  try {
+    fs.copyFileSync(
+      executable,
+      binary,
+      fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
+    );
+    await start(binary, args, {
+      version,
+      binarySha256,
+      instanceToken: randomBytes(16).toString("hex"),
+      originalBinary: executable,
+      onReady: async ({ origin, pid }) => {
+        const health = await probe({
+          origin,
+          pid,
+          version,
+          binary_sha256: binarySha256,
+        });
+        if (!health) {
+          throw Error("工作台启动后健康检查未通过");
+        }
+      },
+    });
+  } catch (error) {
+    cleanupRuntimeHome();
+    throw error;
+  }
+}
+
 if (process.env.PM_STUDIO_SINGLETON !== "0") {
   await withInstanceLock(async () => {
     const record = readInstance();
-    if (!record) return;
-    const health = await probe(record);
-    if (!health) {
-      try {
-        fs.unlinkSync(instanceFile);
-      } catch {
-        /* 已回收 */
+    if (record) {
+      const health = await probe(record);
+      if (!health) {
+        try {
+          fs.unlinkSync(instanceFile);
+        } catch {
+          /* 已回收 */
+        }
+      } else if (health.version === version && health.binary_sha256 === binarySha256) {
+        reused = record;
+        return;
+      } else {
+        // 异版本或旧构建：在原端口原地接管，保证已打开的浏览器标签刷新即用。
+        try {
+          process.kill(record.pid, "SIGTERM");
+        } catch {
+          /* 已退出 */
+        }
+        const deadline = Date.now() + 3000;
+        while (alive(record.pid) && Date.now() < deadline) await sleep(50);
+        if (alive(record.pid)) {
+          try {
+            process.kill(record.pid, "SIGKILL");
+          } catch {
+            /* 已退出 */
+          }
+        }
+        try {
+          fs.unlinkSync(instanceFile);
+        } catch {
+          /* 已回收 */
+        }
+        if (!process.env.PM_STUDIO_PORT) process.env.PM_STUDIO_PORT = String(record.port);
       }
-      return;
     }
-    if (health.version === version && health.binary_sha256 === binarySha256) {
-      reused = record;
-      return;
-    }
-    // 异版本或旧构建：在原端口原地接管，保证已打开的浏览器标签刷新即用。
-    try {
-      process.kill(record.pid, "SIGTERM");
-    } catch {
-      /* 已退出 */
-    }
-    const deadline = Date.now() + 3000;
-    while (alive(record.pid) && Date.now() < deadline) await sleep(50);
-    if (alive(record.pid)) {
-      try {
-        process.kill(record.pid, "SIGKILL");
-      } catch {
-        /* 已退出 */
-      }
-    }
-    try {
-      fs.unlinkSync(instanceFile);
-    } catch {
-      /* 已回收 */
-    }
-    if (!process.env.PM_STUDIO_PORT) process.env.PM_STUDIO_PORT = String(record.port);
+    // 仍在互斥锁内完成监听、实例登记与健康确认，彻底消除冷启动竞争窗口。
+    await launchWithSnapshot();
   });
+} else {
+  await launchWithSnapshot();
 }
 
 if (reused) {
@@ -281,22 +334,3 @@ if (reused) {
   }
   process.exit(0);
 }
-
-// 运行期使用独立临时快照二进制，避免原构建产物被删除或覆盖时读写失效。
-const runtimeHome = fs.mkdtempSync(path.join(os.tmpdir(), "persons-studio-"));
-process.once("exit", () => fs.rmSync(runtimeHome, { recursive: true, force: true }));
-const binary = path.join(
-  runtimeHome,
-  process.platform === "win32" ? "pm-studio.exe" : "pm-studio",
-);
-fs.copyFileSync(
-  executable,
-  binary,
-  fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
-);
-
-await start(binary, args, {
-  version,
-  binarySha256,
-  instanceToken: randomBytes(16).toString("hex"),
-});

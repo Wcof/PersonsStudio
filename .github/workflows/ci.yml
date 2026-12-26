@@ -9,6 +9,7 @@ on:
 jobs:
   guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout Persons Studio
         uses: actions/checkout@v4
@@ -27,6 +28,7 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     needs: guard
+    timeout-minutes: 30
     steps:
       - name: Checkout Persons Studio
         uses: actions/checkout@v4
@@ -44,16 +46,35 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Install Playwright and Chromium
+        working-directory: PersonsStudio
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright@1.52.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          echo "PM_STUDIO_PLAYWRIGHT=$RUNNER_TEMP/pw/node_modules/playwright" >> "$GITHUB_ENV"
+          echo "PM_STUDIO_BROWSER=chromium" >> "$GITHUB_ENV"
+
       - name: Setup Rust
         run: rustup toolchain install 1.89.0 --profile minimal
 
       - name: Build PM Agent binary
         working-directory: Agent/PM
-        run: cargo +1.89.0 build --locked
+        run: |
+          cargo +1.89.0 build --locked
+          echo "PM_AGENT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Run Persons Studio tests
+      - name: Record cross-repo commits
+        working-directory: PersonsStudio
+        run: |
+          echo "Persons Studio commit: $(git rev-parse HEAD)"
+          echo "PM Agent commit: $PM_AGENT_COMMIT"
+
+      - name: Run full Persons Studio test suite
         working-directory: PersonsStudio
         env:
           PM_AGENT_DIR: ${{ github.workspace }}/Agent/PM
           PM_AGENT_BIN: ${{ github.workspace }}/Agent/PM/target/debug/pm-studio
-        run: node tests/workbench.mjs
+          PM_STUDIO_BIN: ${{ github.workspace }}/Agent/PM/target/debug/pm-studio
+          PERSONS_STUDIO_DIR: ${{ github.workspace }}/PersonsStudio
+        run: npm test

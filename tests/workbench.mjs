@@ -613,6 +613,7 @@ test('v5.0 WP3c: SIGTERM shuts down studio within 2s while browser is still open
   const tmp = path.join(repo, '.tmp/workbench-ui');
   fs.mkdirSync(tmp, { recursive: true });
   const dir = fs.mkdtempSync(path.join(tmp, 'sigterm-'));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
   const home = path.join(dir, 'home');
   fs.mkdirSync(home);
   const child = spawn(bin, ['studio', '--no-open'], {
@@ -620,13 +621,16 @@ test('v5.0 WP3c: SIGTERM shuts down studio within 2s while browser is still open
     env: { ...process.env, HOME: dir, USERPROFILE: dir, PM_STUDIO_HOME: home, PM_STUDIO_HOST: 'workbuddy' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exit = once(child, 'exit');
+      child.kill('SIGKILL');
+      await exit.catch(() => {});
+    }
+  });
   const { chromium } = createRequire(import.meta.url)(process.env.PM_STUDIO_PLAYWRIGHT || 'playwright');
   const browser = await chromium.launch({ channel: process.env.PM_STUDIO_BROWSER || 'chromium' });
-  t.after(async () => {
-    await browser.close().catch(() => {});
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    fs.rmSync(dir, { force: true, recursive: true });
-  });
+  t.after(() => browser.close().catch(() => {}));
   const { studio } = JSON.parse((await once(createInterface({ input: child.stdout }), 'line'))[0]);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(studio);

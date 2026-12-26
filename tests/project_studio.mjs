@@ -2,6 +2,7 @@ import test from 'node:test';
 import { projectStatus } from '../src/studio/status.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -628,10 +629,17 @@ test('missing session executable reports a runtime problem and preserves the pro
   const { key } = await post('open', { path: root });
   const before = digest(root);
   const dir = path.dirname(launcher);
-  const session = fs
-    .readdirSync(dir)
-    .find((name) => name.startsWith('pm-studio-') && fs.statSync(path.join(dir, name)).isDirectory());
-  const program = path.join(dir, session, process.platform === 'win32' ? 'pm-studio.exe' : 'pm-studio');
+  const exeName = process.platform === 'win32' ? 'pm-studio.exe' : 'pm-studio';
+  const session = fs.readdirSync(dir).find((name) => {
+    if (!name.startsWith('persons-studio-') && !name.startsWith('pm-studio-')) return false;
+    const candidate = path.join(dir, name);
+    return (
+      fs.statSync(candidate).isDirectory() &&
+      fs.existsSync(path.join(candidate, exeName))
+    );
+  });
+  assert.ok(session, '应存在独立运行期快照目录');
+  const program = path.join(dir, session, exeName);
   fs.renameSync(program, program + '.old');
   assert.match((await post('refresh', { key }, 400)).error, /核心程序已丢失，请重新启动/);
   assert.equal(digest(root), before);
@@ -1748,4 +1756,151 @@ test('v5.2 03 补正: 逐项打回/待复核的统计与验收页同口径', () 
   const half = { ...artifact, human_signoff: { stale: false, overall: { decision: 'approved', stale: false }, items: [{ scope: 'check:visual', decision: 'approved', stale: false }] } };
   assert.equal(reviewStatsFor([half]).pending, 1);
   assert.equal(deliveryLabel([half], reviewStatsFor([half])), '人工已签收 · 待逐项复核');
+});
+
+test('F01: concurrent cold starts across launchers converge to a single instance', { timeout: 120000 }, async (t) => {
+  const launcherPath = path.join(repo, 'bin', 'persons-studio.mjs');
+  const runBatch = async (round, launchers) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ps-f01-r${round}-`));
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const children = [];
+    const cleanup = async () => {
+      await Promise.all(
+        children.map(
+          (child) =>
+            new Promise((resolve) => {
+              if (child.exitCode !== null || child.signalCode !== null) return resolve();
+              const timer = setTimeout(() => {
+                try { child.kill('SIGKILL'); } catch {}
+              }, 3000);
+              child.once('exit', () => { clearTimeout(timer); resolve(); });
+              try { child.kill('SIGTERM'); } catch { clearTimeout(timer); resolve(); }
+            }),
+        ),
+      );
+      fs.rmSync(dir, { recursive: true, force: true });
+    };
+    t.after(cleanup);
+
+    const env = {
+      ...process.env,
+      HOME: dir,
+      USERPROFILE: dir,
+      PM_STUDIO_HOME: home,
+      PM_AGENT_BIN: bin,
+      PM_STUDIO_BIN: bin,
+      PERSONS_STUDIO_DIR: repo,
+    };
+    delete env.PM_STUDIO_PORT;
+
+    // 先同时 spawn 所有进程，再异步等待各进程输出。
+    const promises = launchers.map(([cmd, cmdArgs]) => {
+      const child = spawn(cmd, cmdArgs, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      children.push(child);
+      return new Promise((resolve, reject) => {
+        let stderr = '';
+        child.stderr.on('data', (chunk) => { stderr += chunk; });
+        const rl = createInterface({ input: child.stdout });
+        const timer = setTimeout(() => reject(Error(`round ${round} timeout: ${cmd} stderr=${stderr}`)), 25000);
+        rl.once('line', (line) => {
+          clearTimeout(timer);
+          rl.close();
+          try {
+            resolve({ child, info: JSON.parse(line) });
+          } catch {
+            reject(Error(`round ${round} invalid line: ${line} stderr=${stderr}`));
+          }
+        });
+        child.once('error', (err) => { clearTimeout(timer); reject(err); });
+        child.once('exit', (code) => {
+          if (code && code !== 0) {
+            clearTimeout(timer);
+            reject(Error(`round ${round} exit ${code}: ${cmd} stderr=${stderr}`));
+          }
+        });
+      });
+    });
+
+    const results = await Promise.all(promises);
+    const urls = [...new Set(results.map((r) => r.info.studio))];
+    assert.equal(urls.length, 1, `round ${round} spawned multiple instances: ${JSON.stringify(urls)}`);
+    const reusedCount = results.filter((r) => r.info.reused === true).length;
+    assert.equal(reusedCount, launchers.length - 1, `round ${round} expected ${launchers.length - 1} reused, got ${reusedCount}`);
+
+    const instanceFile = path.join(home, 'workbench', 'studio-instance.json');
+    const lockFile = path.join(home, 'workbench', 'studio-instance.lock');
+    const record = JSON.parse(fs.readFileSync(instanceFile, 'utf8'));
+    assert.equal(record.origin + '/', urls[0]);
+    const health = await (await fetch(record.origin + '/api/health')).json();
+    assert.equal(health.ok, true);
+    assert.equal(health.pid, record.pid);
+    assert.equal(fs.existsSync(lockFile), false, `round ${round} left stale lock file`);
+
+    await cleanup();
+  };
+
+  for (let round = 1; round <= 10; round++) {
+    await runBatch(round, [
+      [process.execPath, [launcherPath, '--no-open']],
+      [bin, ['studio', '--no-open']],
+    ]);
+  }
+  for (let round = 11; round <= 15; round++) {
+    await runBatch(round, [
+      [process.execPath, [launcherPath, '--no-open']],
+      [bin, ['studio', '--no-open']],
+      [process.execPath, [launcherPath, '--no-open']],
+      [bin, ['studio', '--no-open']],
+    ]);
+  }
+});
+
+test('F02: onboardCreate fails cleanly without partial project.json when setup.mjs is missing', async (t) => {
+  const { onboardCreate } = await import('../src/studio/onboarding_host.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-f02-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'fresh-project');
+  const fakeBinDir = path.join(dir, 'bin');
+  fs.mkdirSync(fakeBinDir, { recursive: true });
+  const fakeBin = path.join(fakeBinDir, 'pm-studio');
+  fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const saved = {
+    PM_STUDIO_SKILL_DIR: process.env.PM_STUDIO_SKILL_DIR,
+    PM_AGENT_DIR: process.env.PM_AGENT_DIR,
+    PM_AGENT_BIN: process.env.PM_AGENT_BIN,
+    PM_STUDIO_BIN: process.env.PM_STUDIO_BIN,
+  };
+  const savedArgv1 = process.argv[1];
+  delete process.env.PM_STUDIO_SKILL_DIR;
+  delete process.env.PM_AGENT_DIR;
+  delete process.env.PM_AGENT_BIN;
+  delete process.env.PM_STUDIO_BIN;
+  process.argv[1] = path.join(dir, 'missing-launcher.mjs');
+  t.after(() => {
+    process.argv[1] = savedArgv1;
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  let coreCalled = false;
+  await assert.rejects(
+    () =>
+      onboardCreate(
+        { mode: 'new', name: '空白项目', target_root: target, hosts: 'codex' },
+        {
+          program: fakeBin,
+          originalProgram: fakeBin,
+          recent: () => [],
+          remember: () => {},
+          load: async () => ({}),
+          runCoreInput: async () => { coreCalled = true; return {}; },
+        },
+      ),
+    /未找到 PM Studio 安装脚本/,
+  );
+  assert.equal(coreCalled, false, 'should pre-check setup.mjs before initializing project');
+  assert.equal(fs.existsSync(path.join(target, '.pm-studio', 'project.json')), false);
+  assert.equal(fs.existsSync(path.join(target, '.pm-studio', 'setup.json')), false);
 });

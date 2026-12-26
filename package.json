@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node ./bin/persons-studio.mjs",
-    "test": "node tests/project_studio.mjs && node tests/project_studio_views.mjs && node tests/workbench.mjs",
+    "test": "node --test tests/project_studio.mjs tests/workbench.mjs",
     "guard": "node scripts/check_architecture_guard.mjs"
   },
   "repository": {

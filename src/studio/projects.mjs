@@ -102,7 +102,7 @@ export function registerRoots(values) {
 }
 const active = new Map();
 const running = new Set();
-let program, studioOrigin;
+let program, originalProgram, studioOrigin;
 const coreClient = createCoreClient(() => program, () => coreEnv());
 export function stop() {
   coreClient.stop();
@@ -146,6 +146,12 @@ function mapCoreError(e) {
     PLUGIN_TOOL_NOT_FOUND: '插件未声明该工具',
     PLUGIN_ACTION_FAILED: '插件执行失败，请检查插件实现',
     TODO_NOT_FOUND: '待办不存在或已变化，请刷新后重试',
+    DUPLICATE_SOURCE_LOCATOR: '已存在相同来源与内容的记录，无需重复入库；如需修改请更新原记录',
+    DECISION_ANSWER_REQUIRES_HUMAN: '这条决策需要由你在工作台确认，暂不能由程序直接代答',
+    INVALID_DECISION_CARD: '决策卡信息不完整，无法保存，请刷新后重试',
+    DECISION_IMMUTABLE: '已采纳的决策不能直接覆盖，请创建新决策并关联原记录',
+    RECORD_NOT_FOUND: '未找到这条记录，请刷新页面后重试',
+    UNVERIFIED_SOURCE: '来源尚不可用，不能直接作为已确认依据',
   };
   return Error(hint[code] || message || '项目操作失败（' + code + '）');
 }
@@ -154,13 +160,10 @@ async function core(root) {
   return runCore(['--root', root, 'studio-data']);
 }
 async function runCore(args, timeout = 30000) {
-  const parsed = parseCoreArgs(args);
+    const parsed = parseCoreArgs(args);
   if (parsed) {
-    try {
-      return await coreClient.call(parsed.method, parsed.params, timeout);
-    } catch (e) {
-      throw mapCoreError(e);
-    }
+    try { return await coreClient.call(parsed.method, parsed.params, timeout); }
+    catch (e) { throw mapCoreError(e); }
   }
   ensure(running.size < 6, '有多个操作在进行，请稍后重试');
   const job = run(program, args, {
@@ -614,8 +617,9 @@ const fields = {
   artifact_signoff: ['key', 'artifact_id', 'scope', 'decision', 'comment', 'request_id', 'expected_artifact_digest', 'expected_verification_digest'],
   retro_record: ['key', 'title', 'body', 'target', 'targets'],
 };
-export function setup(binary, paths, origin) {
+export function setup(binary, paths, origin, options = {}) {
   program = binary;
+  originalProgram = options.originalBinary || binary;
   studioOrigin = origin;
   configureCanvasHost({
     studioOrigin: origin,
@@ -718,7 +722,7 @@ function requestInputValid(method, input) {
   return Object.hasOwn(fields, method) && input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).every((k) => fields[method].includes(k));
 }
 function onboardingDeps() {
-  return { program, runCoreInput, load, remember, recent };
+  return { program, originalProgram, runCoreInput, load, remember, recent };
 }
 export async function request(method, input, initial) {
   ensure(requestInputValid(method, input), '请求无效');
@@ -734,8 +738,7 @@ async function requestKnown(method, input, initial) {
     return result;
   }
   if (method === 'studio-doc-diffs') return docDiffs(current(input.key).root);
-  if (method === 'studio-docs-meta')
-    return runCore(['--root', current(input.key).root, 'studio-docs-meta']);
+  if (method === 'studio-docs-meta') return runCore(['--root', current(input.key).root, 'studio-docs-meta']);
   if (Object.hasOwn(studioCommands, method)) return studioCommand(method, input);
   if (method.startsWith('review_cart_')) return cartRequest(method, input);
   if (method === 'workbench_action') return runWorkbenchAction(input);

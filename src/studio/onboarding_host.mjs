@@ -77,23 +77,52 @@ export async function onboardPreview(input, deps) {
 
 function candidateSetups(target, source, deps) {
   const candidates = [];
-  const skillDir = process.env.PM_STUDIO_SKILL_DIR;
-  if (skillDir) candidates.push(path.join(skillDir, 'scripts', 'setup.mjs'));
-  for (const binary of [process.argv[1], deps.program]) {
-    if (!binary) continue;
-    for (const depth of ['../../../', '../../../../']) {
-      candidates.push(
-        path.join(binary, depth, '.agents/skills/pm-studio/scripts/setup.mjs'),
-      );
+  const pushSkillRoot = (root) => {
+    if (!root) return;
+    candidates.push(path.join(root, 'scripts', 'setup.mjs'));
+  };
+  const pushRepoRoot = (root) => {
+    if (!root) return;
+    candidates.push(path.join(root, '.agents', 'skills', 'pm-studio', 'scripts', 'setup.mjs'));
+  };
+  const pushFromBinary = (binary) => {
+    if (!binary) return;
+    let resolved = binary;
+    try {
+      resolved = fs.realpathSync(binary);
+    } catch {
+      /* 保留原始路径 */
     }
+    const dir = path.dirname(resolved);
+    for (const depth of ['../../..', '../../../..']) {
+      pushRepoRoot(path.resolve(resolved, depth));
+    }
+    // 兼容分发包布局：<prefix>/bin/pm-studio + <prefix>/share/pm-agent/.agents/skills/pm-studio
+    pushRepoRoot(path.resolve(dir, '..', 'share', 'pm-agent'));
+    pushSkillRoot(path.resolve(dir, '..', 'share', 'pm-studio', 'skill'));
+  };
+
+  pushSkillRoot(process.env.PM_STUDIO_SKILL_DIR);
+  pushRepoRoot(process.env.PM_AGENT_DIR);
+  pushFromBinary(process.env.PM_AGENT_BIN);
+  pushFromBinary(process.env.PM_STUDIO_BIN);
+  pushFromBinary(deps.originalProgram);
+  pushFromBinary(process.argv[1]);
+  pushFromBinary(deps.program);
+
+  // 兼容标准同级开发目录布局：<workspace>/PersonsStudio 与 <workspace>/Agent/PM
+  const launcherDir = process.argv[1] ? path.dirname(path.resolve(process.argv[1])) : '';
+  if (launcherDir) {
+    pushRepoRoot(path.resolve(launcherDir, '..', '..', 'Agent', 'PM'));
   }
+
   for (const root of [...deps.recent(), target, source].filter(Boolean)) {
-    candidates.push(path.join(root, '.agents/skills/pm-studio/scripts/setup.mjs'));
+    pushRepoRoot(root);
   }
-  return candidates;
+  return [...new Set(candidates)];
 }
 
-/** setup.mjs 三级定位链：环境变量 → 相对运行程序上溯 → 最近/当前项目。 */
+/** setup.mjs 多级定位链：显式环境变量 → 原始/分发二进制 → 同级仓库 → 最近/当前项目。 */
 export function locateSetup(target, source, deps) {
   for (const candidate of candidateSetups(target, source, deps)) {
     try {
@@ -103,7 +132,7 @@ export function locateSetup(target, source, deps) {
     }
   }
   throw Error(
-    '未找到 PM Studio 安装脚本（setup.mjs）：请设置 PM_STUDIO_SKILL_DIR，或从已安装项目目录重试',
+    '未找到 PM Studio 安装脚本（setup.mjs）：请设置 PM_STUDIO_SKILL_DIR 或 PM_AGENT_DIR，或从已安装项目目录重试',
   );
 }
 
@@ -160,6 +189,9 @@ export async function onboardCreate(input, deps) {
   ensure(/^[a-z0-9,-]+$/.test(hosts), '宿主配置无效');
   ensure(deps.program && fs.existsSync(deps.program), '找不到正在运行的 PM Studio 程序');
 
+  // 预检安装脚本，避免 setup.mjs 缺失时先写入半初始化的 .pm-studio/project.json。
+  const setupFile = locateSetup(target, source, deps);
+
   const projectFile = path.join(target, '.pm-studio', 'project.json');
   if (!fs.existsSync(projectFile)) {
     const [args, payload, timeout] = cliInput(
@@ -180,7 +212,6 @@ export async function onboardCreate(input, deps) {
     await deps.runCoreInput(args, payload, timeout);
   }
 
-  const setupFile = locateSetup(target, source, deps);
   await runSetup(setupFile, target, hosts, deps.program);
 
   let detectedKind = null;
