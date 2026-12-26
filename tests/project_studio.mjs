@@ -21,6 +21,7 @@ import { createPluginEnabledCache } from '../src/studio/plugin_cache.mjs';
 import { onboardingPreviewText } from '../src/studio/onboarding_dialog.mjs';
 import { bin, repo, write, call, install, start, fixtures } from './project_studio_fixture.mjs';
 
+const agentRepo = process.env.PM_AGENT_DIR || path.resolve(repo, '../Agent/PM');
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 test('v4.6 WP0: pluginEnabled cache dedupes concurrent reads, expires in 5s and invalidates', async () => {
@@ -429,7 +430,7 @@ test('v4.5 WP3: old research records are cleaned and structured decision options
 
 test('v5.0 WP0.1: decision-card 模板的括号推荐与无推荐兜底都由 parseDecisionOptions 正确解析', () => {
   const template = fs.readFileSync(
-    path.join(repo, '.agents/skills/pm-studio/references/templates/decision-card.md'),
+    path.join(agentRepo, '.agents/skills/pm-studio/references/templates/decision-card.md'),
     'utf8',
   );
   const parsed = parseDecisionOptions({ body: template });
@@ -454,7 +455,7 @@ test('v5.0 WP0.1: decision-card 模板的括号推荐与无推荐兜底都由 pa
 
 test('v5.0 WP0.3: business-flow 模板的全部 mermaid 块都被 parseMermaid 与 layoutMermaid 原样支持', () => {
   const template = fs.readFileSync(
-    path.join(repo, '.agents/skills/pm-studio/references/templates/business-flow.md'),
+    path.join(agentRepo, '.agents/skills/pm-studio/references/templates/business-flow.md'),
     'utf8',
   );
   const blocks = [...template.matchAll(/```mermaid\s*\n([\s\S]*?)```/g)].map((match) => match[1].trim());
@@ -1032,7 +1033,7 @@ test(
       path.join(dir, 'prd.md'),
       '# 预约文档\n\n用户可以预约\n<script>document.title="错误"</script>\n\n## 预约范围\n\n预约范围说明\n\n### 约束\n\n限制说明',
     );
-    fs.cpSync(path.join(repo, 'examples/room-booking'), path.join(dir, 'demo'), { recursive: true });
+    fs.cpSync(path.join(agentRepo, 'examples/room-booking'), path.join(dir, 'demo'), { recursive: true });
     await click('刷新项目');
     const entry = page.locator('.project-entry');
     await entry.locator('.chip').filter({ hasText: '进行中' }).waitFor();
@@ -1208,7 +1209,7 @@ test(
     const { studio, root, post } = await start(t);
     install(root, '双画布');
     const dirs = ['first', 'second'].map((name) => path.join(root, 'pm/artifacts', name));
-    for (const dir of dirs) fs.cpSync(path.join(repo, 'examples/room-booking'), dir, { recursive: true });
+    for (const dir of dirs) fs.cpSync(path.join(agentRepo, 'examples/room-booking'), dir, { recursive: true });
     const firstFile = path.join(dirs[0], 'index.html');
     const untouched = digest(dirs[1]),
       original = fs.readFileSync(firstFile, 'utf8');
@@ -1559,7 +1560,7 @@ test('v5.2 R2: capture-snapshot writes through M1 changes_prepare and skips lock
     "} };",
   ].join('\n'));
 
-  const script = path.join(repo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
+  const script = path.join(agentRepo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
   const result = spawnSync(process.execPath, [
     script, '--root', root, '--url', 'http://127.0.0.1:9/', '--routes', '/,/locked',
     '--to-canvas', 'pm/artifacts/prototype', '--playwright', fakePlaywright, '--binary', bin,
@@ -1664,7 +1665,7 @@ test('v5.2 DSH 01: capture-snapshot skips signed page and refuses broken canvas'
   fs.mkdirSync(root, { recursive: true });
   install(root, '快照边界');
   const fakePlaywright = v52WriteFakePlaywright(dir);
-  const script = path.join(repo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
+  const script = path.join(agentRepo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
 
   write(path.join(root, 'pm/manifests/signed.json'), JSON.stringify({
     artifact_digest: 'signed-digest', path: 'pm/artifacts/prototype/index.html', file_digests: {}, prototype_pages: {},
@@ -1704,7 +1705,7 @@ test('v5.2 DSH 01: capture-snapshot revision taken before reads rejects post-rea
   fs.mkdirSync(root, { recursive: true });
   install(root, '快照并发');
   const fakePlaywright = v52WriteFakePlaywright(dir);
-  const script = path.join(repo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
+  const script = path.join(agentRepo, '.agents/skills/pm-studio/scripts/capture-snapshot.mjs');
   const mutateFile = path.join(root, 'pm/unrelated.txt');
   const result = spawnSync(process.execPath, [
     script, '--root', root, '--url', 'http://127.0.0.1:9/', '--routes', '/',

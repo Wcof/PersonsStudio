@@ -1,4 +1,4 @@
-name: PM Studio CI
+name: Persons Studio CI
 
 on:
   push:
@@ -7,30 +7,53 @@ on:
     branches: [ main ]
 
 jobs:
-  test:
+  guard:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout Persons Studio
         uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          python-version: '3.11'
+          node-version: '22'
+
+      - name: Syntax check launcher
+        run: node --check bin/persons-studio.mjs
+
+      - name: Architecture guard
+        run: npm run guard
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: guard
+    steps:
+      - name: Checkout Persons Studio
+        uses: actions/checkout@v4
+        with:
+          path: PersonsStudio
+
+      - name: Checkout PM Agent
+        uses: actions/checkout@v4
+        with:
+          repository: Wcof/pm-agent
+          path: Agent/PM
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Setup Rust
-        run: rustup toolchain install 1.89.0 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.89.0 --profile minimal
 
-      - name: Validate PM Studio
-        run: |
-          cargo +1.89.0 fmt --check
-          cargo +1.89.0 check --locked
-          cargo +1.89.0 clippy --locked --all-targets -- -D warnings
-          cargo +1.89.0 test --locked
-          cargo +1.89.0 package --locked
+      - name: Build PM Agent binary
+        working-directory: Agent/PM
+        run: cargo +1.89.0 build --locked
 
-      - name: Run V1 runtime and repository regression
-        run: python3 -m unittest tests.test_post_generation_hook tests.test_repository_contract -v
-
-      - name: Run V1 eval structural checks
-        run: bash evals/run-evals.sh --dry-run
+      - name: Run Persons Studio tests
+        working-directory: PersonsStudio
+        env:
+          PM_AGENT_DIR: ${{ github.workspace }}/Agent/PM
+          PM_AGENT_BIN: ${{ github.workspace }}/Agent/PM/target/debug/pm-studio
+        run: node tests/workbench.mjs

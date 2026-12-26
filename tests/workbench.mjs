@@ -11,7 +11,10 @@ import http from 'node:http';
 import vm from 'node:vm';
 
 const repo = path.resolve(import.meta.dirname, '..');
-const bin = process.env.PM_STUDIO_BIN || path.join(repo, 'target/debug/pm-studio');
+const bin =
+  process.env.PM_AGENT_BIN ||
+  process.env.PM_STUDIO_BIN ||
+  path.resolve(repo, '../Agent/PM/target/debug/pm-studio');
 const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 function write(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
