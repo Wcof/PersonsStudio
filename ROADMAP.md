@@ -41,6 +41,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 10:45 v5.2 07 首版：autopilot.md 增「纠正记录复用」边界（真实依据/对象绑定/替代关系与四态）。相关存储与检索实现仍待接。
 - 2026-12-26 10:40 v5.2 08 hosts.md 补最小启动器说明；08 真实宿主能力仍待实测。
 - 2026-12-26 10:30 v5.2 08 首版：新增 scripts/launch.mjs（launcher 配置显式选择、argv 数组无 shell、{root}/{prompt} 替换、限时、.pm-studio/runs/launch-*.json 记录并 setup 登记）；task_list 跳过 launch JSON 不再把其当 Task；真实宿主能力/互斥锁/越权判定仍待补。
 - 2026-12-26 10:20 v5.2 09 首版：新增 reject_tags.mjs（五类归因+旧标签映射）与 delivery_card.mjs（latest_delivery 缺失/错误/等待/过期/正常区分）并注册 server assets；A 面 latest_delivery 生产投影与完整 UI 仍待接。
