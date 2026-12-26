@@ -8764,6 +8764,19 @@ fn v52_06_review_gate_rounds_dispositions_and_immutability() {
     let task: pm_studio::workflow::Task =
         serde_json::from_value(project.call("task_resume", json!({"id":"auto-6"}))["task"].clone())
             .unwrap();
+    project.changes(
+        vec![],
+        vec![json!({"path":"product/pm/artifacts/spec.md","content":"退货规则"})],
+    );
+    project.write(
+        "artifact_register",
+        json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]}),
+    );
+    project.review_document("spec");
+    assert_eq!(
+        project.call("artifact_status", json!({"id":"spec"}))["passed"],
+        true
+    );
     let report_path = "product/pm/artifacts/deliveries/run-6.md";
     let report = v52_05c_run_report("run-6", "auto-6", "完成 orders 页面");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-report","expected_revision":project.revision(),"reason":"写 run-6 报告","records":[],"artifacts":[{"path":report_path,"content":report}],"auto_apply":true})).unwrap();
@@ -8797,7 +8810,7 @@ fn v52_06_review_gate_rounds_dispositions_and_immutability() {
     // 作者在 run-report 评审结论一节回写 fixed + evidence → 放行
     let fixed_report = report.replace(
         "## 评审结论\n待评审",
-        "## 评审结论\n- r1 R1 fixed: 已修复重复入账 | evidence: case:dup-refund",
+        "## 评审结论\n- r1 R1 fixed: 已修复重复入账 | evidence: artifact:spec",
     );
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-fixed","expected_revision":project.revision(),"reason":"回写作者处置","records":[],"artifacts":[{"path":report_path,"content":fixed_report}],"auto_apply":true})).unwrap();
     assert_eq!(v52_05c_finish_gate_code(project.root(), &task), None);
@@ -8872,6 +8885,136 @@ fn v52_06_review_gate_rounds_dispositions_and_immutability() {
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].kind, "fixed");
     assert_eq!(d[0].evidence, vec!["a".to_string(), "b".to_string()]);
+}
+
+#[test]
+fn v52_06_fixed_evidence_must_be_real_current_and_same_round() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source(
+            "user",
+            "user_statement",
+            "用户要求 orders 页面显示正确",
+        )],
+        vec![],
+    );
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-6e");
+    c["acceptance"] = json!(["orders 页面显示正确"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-06e-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-6e","run_id":"run-6e"},"input":{"id":"auto-6e","contract":c}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-6e"}))["task"].clone(),
+    )
+    .unwrap();
+    project.changes(
+        vec![],
+        vec![json!({"path":"product/pm/artifacts/spec.md","content":"退货规则"})],
+    );
+    project.write(
+        "artifact_register",
+        json!({"id":"spec","kind":"document","path":"product/pm/artifacts/spec.md","inputs":["user"],"checks":["business_review"]}),
+    );
+    project.review_document("spec");
+    let report_path = "product/pm/artifacts/deliveries/run-6e.md";
+    let report = v52_05c_run_report("run-6e", "auto-6e", "完成 orders 页面");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-report","expected_revision":project.revision(),"reason":"写 run-6e 报告","records":[],"artifacts":[{"path":report_path,"content":report}],"auto_apply":true})).unwrap();
+    let review = v52_06_review(
+        1,
+        "- R1 | wrong_judgment | blocker | 订单页 | 复现：重复撤销多退一笔",
+    )
+    .replace("run-6", "run-6e");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-review1","expected_revision":project.revision(),"reason":"提交 r1 评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-6e-r1.md","content":review}],"auto_apply":true})).unwrap();
+    for (suffix, disposition, needle) in [
+        (
+            "missing",
+            "- r1 R1 fixed: 已修复 | evidence: case:dup-refund",
+            "复验证据引用不存在",
+        ),
+        (
+            "foreign",
+            "- r1 R1 fixed: 已修复 | evidence: artifact:not-this-task",
+            "不在本轮任务产物内",
+        ),
+        (
+            "junk",
+            "- r1 R1 fixed: 已修复 | evidence: whatever",
+            "无法识别的复验证据引用",
+        ),
+    ] {
+        let text = report.replace(
+            "## 评审结论\n待评审",
+            &format!("## 评审结论\n{disposition}"),
+        );
+        api::execute(project.root(), "changes_prepare", json!({"operation_id":format!("v52-06e-{suffix}"),"expected_revision":project.revision(),"reason":"回写作者处置","records":[],"artifacts":[{"path":report_path,"content":text}],"auto_apply":true})).unwrap();
+        let ws = Workspace::open(project.root()).unwrap();
+        let err = pm_studio::workflow_autopilot::finish_gates(&ws, &task).unwrap_err();
+        assert_eq!(err.code, "AUTOPILOT_REVIEW_UNRESOLVED", "{suffix}");
+        assert!(err.message.contains(needle), "{suffix}: {}", err.message);
+    }
+    // 真实复验通过：本轮产物 delivery::status passed 才能解除。
+    let passing = report.replace(
+        "## 评审结论\n待评审",
+        "## 评审结论\n- r1 R1 fixed: 已修复 | evidence: artifact:spec",
+    );
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-pass","expected_revision":project.revision(),"reason":"回写作者处置","records":[],"artifacts":[{"path":report_path,"content":passing}],"auto_apply":true})).unwrap();
+    assert_eq!(v52_05c_finish_gate_code(project.root(), &task), None);
+    // 原稿变了 → 旧复验证据过期
+    fs::write(
+        project.root().join("product/pm/artifacts/spec.md"),
+        "改过的退货规则",
+    )
+    .unwrap();
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        let err = pm_studio::workflow_autopilot::finish_gates(&ws, &task).unwrap_err();
+        assert_eq!(err.code, "AUTOPILOT_REVIEW_UNRESOLVED");
+        assert!(err.message.contains("复验证据已过期"), "{}", err.message);
+    }
+    // 重新复验为失败 → 复验证据未通过
+    fs::write(
+        project.root().join("product/pm/artifacts/spec.md"),
+        "退货规则",
+    )
+    .unwrap();
+    api::execute(
+        project.root(),
+        "artifact_register",
+        json!({"operation_id":"v52-06e-refresh","expected_revision":project.revision(),"input":{"id":"spec","refresh_digests":true}}),
+    )
+    .unwrap();
+    let failed = project.report(
+        "spec",
+        "business_review",
+        "failed",
+        vec![("document-text", json!("错误"))],
+    );
+    project.write("artifact_check", json!({"id":"spec","reports":[failed]}));
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        let err = pm_studio::workflow_autopilot::finish_gates(&ws, &task).unwrap_err();
+        assert!(err.message.contains("复验证据未通过"), "{}", err.message);
+    }
+    project.review_document("spec");
+    assert_eq!(v52_05c_finish_gate_code(project.root(), &task), None);
+    // 第 2 轮复用第 1 轮已用证据 → 跨轮引用旧证据
+    let review2 = v52_06_review(
+        2,
+        "- R2 | wrong_judgment | blocker | 订单页 | 第二轮发现另一个问题",
+    )
+    .replace("run-6", "run-6e");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-review2","expected_revision":project.revision(),"reason":"提交 r2 评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-6e-r2.md","content":review2}],"auto_apply":true})).unwrap();
+    let cross = report.replace(
+        "## 评审结论\n待评审",
+        "## 评审结论\n- r1 R1 fixed: 已修复 | evidence: artifact:spec\n- r2 R2 fixed: 已修复 | evidence: artifact:spec",
+    );
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-cross","expected_revision":project.revision(),"reason":"跨轮引用","records":[],"artifacts":[{"path":report_path,"content":cross}],"auto_apply":true})).unwrap();
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        let err = pm_studio::workflow_autopilot::finish_gates(&ws, &task).unwrap_err();
+        assert_eq!(err.code, "AUTOPILOT_REVIEW_ESCALATED");
+        assert!(err.message.contains("跨轮引用旧证据"), "{}", err.message);
+    }
 }
 
 #[test]

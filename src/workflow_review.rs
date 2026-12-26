@@ -58,12 +58,98 @@ fn disposition<'a>(
         .find(|item| item.round == round && item.issue_id == issue_id)
 }
 
+/// v5.2 DSH-06：fixed 的 evidence 必须指到真实存在、当前有效的复验证据。
+/// 只接受两种可核引用：`artifact:<id>`（本轮产物，delivery::status 通过）与
+/// `case:<id>`（某产物已登记的 verification_cases 用例，所属产物当前通过）。
+fn delivery_gap(workspace: &Workspace, id: &str, token: &str) -> Option<String> {
+    match crate::delivery::status(workspace, id) {
+        Err(error) => Some(format!("复验证据不可读：{token}（{}）", error.code)),
+        Ok(value) if value["passed"] == true => None,
+        Ok(value) => {
+            let stale = value["current"] == false
+                || value["stale_inputs"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty());
+            if stale {
+                Some(format!("复验证据已过期：{token}"))
+            } else {
+                Some(format!("复验证据未通过：{token}"))
+            }
+        }
+    }
+}
+
+fn evidence_gap(workspace: &Workspace, task: &Task, token: &str) -> Option<String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Some("fixed 未附复验证据".into());
+    }
+    if let Some(id) = token.strip_prefix("artifact:") {
+        if !task.contract.artifacts.iter().any(|item| item == id) {
+            return Some(format!("复验证据不在本轮任务产物内：{token}"));
+        }
+        return delivery_gap(workspace, id, token);
+    }
+    if let Some(case_id) = token.strip_prefix("case:") {
+        if let Ok(paths) = workspace.files(&workspace.data_path("manifests")) {
+            for path in paths {
+                let Ok(text) = workspace.read(&path) else {
+                    continue;
+                };
+                let Ok(manifest) = serde_json::from_str::<crate::delivery::ArtifactManifest>(&text)
+                else {
+                    continue;
+                };
+                if manifest
+                    .verification_cases
+                    .iter()
+                    .any(|case| case.id == case_id)
+                {
+                    return delivery_gap(workspace, &manifest.id, token);
+                }
+            }
+        }
+        return Some(format!("复验证据引用不存在：{token}"));
+    }
+    Some(format!("无法识别的复验证据引用：{token}"))
+}
+
+fn decision_gap(workspace: &Workspace, card_id: &str) -> Option<String> {
+    let Ok(inventory) = crate::memory::records(workspace) else {
+        return Some("无法读取决策记录".into());
+    };
+    match inventory.get(card_id.trim()) {
+        None => Some(format!("to_decision 引用的决策卡不存在：{card_id}")),
+        Some(hit) if hit.record.decision_card.is_none() => {
+            Some(format!("to_decision 引用不是决策卡：{card_id}"))
+        }
+        Some(hit)
+            if hit.record.decision_card.as_ref().is_some_and(|c| {
+                c.status == crate::memory::decision::DecisionCardStatus::Answered
+            }) =>
+        {
+            Some(format!(
+                "决策卡 {card_id} 已作答，需按新答案修改复验后回写 fixed"
+            ))
+        }
+        Some(_) => Some(format!("已转决策待解决：{card_id}")),
+    }
+}
+
 /// 逐项判断问题是否已解除。返回（未解除的问题 ID，说明）。
 pub fn unresolved_issues(
+    workspace: &Workspace,
+    task: &Task,
     rounds: &[ReviewRound],
     dispositions: &[Disposition],
 ) -> Vec<(String, String)> {
     let mut unresolved = Vec::new();
+    let mut first_use: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+    for item in dispositions.iter().filter(|item| item.kind == "fixed") {
+        for token in &item.evidence {
+            first_use.entry(token.as_str()).or_insert(item.round);
+        }
+    }
     for round in rounds {
         for issue in parse_review_issues(&round.text) {
             let key = format!("r{}/{}", round.round, issue.id);
@@ -76,10 +162,26 @@ pub fn unresolved_issues(
                 Some(item) if item.kind == "fixed" => {
                     if item.evidence.is_empty() {
                         unresolved.push((key, "fixed 未附复验证据".into()));
+                    } else {
+                        for token in &item.evidence {
+                            if let Some(gap) = evidence_gap(workspace, task, token) {
+                                unresolved.push((key, gap));
+                                break;
+                            }
+                            if first_use
+                                .get(token.as_str())
+                                .is_some_and(|first| *first < round.round)
+                            {
+                                unresolved.push((key, format!("跨轮引用旧证据：{token}")));
+                                break;
+                            }
+                        }
                     }
                 }
                 Some(item) if item.kind == "to_decision" => {
-                    unresolved.push((key, format!("已转决策待解决：{}", item.detail)));
+                    if let Some(gap) = decision_gap(workspace, &item.detail) {
+                        unresolved.push((key, gap));
+                    }
                 }
                 Some(item) if item.kind == "rebutted" => {
                     unresolved.push((key, "作者反驳需独立复核或人裁定".into()));
@@ -128,7 +230,7 @@ pub fn gate(workspace: &Workspace, task: &Task, report_text: &str) -> StudioResu
         ));
     }
     let dispositions = parse_dispositions(report_text);
-    let unresolved = unresolved_issues(&rounds, &dispositions);
+    let unresolved = unresolved_issues(workspace, task, &rounds, &dispositions);
     if !unresolved.is_empty() {
         let detail = unresolved
             .iter()

@@ -17,7 +17,7 @@
 
 在交付摘要的 `## 评审结论` 一节逐项写（每条一行）：
 
-- `- r1 <问题ID> fixed: <说明> | evidence: <复验证据引用>` —— 必须附复验证据；
+- `- r1 <问题ID> fixed: <说明> | evidence: <复验证据引用>` —— 只接受可核引用：`artifact:<id>`（本轮产物，delivery::status 通过）或 `case:<id>`（已登记 verification case 的所属产物通过）；引用不存在、非本轮产物、未通过、已过期、跨轮复用都不解除；
 - `- r1 <问题ID> to_decision: <card_id>` —— 未解决前不解除相关阻断；
 - `- r1 <问题ID> rebutted: <理由>` —— 需独立复核或人裁定，不能仅凭填写解除。
 
