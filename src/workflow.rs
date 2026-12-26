@@ -455,12 +455,12 @@ pub fn checkpoint(
     save_task(workspace, &task, operation_id, "保存阶段检查点")?;
     resume(workspace, id)
 }
-/// 修改范围后重新核对上下文，旧结果保留到历史。
 pub fn revise(
     workspace: &Workspace,
     id: &str,
     expected_revision: u64,
     contract: TaskContract,
+    basis: Option<&str>,
     operation_id: &str,
 ) -> StudioResult<serde_json::Value> {
     validate_contract(&contract)?;
@@ -471,6 +471,7 @@ pub fn revise(
     memory::dependency_digests(&memory::records(workspace)?, &contract.context_refs)?;
     task.contract_basis.push(serde_json::json!({
         "kind": "revise", "revision": task.revision,
+        "basis": basis.unwrap_or(""),
         "previous": task.contract, "next": contract
     }));
     task.contract = contract;

@@ -110,6 +110,9 @@ pub struct ReviseInput {
     pub id: String,
     pub task_revision: u64,
     pub contract: TaskContract,
+    /// v5.2 DSH-05c：范围变更依据（用户认可的原话/决定）；缺省视为未提供依据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

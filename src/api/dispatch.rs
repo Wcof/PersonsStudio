@@ -368,6 +368,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                     &input.id,
                     input.task_revision,
                     input.contract,
+                    input.basis.as_deref(),
                     operation,
                 )
             },

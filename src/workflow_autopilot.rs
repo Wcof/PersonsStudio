@@ -55,6 +55,33 @@ pub fn pending_answer_scope(
     Ok((blocking, unverified))
 }
 
+/// v5.2 DSH-05c：初始契约的承诺项被 task_revise 删去且没有任何 revise 带依据 → 静默缩范围的信号。
+pub fn scope_removed_without_basis(task: &Task) -> Vec<String> {
+    let Some(initial) = task.contract_basis.first() else {
+        return Vec::new();
+    };
+    let Some(initial_acceptance) = initial.get("acceptance").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let removed: Vec<String> = initial_acceptance
+        .iter()
+        .filter_map(|item| item.as_str())
+        .filter(|item| !task.contract.acceptance.iter().any(|now| now == item))
+        .map(str::to_owned)
+        .collect();
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let has_basis = task.contract_basis.iter().skip(1).any(|entry| {
+        entry.get("kind").and_then(|v| v.as_str()) == Some("revise")
+            && entry
+                .get("basis")
+                .and_then(|v| v.as_str())
+                .is_some_and(|text| !text.trim().is_empty())
+    });
+    if has_basis { Vec::new() } else { removed }
+}
+
 /// 自主交付收尾关卡。普通任务（autopilot=false）与旧任务保持原行为。
 pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
     if !task.contract.autopilot {
@@ -93,6 +120,14 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
             "AUTOPILOT_ANSWERS_UNAPPLIED",
             blocking.join("、"),
             "本轮相关已答卡尚未回写 applied_at / applied_note；按 change_impact 返工并复验后再 task_finish",
+        ));
+    }
+    let removed = scope_removed_without_basis(task);
+    if !removed.is_empty() {
+        return Err(StudioError::new(
+            "AUTOPILOT_SCOPE_SHRUNK",
+            removed.join("、"),
+            "初始契约的承诺项被 task_revise 删去，且没有带依据（basis）的 revise 记录；已承诺项不能静默移出本期",
         ));
     }
     // v5.2 DSH-06：06 起强制核对本轮有效评审与重大问题的作者处置。
@@ -143,6 +178,7 @@ pub fn resume_view(workspace: &Workspace, task: &Task) -> Option<serde_json::Val
         "report_path": path,
         "pending_answers": blocking,
         "unverified_answers": unverified,
+        "scope_removed_without_basis": scope_removed_without_basis(task),
         "review": crate::workflow_review::view(workspace, task),
     }))
 }

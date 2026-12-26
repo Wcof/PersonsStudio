@@ -8898,3 +8898,55 @@ fn v52_07_retro_record_binds_own_source_time_and_dedupes() {
     );
     assert!(found.to_string().contains("积分纠正"));
 }
+
+#[test]
+fn v52_05c_scope_shrink_requires_basis() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source(
+            "user",
+            "user_statement",
+            "用户要求 orders 页面显示正确",
+        )],
+        vec![],
+    );
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-5d");
+    c["acceptance"] = json!(["orders 页面显示正确"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-05d-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-5d","run_id":"run-5d"},"input":{"id":"auto-5d","contract":c.clone()}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-5d"}))["task"].clone(),
+    )
+    .unwrap();
+    assert!(pm_studio::workflow_autopilot::scope_removed_without_basis(&task).is_empty());
+    // task_revise 无依据地删去初始承诺 → scope_removed_without_basis 报出
+    let mut shrunk = c.clone();
+    shrunk["acceptance"] = json!(["另一个验收"]);
+    let rev = project.call("task_resume", json!({"id":"auto-5d"}))["task"]["revision"]
+        .as_u64()
+        .unwrap();
+    api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05d-revise","expected_revision":project.revision(),"input":{"id":"auto-5d","task_revision":rev,"contract":shrunk}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-5d"}))["task"].clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        pm_studio::workflow_autopilot::scope_removed_without_basis(&task),
+        vec!["orders 页面显示正确".to_string()]
+    );
+    // 带依据的 revise → 不再报
+    let rev = project.call("task_resume", json!({"id":"auto-5d"}))["task"]["revision"]
+        .as_u64()
+        .unwrap();
+    api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05d-revise2","expected_revision":project.revision(),"input":{"id":"auto-5d","task_revision":rev,"contract":shrunk,"basis":"用户同意把该承诺延期到二期"}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-5d"}))["task"].clone(),
+    )
+    .unwrap();
+    assert!(pm_studio::workflow_autopilot::scope_removed_without_basis(&task).is_empty());
+    assert_eq!(
+        project.call("task_resume", json!({"id":"auto-5d"}))["autopilot"]["scope_removed_without_basis"],
+        json!([])
+    );
+}

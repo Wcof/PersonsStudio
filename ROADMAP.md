@@ -43,6 +43,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 13:05 v5.2 05c 范围对账基础：TaskReviseInput 可带 basis（写入 contract_basis revise 记录）；workflow_autopilot::scope_removed_without_basis 检测初始契约承诺被 task_revise 无依据删去（AUTOPILOT_SCOPE_SHRUNK 关卡 + task_resume.autopilot.scope_removed_without_basis）；新增 rust 测试。仍缺：功能清单承诺逐项映射。
 - 2026-12-26 12:20 v5.2 07 次版（部分）：修 `retro_record` 引用库存首项与固定日期缺陷 —— source 为本次用户反馈（user_statement，captured_at=epoch_ms），稳定 id 去重（同文重复提交 exists=true 不改修订），status=proposed 候选（已保存≠已采用），DerivedFrom 关系 + source_refs；复盘 UI 文案改为候选口径。仍缺：按功能/规则的稳定关联检索、替代撤销与四态追踪。
 - 2026-12-26 12:05 v5.2 08 次版：launch.mjs 改记 `.pm-studio/launches/<launch_id>.json`（不再写 .pm-studio/runs 污染业务修订）；要求 `trusted:true`、占位符只许 {root}/{prompt}、author 原子互斥锁 author.lock（死锁回收→LAUNCHER_BUSY）、running→终态记录（succeeded/failed/timeout）、limits.max_minutes 限时；新增 setup Rust 测试（缺配置/未信任/成功/非零/超时/活锁/死锁恢复）。
 - 2026-12-26 11:25 v5.2 06 次版：新增 src/workflow_review.rs（评审原件 artifacts/reviews/<run_id>-r<n>.md 轮次读取、越权作废、作者处置状态机，两轮上限 → AUTOPILOT_REVIEW_ESCALATED）并接入 finish_gates；review-report 校验补 run_id/round/category/severity 与 scope_violation；REVIEW_IMMUTABLE 历史原件不可覆盖（dispatch 校验）；评审结论按 `- r1 <ID> fixed: … | evidence: …` / to_decision / rebutted 解析；新增 06 Rust 测试。
@@ -99,6 +100,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-26 13:05 v5.2 05c 范围对账验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 194 项通过（studio 新增 v52_05c_scope_shrink_requires_basis）；`node scripts/check_architecture_guard.mjs` PASS（workflow.rs 942≤943）。
 - 2026-12-26 12:20 v5.2 07 次版验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 193 项通过（studio 新增 v52_07 1 项）；相关浏览器用例（retro record into context_search）通过；guard PASS。
 - 2026-12-26 12:05 v5.2 08 次版验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 192 项通过（setup 新增 v52_08_launcher 1 项）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 11:25 v5.2 05c/06 验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 191 项通过（studio 123，新增 2）；`node scripts/check_architecture_guard.mjs` PASS（33 browser assets、16 ratchet、6 L1）；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 83 项全量 82/83（既有 v4.9 流程 Tab flake，单独重试 2 次通过）；Python V1 35 项通过；SKILL+workflow 14,704 B。
