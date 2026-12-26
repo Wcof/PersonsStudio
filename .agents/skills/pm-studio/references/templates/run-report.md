@@ -2,6 +2,7 @@
 doc_type: run-report
 template: run-report
 run_id: <本期 run id>
+task_id: <本期 task id>
 status: 待评审
 ---
 # 交付报告

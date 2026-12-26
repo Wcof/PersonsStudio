@@ -3130,6 +3130,7 @@ fn portable_skill_references_resolve_inside_distribution() {
                         root.join("scripts/verify-browser.mjs"),
                         root.join("scripts/verify-editability.mjs"),
                         root.join("scripts/capture-snapshot.mjs"),
+                        root.join("scripts/launch.mjs"),
                         root.join("scripts/request-example.py"),
                     ]
                     .contains(&path)
@@ -8606,4 +8607,246 @@ fn v52_05b_run_report_template_and_validation() {
     )
     .unwrap();
     assert!(setup.contains("references/templates/run-report.md"));
+}
+
+fn v52_05c_run_report(run_id: &str, task_id: &str, conclusion: &str) -> String {
+    format!(
+        "---\ndoc_type: run-report\ntemplate: run-report\nrun_id: {run_id}\ntask_id: {task_id}\nstatus: 待评审\n---\n# 交付报告\n\n## 本轮结论\n{conclusion}\n\n## 交付物清单\n- 首页\n\n## 待你拍板\n- 无\n\n## 不确定清单\n- 无\n\n## 评审结论\n待评审\n\n## 自检结果\n- 通过\n"
+    )
+}
+
+fn v52_05c_finish_gate_code(root: &Path, task: &pm_studio::workflow::Task) -> Option<String> {
+    let ws = Workspace::open(root).unwrap();
+    pm_studio::workflow_autopilot::finish_gates(&ws, task)
+        .err()
+        .map(|e| e.code.to_string())
+}
+
+#[test]
+fn v52_05c_autopilot_finish_gate_path_linkage_and_scoped_pending_answers() {
+    let mut project = Project::new();
+    project.changes(
+        vec![
+            source("user", "user_statement", "用户要求 orders 页面显示正确"),
+            v51_decision_card_record("v52-05c-related", "L2"),
+            v51_decision_card_record("v52-05c-unrelated", "L2"),
+        ],
+        vec![],
+    );
+    // 两张卡都被人类改选 → needs_apply。related 的 impact_scope 命中本轮验收文本里的 orders。
+    let mut unrelated =
+        project.call("context_read", json!({"id":"v52-05c-unrelated"}))["record"].clone();
+    unrelated["decision_card"]["impact_scope"] = json!({"pages":["billing"],"rules":["R99"]});
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05c-scope","expected_revision":project.revision(),"reason":"改无关卡作用域","records":[unrelated],"artifacts":[],"auto_apply":true})).unwrap();
+    pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-05c-related",
+        "answer",
+        Some("B"),
+        None,
+    )
+    .unwrap();
+    pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-05c-unrelated",
+        "answer",
+        Some("B"),
+        None,
+    )
+    .unwrap();
+
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-5c");
+    c["acceptance"] = json!(["orders 页面显示正确"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-05c-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-5c","run_id":"run-5c"},"input":{"id":"auto-5c","contract":c}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-5c"}))["task"].clone(),
+    )
+    .unwrap();
+
+    // 报告缺失
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REPORT_MISSING")
+    );
+
+    // 旧路径 data_root/deliveries 不再受理（公开入口 PATH_REJECTED）
+    let old = v52_05c_run_report("run-5c", "auto-5c", "完成");
+    let old_err = api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05c-oldpath","expected_revision":project.revision(),"reason":"旧路径","records":[],"artifacts":[{"path":"product/pm/deliveries/run-5c.md","content":old}],"auto_apply":true})).unwrap_err();
+    assert_eq!(old_err.code, "PATH_REJECTED");
+
+    // run_id 与文件名不符 → AUTOPILOT_REPORT_INVALID
+    let mismatched = v52_05c_run_report("other", "auto-5c", "完成");
+    let err = api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05c-badrun","expected_revision":project.revision(),"reason":"错轮报告","records":[],"artifacts":[{"path":"product/pm/artifacts/deliveries/run-5c.md","content":mismatched}],"auto_apply":true})).unwrap_err();
+    assert_eq!(err.code, "AUTOPILOT_REPORT_INVALID");
+
+    // 合法报告写入 artifacts/deliveries/<run_id>.md 成功
+    let report_path = "product/pm/artifacts/deliveries/run-5c.md";
+    let report = v52_05c_run_report("run-5c", "auto-5c", "完成 orders 页面");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05c-report","expected_revision":project.revision(),"reason":"写本轮 run-report","records":[],"artifacts":[{"path":report_path,"content":report}],"auto_apply":true})).unwrap();
+
+    // 相关卡尚未回写 → 阻断；无关卡只列待核实，不阻断
+    let (blocking, unverified) = {
+        let ws = Workspace::open(project.root()).unwrap();
+        pm_studio::workflow_autopilot::pending_answer_scope(&ws, &task).unwrap()
+    };
+    assert_eq!(blocking, vec!["v52-05c-related".to_string()]);
+    assert!(unverified.contains(&"v52-05c-unrelated".to_string()));
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        let err = pm_studio::workflow_autopilot::finish_gates(&ws, &task).unwrap_err();
+        assert_eq!(err.code, "AUTOPILOT_ANSWERS_UNAPPLIED");
+        assert!(err.message.contains("v52-05c-related"));
+        assert!(!err.message.contains("v52-05c-unrelated"));
+    }
+
+    // task_resume 给出同一结论
+    let resumed = project.call("task_resume", json!({"id":"auto-5c"}));
+    assert_eq!(resumed["autopilot"]["report"], "ok");
+    assert_eq!(
+        resumed["autopilot"]["pending_answers"],
+        json!(["v52-05c-related"])
+    );
+    assert!(
+        resumed["autopilot"]["unverified_answers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("v52-05c-unrelated"))
+    );
+
+    // 回写 applied_at 后放行（无关卡仍未处理，但不阻断本轮）
+    let mut applied =
+        project.call("context_read", json!({"id":"v52-05c-related"}))["record"].clone();
+    applied["decision_card"]["applied_at"] = json!(1_700_000_000_000u64);
+    applied["decision_card"]["applied_note"] = json!("已按改选更新 orders 页面与规则 R12");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05c-applied","expected_revision":project.revision(),"reason":"回写本轮相关卡","records":[applied],"artifacts":[],"auto_apply":true})).unwrap();
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REVIEW_MISSING")
+    );
+
+    // task_id 不符 → 校验失败
+    let wrong_task = v52_05c_run_report("run-5c", "another-task", "完成");
+    assert!(
+        pm_studio::doc::run_report::validate_run_report_for(&wrong_task, "run-5c", Some("auto-5c"))
+            .iter()
+            .any(|issue| issue.contains("task_id"))
+    );
+    assert!(
+        pm_studio::doc::run_report::validate_run_report_for(&report, "run-5c", Some("auto-5c"))
+            .is_empty()
+    );
+}
+
+fn v52_06_review(round: u32, issue: &str) -> String {
+    format!(
+        "---\ndoc_type: review-report\ntemplate: review-report\nrun_id: run-6\nround: {round}\n---\n# 独立评审报告\n\n## 评审范围与版本\n- 已审来源与业务版本：run-6 第 1 版\n\n## 关键预期与反例\n- 重复撤销只退一次\n\n## 问题\n{issue}\n\n## 已审范围、限制与结果\n- 已审订单页，无其他限制\n"
+    )
+}
+
+#[test]
+fn v52_06_review_gate_rounds_dispositions_and_immutability() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source(
+            "user",
+            "user_statement",
+            "用户要求 orders 页面显示正确",
+        )],
+        vec![],
+    );
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-6");
+    c["acceptance"] = json!(["orders 页面显示正确"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-06-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-6","run_id":"run-6"},"input":{"id":"auto-6","contract":c}})).unwrap();
+    let task: pm_studio::workflow::Task =
+        serde_json::from_value(project.call("task_resume", json!({"id":"auto-6"}))["task"].clone())
+            .unwrap();
+    let report_path = "product/pm/artifacts/deliveries/run-6.md";
+    let report = v52_05c_run_report("run-6", "auto-6", "完成 orders 页面");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-report","expected_revision":project.revision(),"reason":"写 run-6 报告","records":[],"artifacts":[{"path":report_path,"content":report}],"auto_apply":true})).unwrap();
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REVIEW_MISSING")
+    );
+
+    // 无效评审原件（无 template）→ changes_prepare 拒绝
+    let bad = "# 独立评审报告\n\n## 评审范围与版本\n- x\n\n## 关键预期与反例\n- x\n\n## 问题\n- 无发现\n\n## 已审范围、限制与结果\n- x\n";
+    let err = api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-badreview","expected_revision":project.revision(),"reason":"坏评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-6-r1.md","content":bad}],"auto_apply":true})).unwrap_err();
+    assert_eq!(err.code, "AUTOPILOT_REVIEW_INVALID");
+
+    // 第 1 轮原件：一个 blocker 问题
+    let review_path = "product/pm/artifacts/reviews/run-6-r1.md";
+    let review1 = v52_06_review(
+        1,
+        "- R1 | wrong_judgment | blocker | 订单页 | 复现：重复撤销多退一笔",
+    );
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-review1","expected_revision":project.revision(),"reason":"提交 r1 评审原件","records":[],"artifacts":[{"path":review_path,"content":review1}],"auto_apply":true})).unwrap();
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REVIEW_UNRESOLVED")
+    );
+
+    // 历史原件不可覆盖
+    let tampered = review1.replace("重复撤销多退一笔", "无问题");
+    let err = api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-tamper","expected_revision":project.revision(),"reason":"作者篡改原件","records":[],"artifacts":[{"path":review_path,"content":tampered}],"auto_apply":true})).unwrap_err();
+    assert_eq!(err.code, "REVIEW_IMMUTABLE");
+
+    // 作者在 run-report 评审结论一节回写 fixed + evidence → 放行
+    let fixed_report = report.replace(
+        "## 评审结论\n待评审",
+        "## 评审结论\n- r1 R1 fixed: 已修复重复入账 | evidence: case:dup-refund",
+    );
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-fixed","expected_revision":project.revision(),"reason":"回写作者处置","records":[],"artifacts":[{"path":report_path,"content":fixed_report}],"auto_apply":true})).unwrap();
+    assert_eq!(v52_05c_finish_gate_code(project.root(), &task), None);
+
+    // fixed 无复验证据 → 仍未解除
+    let fixed_no_evidence =
+        report.replace("## 评审结论\n待评审", "## 评审结论\n- r1 R1 fixed: 已修复");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-fixed-noev","expected_revision":project.revision(),"reason":"回写无证据处置","records":[],"artifacts":[{"path":report_path,"content":fixed_no_evidence}],"auto_apply":true})).unwrap();
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REVIEW_UNRESOLVED")
+    );
+
+    // rebutted 不能自行解除
+    let rebutted = report.replace(
+        "## 评审结论\n待评审",
+        "## 评审结论\n- r1 R1 rebutted: 我认为不是问题",
+    );
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-rebut","expected_revision":project.revision(),"reason":"作者反驳","records":[],"artifacts":[{"path":report_path,"content":rebutted}],"auto_apply":true})).unwrap();
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REVIEW_UNRESOLVED")
+    );
+
+    // 第 2 轮仍 unresolved → 升级给人（两轮上限）
+    let review2 = v52_06_review(2, "- R1 | wrong_judgment | blocker | 订单页 | 仍未修复");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-review2","expected_revision":project.revision(),"reason":"提交 r2 评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-6-r2.md","content":review2}],"auto_apply":true})).unwrap();
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REVIEW_ESCALATED")
+    );
+
+    // 第 3 轮被拒绝
+    let review3 = v52_06_review(3, "- R1 | wrong_judgment | blocker | 订单页 | 第三轮");
+    let err = api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-review3","expected_revision":project.revision(),"reason":"提交 r3 评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-6-r3.md","content":review3}],"auto_apply":true})).unwrap_err();
+    assert_eq!(err.code, "AUTOPILOT_REVIEW_INVALID");
+
+    // 越权报告作废
+    let violated = review1.replace("round: 1\n---", "round: 1\nscope_violation: true\n---");
+    assert!(
+        pm_studio::doc::review_report::validate_review_report_for(&violated, "run-6", Some(1))
+            .iter()
+            .any(|issue| issue.contains("scope_violation"))
+    );
+    // 处置解析
+    let d = pm_studio::doc::review_report::parse_dispositions(
+        "## 评审结论\n- r1 R1 fixed: 好 | evidence: a,b\n",
+    );
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].kind, "fixed");
+    assert_eq!(d[0].evidence, vec!["a".to_string(), "b".to_string()]);
 }

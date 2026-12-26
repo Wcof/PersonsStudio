@@ -43,6 +43,8 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 11:25 v5.2 06 次版：新增 src/workflow_review.rs（评审原件 artifacts/reviews/<run_id>-r<n>.md 轮次读取、越权作废、作者处置状态机，两轮上限 → AUTOPILOT_REVIEW_ESCALATED）并接入 finish_gates；review-report 校验补 run_id/round/category/severity 与 scope_violation；REVIEW_IMMUTABLE 历史原件不可覆盖（dispatch 校验）；评审结论按 `- r1 <ID> fixed: … | evidence: …` / to_decision / rebutted 解析；新增 06 Rust 测试。
+- 2026-12-26 11:15 v5.2 05c 次版：run-report 改到执行方案规定 `<data>/artifacts/deliveries/<run_id>.md`（旧 data_root/deliveries → PATH_REJECTED）；validate_run_report_for 核 run_id/task_id；finish_gates 仅阻断本轮相关 needs_apply 卡（context_refs / impact_scope 对照，unverified 另列）；completion_issues 与 task_resume.autopilot 同口径；修复 08 首版遗留 portable_skill 白名单缺 launch.mjs。
 - 2026-12-26 10:45 v5.2 07 首版：autopilot.md 增「纠正记录复用」边界（真实依据/对象绑定/替代关系与四态）。相关存储与检索实现仍待接。
 - 2026-12-26 10:40 v5.2 08 hosts.md 补最小启动器说明；08 真实宿主能力仍待实测。
 - 2026-12-26 10:30 v5.2 08 首版：新增 scripts/launch.mjs（launcher 配置显式选择、argv 数组无 shell、{root}/{prompt} 替换、限时、.pm-studio/runs/launch-*.json 记录并 setup 登记）；task_list 跳过 launch JSON 不再把其当 Task；真实宿主能力/互斥锁/越权判定仍待补。
@@ -95,6 +97,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-26 11:25 v5.2 05c/06 验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 191 项通过（studio 123，新增 2）；`node scripts/check_architecture_guard.mjs` PASS（33 browser assets、16 ratchet、6 L1）；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 83 项全量 82/83（既有 v4.9 流程 Tab flake，单独重试 2 次通过）；Python V1 35 项通过；SKILL+workflow 14,704 B。
 - 2026-12-25 23:05 v5.2 DSH 03 验证：`cargo fmt --check`/`cargo check --locked`/`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 187 项通过（studio +1）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` **82/82 通过**；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 22:52 v5.2 DSH 02 验证：`cargo fmt --check`/`cargo check --locked`/`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 186 项通过（studio +2）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 82 项，全量 81/82（既有 `v4.9 流程 Tab` flake，单独重试 3 次通过）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。
 - 2026-12-25 22:45 v5.2 DSH 01 验证：`cargo fmt --check`、`cargo check --locked`、`cargo clippy --locked --all-targets -- -D warnings` 退出码 0；`cargo test --locked -- --test-threads=1` 184 项通过（studio +4）；`node scripts/check_architecture_guard.mjs` PASS；`node --test tests/project_studio.mjs tests/project_studio_views.mjs tests/workbench.mjs` 79 项，全量首次 78/79（既有 `v4.9 流程 Tab` 计时 flake，单独重试两次通过）；Python V1 35 项通过；`wc -c` 14,638 B；Core 10 7,471 B / Full 41 26,880 B 不变。

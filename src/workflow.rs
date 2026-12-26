@@ -2,7 +2,7 @@
 use crate::{
     contracts::{ChangeSet, FileChange, StudioError, StudioResult, validate_id},
     knowledge::{self, Assessment},
-    memory,
+    memory, workflow_autopilot,
     workspace::Workspace,
 };
 use rmcp::schemars;
@@ -141,30 +141,32 @@ pub struct Task {
     pub contract_basis: Vec<serde_json::Value>,
 }
 pub(crate) fn completion_issues(workspace: &Workspace, task: &Task) -> Vec<String> {
-    if task.status == TaskStatus::Completed {
-        validate_delivery(workspace, task)
-            .err()
-            .map(|error| error.to_string())
-            .into_iter()
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
+    if task.status != TaskStatus::Completed {
+        return Vec::new();
     }
+    let mut issues: Vec<String> = validate_delivery(workspace, task)
+        .err()
+        .map(|error| error.to_string())
+        .into_iter()
+        .collect();
+    issues.extend(workflow_autopilot::completion_issues(workspace, task));
+    issues
 }
 fn completion_issues_with_statuses(
     workspace: &Workspace,
     task: &Task,
     statuses: &BTreeMap<String, StudioResult<serde_json::Value>>,
 ) -> Vec<String> {
-    if task.status == TaskStatus::Completed {
-        validate_delivery_with_statuses(workspace, task, statuses)
-            .err()
-            .map(|error| error.to_string())
-            .into_iter()
-            .collect()
-    } else {
-        Vec::new()
+    if task.status != TaskStatus::Completed {
+        return Vec::new();
     }
+    let mut issues: Vec<String> = validate_delivery_with_statuses(workspace, task, statuses)
+        .err()
+        .map(|error| error.to_string())
+        .into_iter()
+        .collect();
+    issues.extend(workflow_autopilot::completion_issues(workspace, task));
+    issues
 }
 /// 每次接续返回当前任务及失效依据，宿主根据材料继续执行。
 pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value> {
@@ -196,6 +198,7 @@ pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value
         "delivery_status":delivery_status,
         "unverified_artifacts":unverified, "rule_consumers":rule_consumers,
         "next_action":next_action(&task, !stale.is_empty() || !completion_issues.is_empty()),
+        "autopilot":workflow_autopilot::resume_view(workspace, &task),
         "project_revision":workspace.snapshot()?.revision
     }))
 }

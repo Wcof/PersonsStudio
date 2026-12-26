@@ -85,3 +85,9 @@
 - 复盘/纠正必须绑定真实反馈、作答或失败用例、对象、版本与实际日期；无依据先列为候选，不能替用户采纳；旧记录仍可读，不批量改写旧来源。
 - 功能纠正绑定对象、规则与反例；项目偏好限定范围与例外（删除按钮不等于全项目取消功能）。后续无关修改不得恢复删除项，有语义冲突再问。
 - 取回按本轮功能、规则、依赖/替代关系走，关键词只做补充发现；更名沿稳定关系，不靠文本相似合并不同业务。区分「已保存、已命中、已采用、已复验」；只做项目内复用，不自动写个人库。
+
+## 自主交付收尾（v5.2 DSH-05b / 05c）
+
+- 交付摘要固定写在 `<data>/artifacts/deliveries/<run_id>.md`，frontmatter 含 `template: run-report`、`run_id`（与文件名、合同一致）与 `task_id`（与本任务一致），正文六节齐全。经 `changes_prepare.artifacts` 走同一 M1 事务。旧轮或路径不符的摘要不能冒用（`AUTOPILOT_REPORT_INVALID`）。
+- `contract.autopilot=true` 的任务在 `task_finish` 前必须同时满足：本轮范围与交付物可核；本轮相关的已答卡已回写 `applied_at` / `applied_note` 并复验；同轮 run-report 存在且结构与关联有效；已登记检查绑定当前内容与验证契约；本轮有效评审与重大问题处置通过。
+- 失败码：`AUTOPILOT_IDENTITY_REQUIRED`、`AUTOPILOT_REPORT_MISSING`、`AUTOPILOT_REPORT_INVALID`、`AUTOPILOT_ANSWERS_UNAPPLIED`。`task_resume.completion_issues` 与 `hook.mjs --task` 用同一份领域结论；`task_resume.autopilot` 给出 `report`（ok/missing/invalid）、`pending_answers`（本轮相关未处理）与 `unverified_answers`（关系无法判定，列为待核实，不以全局计数阻断）。
