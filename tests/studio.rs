@@ -8950,3 +8950,46 @@ fn v52_05c_scope_shrink_requires_basis() {
         json!([])
     );
 }
+
+#[test]
+fn v52_07_linked_correction_is_retrieved_by_relation() {
+    let mut project = Project::new();
+    project.changes(
+        vec![
+            source("feature-x", "user_statement", "积分退还功能"),
+            source("other-x", "user_statement", "门店排班"),
+        ],
+        vec![],
+    );
+    let r = pm_studio::memory::retro_record_linked(
+        project.root(),
+        "积分纠正",
+        "退款回退只记一次",
+        Some("feature-x"),
+    )
+    .unwrap();
+    let retro_id = r["id"].as_str().unwrap().to_string();
+    let ws = Workspace::open(project.root()).unwrap();
+    let linked = pm_studio::memory::linked_corrections(&ws, &["feature-x".to_string()]).unwrap();
+    assert!(linked.iter().any(|hit| hit.id == retro_id));
+    assert!(
+        pm_studio::memory::linked_corrections(&ws, &["other-x".to_string()])
+            .unwrap()
+            .is_empty()
+    );
+    drop(ws);
+    // 本轮 context_refs 指向功能记录时，稳定关系把相关纠正带进 context（不靠词面）
+    let mut c = contract("discuss", "project", "model_first");
+    c["context_refs"] = json!(["feature-x"]);
+    let contract_value: pm_studio::workflow::TaskContract = serde_json::from_value(c).unwrap();
+    let ws = Workspace::open(project.root()).unwrap();
+    let started =
+        pm_studio::workflow::start(&ws, "link-7", contract_value, "v52-07-link-start").unwrap();
+    assert!(
+        started["context"]["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["id"] == retro_id)
+    );
+}

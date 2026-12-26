@@ -202,7 +202,6 @@ pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value
         "project_revision":workspace.snapshot()?.revision
     }))
 }
-/// 创建任务并真实检索内部知识，保存召回记录及摘要。
 pub fn start(
     workspace: &Workspace,
     id: &str,
@@ -220,11 +219,12 @@ pub fn start(
             "使用 task_resume 继续，或新建关联任务",
         ));
     }
-    let context = memory::retrieve(workspace, &contract.goal, 20, 20000)?;
+    let mut context = memory::retrieve(workspace, &contract.goal, 20, 20000)?;
     let mut hits: Vec<String> = context.hits.iter().map(|hit| hit.id.clone()).collect();
     hits.extend(contract.context_refs.clone());
     hits.sort();
     hits.dedup();
+    memory::attach_linked_corrections(workspace, &mut context, &mut hits)?;
     let inventory = memory::records(workspace)?;
     let inputs = memory::dependency_digests(&inventory, &hits)?;
     validate_parent(workspace, id, &contract)?;
