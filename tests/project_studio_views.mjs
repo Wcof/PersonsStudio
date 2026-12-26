@@ -237,8 +237,9 @@ test(
     await page.locator('textarea.prd-editor').press('Control+Enter');
     await page.locator('.prd-section[data-anchor="R02"].prd-has-diff').waitFor();
     await page.locator('.doc-toc-link[data-anchor="R02"].has-change').waitFor();
-    await page.locator('.prd-section[data-anchor="R02"] > .prd-diff-gutter').waitFor();
-    assert.equal(await page.locator('.prd-section[data-anchor="R02"] > .prd-diff-gutter').count(), 1);
+    await page.waitForFunction(
+      () => document.querySelectorAll('.prd-section[data-anchor="R02"] > .prd-diff-gutter').length === 1,
+    );
     assert.equal(await page.locator('.prd-contract-sync-status').innerText(), '规则契约已自动同步 · 1 条规则');
     assert.ok(JSON.stringify(JSON.parse(fs.readFileSync(path.join(root, 'pm/artifacts/prd.rules.json'), 'utf8'))).includes('R01'));
     const cartAfterPrd = await post('review_cart_read', { key: (await post('open', { path: root })).key });
