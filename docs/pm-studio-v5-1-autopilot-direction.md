@@ -142,3 +142,4 @@ WP1–WP7 只解决**单个需求内的自主交付**。要成为独当一面的
 - **v5.2 DSH 03 签收版本与证据**：签收必带阅读时 artifact/verification 摘要并核对登记+实际状态；概览复用 deliveryLabel，自评不计机器通过，截图文案/绑定按 artifact。
 - **v5.2 DSH 04 A4 前移**：新增 references/ingest.md 并入 SKILL.md 导航、setup skillFiles 登记（来源类别/定位/获取状态/同址更新）。
 - **v5.2 DSH 05a 检查点（未完成）**：TaskContract.autopilot 可选字段（默认 false 不序列化）；05b/05c 未做。
+- **v5.2 补正 09:40**：签收并发 revision、reviewStatsFor 统一、调研作答重试对齐、per-card 重试保活、accept 限无选项 L1、签收画布+canvas.json 保护、04 真实来源待验、Clippy 修复。

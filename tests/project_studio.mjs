@@ -16,6 +16,7 @@ import { layoutMermaid, parseMermaid } from '../src/studio/mermaid_lite.mjs';
 import { confidenceOf, domainOf, parseDecisionOptions, parseResearchRecord } from '../src/studio/discovery_view.mjs';
 import { normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText, parseDecisionOptions as parseDecisionOptionsFromCards } from '../src/studio/decision_cards.mjs';
 import { evidenceAsset } from '../src/studio/evidence_asset.mjs';
+import { deliveryLabel, reviewStatsFor } from '../src/studio/verify_model.mjs';
 import { createPluginEnabledCache } from '../src/studio/plugin_cache.mjs';
 import { onboardingPreviewText } from '../src/studio/onboarding_dialog.mjs';
 import { bin, repo, write, call, install, start, fixtures } from './project_studio_fixture.mjs';
@@ -1677,12 +1678,15 @@ test('v5.2 DSH 01: capture-snapshot skips signed page and refuses broken canvas'
   ], { cwd: repo, encoding: 'utf8', timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
   assert.equal(result.status, 0, result.stderr);
   const output = JSON.parse(result.stdout);
-  assert.deepEqual(output.skipped_signed, [{ route: '/', slug: 'index' }]);
+  assert.deepEqual(output.skipped_signed, [{ route: '/', slug: 'index' }, { route: '/new', slug: 'new' }]);
+  assert.equal(output.skipped_signed_canvas, true);
   assert.equal(fs.existsSync(path.join(root, 'pm/artifacts/prototype/index.html')), false);
-  const canvas = JSON.parse(fs.readFileSync(path.join(root, 'pm/artifacts/prototype/canvas.json'), 'utf8'));
-  assert.deepEqual(canvas.pages.map((entry) => entry.file), ['new.html']);
+  assert.equal(fs.existsSync(path.join(root, 'pm/artifacts/prototype/new.html')), false);
+  assert.equal(fs.existsSync(path.join(root, 'pm/artifacts/prototype/canvas.json')), false, '已签收画布整包不得被写入');
 
-  // 损坏的目标 canvas.json：不得当空白新建
+  // 去掉签收后，损坏的目标 canvas.json 仍不得当空白新建
+  fs.rmSync(path.join(root, 'pm/signoffs/signed.json'));
+  fs.mkdirSync(path.join(root, 'pm/artifacts/prototype'), { recursive: true });
   fs.writeFileSync(path.join(root, 'pm/artifacts/prototype/canvas.json'), '{broken json');
   const broken = spawnSync(process.execPath, [
     script, '--root', root, '--url', 'http://127.0.0.1:9/', '--routes', '/new',
@@ -1726,4 +1730,21 @@ test('v5.2 DSH 02: L1 accept is acknowledgement not a cart rework trigger', () =
   });
   assert.equal(rework.diverged, true);
   assert.equal(rework.needsApply, true);
+});
+
+
+test('v5.2 03 补正: 逐项打回/待复核的统计与验收页同口径', () => {
+  const artifact = {
+    reports: [{ check: 'visual', trust_tier: 'ai_self_review' }], rules: [{ id: 'R01' }],
+    progress: { state: 'verified' }, human_signoff: { stale: false, overall: null, items: [] },
+  };
+  const stats = reviewStatsFor([artifact]);
+  assert.deepEqual({ pending: stats.pending, rejected: stats.rejected, approved: stats.approved, total: stats.total }, { pending: 2, rejected: 0, approved: 0, total: 2 });
+  assert.equal(deliveryLabel([artifact], stats), '待人工签收');
+  const rejected = { ...artifact, human_signoff: { stale: false, overall: null, items: [{ scope: 'check:visual', decision: 'rejected', stale: false }] } };
+  assert.equal(reviewStatsFor([rejected]).rejected, 1);
+  assert.equal(deliveryLabel([rejected], reviewStatsFor([rejected])), '有打回待修改');
+  const half = { ...artifact, human_signoff: { stale: false, overall: { decision: 'approved', stale: false }, items: [{ scope: 'check:visual', decision: 'approved', stale: false }] } };
+  assert.equal(reviewStatsFor([half]).pending, 1);
+  assert.equal(deliveryLabel([half], reviewStatsFor([half])), '人工已签收 · 待逐项复核');
 });

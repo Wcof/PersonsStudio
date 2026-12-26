@@ -5200,7 +5200,7 @@ fn v47_change_tier_ui_local_delivers_without_research_and_full_delivery_stays_st
     let legacy: TaskContract =
         serde_json::from_value(contract("discuss", "project", "model_first")).unwrap();
     assert_eq!(legacy.change_tier, ChangeTier::FullDelivery);
-    assert_eq!(legacy.autopilot, false);
+    assert!(!legacy.autopilot);
     assert!(
         serde_json::to_value(&legacy)
             .unwrap()
@@ -8366,6 +8366,35 @@ fn v52_02_l1_accept_is_acknowledgement_not_divergence() {
     .unwrap();
     assert_eq!(custom["diverged_from_proceeded"], true);
     assert_eq!(custom["decision_card"]["applied_at"], Value::Null);
+    // accept 特殊处理只限「无选项 L1 认可」：有选项 L1 把 accept 当选项仍按改选处理
+    let mut optioned = v51_decision_card_record("v52-02-l1-option-accept", "L1");
+    {
+        let card = optioned["decision_card"].as_object_mut().unwrap();
+        card.insert(
+            "options".into(),
+            json!([{"id": "accept", "label": "接受"}, {"id": "B", "label": "B"}]),
+        );
+        card.insert("recommended".into(), json!("accept"));
+        card.insert("proceeded_with".into(), json!("B"));
+    }
+    project.changes(vec![optioned], vec![]);
+    let optioned = pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-02-l1-option-accept",
+        "answer",
+        Some("accept"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(optioned["diverged_from_proceeded"], true);
+    let after = project.call("project_open", json!({}))["summary"]["decisions"].clone();
+    assert!(
+        after["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "v52-02-l1-option-accept" && item["needs_apply"] == true)
+    );
 }
 
 #[test]

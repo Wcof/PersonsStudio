@@ -96,6 +96,10 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
     }
 
     let workspace = Workspace::open(root)?;
+    // v5.2 DSH 03 补正：在任何读取/证据校验前取得的修订就是提交修订。若阅读后
+    // 有并发写入，Workspace::commit 的 expected_revision 校验会拒绝旧请求，不能
+    // 在底部重新取一个新 revision 把旧内容重交。
+    let revision = workspace.snapshot()?.revision;
     let manifest = crate::delivery::read_manifest(&workspace, &input.artifact_id)?;
     let expected_artifact = input
         .expected_artifact_digest
@@ -132,7 +136,10 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
     // 只做摘要比对（旧项目和最小夹具不被追溯阻断）。
     if !manifest.verification_digest.is_empty() {
         let current = crate::delivery::status(&workspace, &input.artifact_id)?;
-        if current["current"].as_bool() != Some(true) {
+        let verification_issues = current["verification_issues"]
+            .as_array()
+            .is_some_and(|issues| !issues.is_empty());
+        if current["current"].as_bool() != Some(true) || verification_issues {
             return Err(StudioError::new(
                 "SIGNOFF_VERSION_CONFLICT",
                 input.artifact_id.clone(),
@@ -178,7 +185,6 @@ pub fn apply(root: &std::path::Path, input: &SignoffInput) -> StudioResult<Value
     record["updated_at"] = json!(at);
 
     let content = serde_json::to_string_pretty(&record)? + "\n";
-    let revision = workspace.snapshot()?.revision;
     let change = ChangeSet {
         operation_id: format!(
             "artifact-signoff-{}",

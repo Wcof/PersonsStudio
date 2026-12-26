@@ -3,7 +3,7 @@
 import { api } from './client.mjs';
 import { el, box, btn, small, chip, label, markdown } from './elements.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
-import { confidenceOf, parseDecisionOptions, normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText } from './decision_cards.mjs';
+import { confidenceOf, parseDecisionOptions, normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText, answerCartItemId } from './decision_cards.mjs';
 export { confidenceOf, parseDecisionOptions } from './decision_cards.mjs';
 
 const UI_DOMAIN_PATTERN = /design\s*system|ant\s*design|carbon|组件规范|样式|配色|\btoken\b|\bui\b|布局/i;
@@ -226,6 +226,19 @@ export function discoveryView(data, options = {}) {
   let alternativeFor = null;
   let alternativeText = '';
   const openedFootnotes = new Set();
+  const PENDING_KEY = 'pm-studio-answer-enqueue:' + data.key;
+  let pendingEnqueues = {};
+  try {
+    const stored = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+    if (stored && typeof stored === 'object') pendingEnqueues = typeof stored.recordId === 'string' ? { [stored.recordId]: stored } : stored;
+  } catch { pendingEnqueues = {}; }
+  if (Object.keys(pendingEnqueues).length) notice = '已记录你的选择，加入变更篮失败';
+  function savePendingEnqueues(value) {
+    pendingEnqueues = value;
+    try { if (Object.keys(value).length) localStorage.setItem(PENDING_KEY, JSON.stringify(value)); else localStorage.removeItem(PENDING_KEY); } catch {}
+  }
+  function setPending(value) { savePendingEnqueues({ ...pendingEnqueues, [value.recordId]: value }); }
+  function clearPending(recordId) { const next = { ...pendingEnqueues }; delete next[recordId]; savePendingEnqueues(next); }
 
   function assetUrl(record, asset) {
     const filename = String(asset).split('/').pop();
@@ -464,23 +477,41 @@ export function discoveryView(data, options = {}) {
     });
   }
 
+  function answerEnqueuePayload(record, entry, chosenId, note, answeredAt, itemId) {
+    return {
+      key: data.key, id: itemId, kind: 'decision_choice', title: '已拍板：' + entry.question,
+      summary: note || entry.rationale || entry.question, record_id: record.id, source_ref: record.id,
+      choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
+      meta: { answer_version: answeredAt, operation_id: itemId },
+    };
+  }
+
   async function answerStructured(record, chosenId, note) {
     if (busy) return;
     busy = true;
     try {
       const entry = normalizeDecisionEntry({ record });
-      await api('record_decide', { key: data.key, id: record.id, decision: 'answer', answer: chosenId, rationale: note });
-      if (shouldEnqueueCartOnAnswer(entry, chosenId)) {
+      const decided = await api('record_decide', { key: data.key, id: record.id, decision: 'answer', answer: chosenId, rationale: note });
+      const enqueue = shouldEnqueueCartOnAnswer(entry, chosenId);
+      if (enqueue) {
+        const answeredAt = decided?.decision_card?.answered_at ?? null;
+        const itemId = answerCartItemId(record.id, chosenId, answeredAt);
+        setPending({ recordId: record.id, question: entry.question, chosenId, note: note || '',
+          answeredAt, itemId, proceededWith: entry.proceededWith || '', impactScope: entry.impactScope || {},
+          rationale: entry.rationale || '' });
         try {
-          await api('review_cart_add', {
-            key: data.key, kind: 'decision_choice', title: '已拍板：' + entry.question,
-            summary: note || entry.rationale || entry.question, record_id: record.id, source_ref: record.id,
-            choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
-          });
+          await api('review_cart_add', answerEnqueuePayload(record, entry, chosenId, note, answeredAt, itemId));
+          clearPending(record.id);
           announce();
-        } catch {}
+        } catch (e) {
+          notice = '已记录你的选择，加入变更篮失败';
+          error = '';
+          draw();
+          busy = false;
+          return;
+        }
       }
-      notice = shouldEnqueueCartOnAnswer(entry, chosenId) ? '已记下你的选择，并自动加入变更篮' : '已记下你的选择';
+      notice = enqueue ? '已记下你的选择，并自动加入变更篮' : '已记下你的选择';
       await reload(notice);
     } catch (e) {
       error = e.message;
@@ -488,6 +519,38 @@ export function discoveryView(data, options = {}) {
     } finally {
       busy = false;
     }
+  }
+
+  async function retryPendingEnqueue(recordId = Object.keys(pendingEnqueues)[0]) {
+    const pending = pendingEnqueues[recordId];
+    if (busy || !pending) return;
+    busy = true;
+    try {
+      let latest;
+      try { latest = await api('refresh', { key: data.key }); } catch (e) {
+        error = '刷新失败，已保留你的选择，请稍后重试';
+        draw();
+        busy = false;
+        return;
+      }
+      const wrapper = (latest?.records || []).find((item) => (item.record?.id || item.id) === pending.recordId);
+      const current = wrapper?.record?.decision_card || wrapper?.decision_card;
+      if (!current || current.answered_at !== pending.answeredAt || current.answer !== pending.chosenId) {
+        clearPending(recordId);
+        notice = Object.keys(pendingEnqueues).length ? '已记录你的选择，加入变更篮失败' : '旧答案已被新选择替代，未加入变更篮';
+        draw();
+        busy = false;
+        return;
+      }
+      const record = wrapper?.record || wrapper;
+      const entry = normalizeDecisionEntry({ record });
+      await api('review_cart_add', answerEnqueuePayload(record, entry, pending.chosenId, pending.note, pending.answeredAt, pending.itemId));
+      clearPending(recordId);
+      announce();
+      notice = Object.keys(pendingEnqueues).length ? '已记录你的选择，加入变更篮失败' : '已记下你的选择，并自动加入变更篮';
+      await reload(notice);
+    } catch (e) { error = e.message; draw(); }
+    busy = false;
   }
 
   function structuredDecisionArea(record) {
@@ -671,7 +734,15 @@ export function discoveryView(data, options = {}) {
       filters.append(button);
     }
     top.append(filters);
-    if (notice) top.append(box('notice', notice));
+    if (notice) {
+      const noticeBox = box('notice', notice);
+      for (const [recordId, pending] of Object.entries(pendingEnqueues)) {
+        const button = btn('重试加入变更篮：' + String(pending.question || recordId).slice(0, 24), () => retryPendingEnqueue(recordId), 'link discovery-retry-cart');
+        button.dataset.recordId = recordId;
+        noticeBox.append(button);
+      }
+      top.append(noticeBox);
+    }
     if (error) top.append(el('div', { class: 'notice recovery', role: 'alert' }, error));
     element.append(top);
     let visible = records.map((entry) => entry);

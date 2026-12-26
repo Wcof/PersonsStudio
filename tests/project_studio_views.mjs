@@ -1974,8 +1974,17 @@ test('v5.2 DSH 02: answer succeeded but cart add failed → notice, reload recov
   await page.reload();
   await page.locator('.overview-view').waitFor();
   await page.locator('.overview-notice').filter({ hasText: '已记录你的选择，加入变更篮失败' }).waitFor();
+  let refreshFail = true;
+  await page.route('**/api/refresh', async (route) => {
+    if (refreshFail) { refreshFail = false; await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: '模拟刷新失败' }) }); }
+    else await route.continue();
+  });
   await page.locator('.overview-retry-cart').click();
-  await page.waitForTimeout(800);
+  await page.getByText('刷新失败，已保留你的选择，请稍后重试').waitFor();
+  assert.equal(await page.locator('.overview-retry-cart').count(), 1, '刷新失败不得清掉重试记录');
+  assert.equal((await post('review_cart_read', { key: loaded.key })).items.length, 0);
+  await page.unroute('**/api/refresh');
+  await page.locator('.overview-retry-cart').click();
   for (let i = 0; i < 60; i += 1) {
     cart = await post('review_cart_read', { key: loaded.key });
     if (cart.items.some((item) => item.record_id === 'f6-l2')) break;

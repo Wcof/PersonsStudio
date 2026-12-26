@@ -81,14 +81,18 @@ function normalizeStructuredDecision(record, card) {
     answer,
     answerNote: asText(card.answer_note),
     diverged:
-      (card.level === 'L2' || card.level === 'L1') && status === 'answered' && answer !== 'accept' && answer !== proceededWith,
+      (card.level === 'L2' || card.level === 'L1') && status === 'answered'
+      && !(card.level === 'L1' && options.length === 0 && answer === 'accept')
+      && answer !== proceededWith,
     appliedAt: card.applied_at ?? null,
     appliedNote: asText(card.applied_note),
     needsApply:
       status === 'answered' &&
       card.applied_at == null &&
       (card.level === 'L3' ||
-        ((card.level === 'L2' || card.level === 'L1') && answer !== 'accept' && answer !== proceededWith)),
+        ((card.level === 'L2' || card.level === 'L1')
+          && !(card.level === 'L1' && options.length === 0 && answer === 'accept')
+          && answer !== proceededWith)),
     impactScope: {
       pages: asList(card.impact_scope?.pages),
       sections: asList(card.impact_scope?.sections),
@@ -175,7 +179,8 @@ export function shouldEnqueueCartOnAnswer(card, chosenId) {
   const choice = chosenId == null ? '' : String(chosenId);
   if (!choice) return false;
   if (level === 'L3') return true;
-  if (level === 'L1' && choice === 'accept') return false;
+  const optionless = !Array.isArray(card?.options) || card.options.length === 0;
+  if (level === 'L1' && optionless && choice === 'accept') return false;
   if (level === 'L2' || level === 'L1') return choice !== proceeded;
   return false;
 }
@@ -187,4 +192,12 @@ export function impactScopeText(scope) {
   if (scope?.sections?.length) parts.push(`${scope.sections.length} 个章节`);
   if (scope?.rules?.length) parts.push(`${scope.rules.length} 条规则`);
   return parts.length ? '影响 ' + parts.join(' · ') : '';
+}
+
+/** 答案版本去重 id：同卡片+所选+作答时序恒定，跨页/刷新重试一致（v5.2 02 补正）。 */
+export function answerCartItemId(recordId, chosenId, answeredAt) {
+  const raw = `${recordId}|${chosenId}|${answeredAt ?? ''}`;
+  let hash = 2166136261;
+  for (let index = 0; index < raw.length; index += 1) hash = Math.imul(hash ^ raw.charCodeAt(index), 16777619) >>> 0;
+  return 'decision-choice-' + hash.toString(16) + '-' + String(answeredAt ?? 'na');
 }

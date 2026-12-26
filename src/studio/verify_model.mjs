@@ -302,3 +302,31 @@ export function verificationModel({ state, artifacts, data, designs, draw }) {
   };
 }
 
+
+/**
+ * 逐项复核统计的唯一口径（v5.2 DSH 03 补正）：AI 自评项的 check:<name> 与每条规则的
+ * rule:<id> 都看同一条 human_signoff item；未答/过期算待复核，而非只看 overall。
+ */
+export function reviewStatsFor(artifacts = []) {
+  let pending = 0;
+  let approved = 0;
+  let rejected = 0;
+  let total = 0;
+  for (const artifact of artifacts) {
+    const scopes = [
+      ...(artifact.reports || [])
+        .filter((report) => trustTier(report) === 'ai_self_review')
+        .map((report) => 'check:' + report.check),
+      ...(artifact.rules || []).map((rule) => 'rule:' + rule.id),
+    ];
+    for (const scope of scopes) {
+      total += 1;
+      const signoff = (artifact.human_signoff?.items || []).find((item) => item.scope === scope) || null;
+      if (!signoff || signoff.stale) pending += 1;
+      else if (signoff.decision === 'approved') approved += 1;
+      else if (signoff.decision === 'rejected') rejected += 1;
+      else pending += 1;
+    }
+  }
+  return { pending, approved, rejected, total };
+}

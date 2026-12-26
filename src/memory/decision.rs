@@ -90,7 +90,13 @@ impl DecisionCard {
     /// L1 / L2 已作答且选择与 `proceeded_with` 不一致：人类改选，需按影响范围返工。
     /// v5.2 DSH-02：无选项 L1 的 `accept` 是「认可」而非改选，不得判为 diverged。
     pub fn diverged_from_proceeded(&self) -> bool {
-        if self.status != DecisionCardStatus::Answered || self.answer.as_deref() == Some("accept") {
+        if self.status != DecisionCardStatus::Answered {
+            return false;
+        }
+        let optionless_l1_accept = self.level == DecisionLevel::L1
+            && self.options.is_empty()
+            && self.answer.as_deref() == Some("accept");
+        if optionless_l1_accept {
             return false;
         }
         matches!(self.level, DecisionLevel::L1 | DecisionLevel::L2)

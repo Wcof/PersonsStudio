@@ -41,6 +41,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 09:40 v5.2 补正（01–04）：签收使用读取前 revision 提交（并发窗口归零）并核 verification_issues；概览复用 `reviewStatsFor` 与验收页统一逐项打回/待复核；调研页与概览一样有作答/入篮失败提示与 per-card localStorage 重试（刷新失败不清记录、多卡互不覆盖）；accept 特例限无选项 L1；capture-snapshot 对已签收画布整包保护（含 canvas.json，`skipped_signed_canvas`）；04 真实来源验证记待验（无获准钉钉/网页环境）；修掉 clippy literal-bool 断言。
 - 2026-12-25 23:15 PM Studio v5.2 DSH 05a 检查点（未完成 05b/05c）：`TaskContract` 新增可选 `autopilot: bool`（serde default false，默认不序列化），旧 TaskContract 兼容；其余自主收尾、报告模板与 `task_finish` 关卡仍待接续，不是 05 完成。
 - 2026-12-25 23:10 PM Studio v5.2 DSH 04 A4 前移：新增 `references/ingest.md`（来源稳定身份、source.kind 四类、locator/captured_at/access_status、同址更新与失败不冒充已核实、决策分级与最少提问），SKILL.md 一行导航与 setup.mjs skillFiles 登记；SKILL+workflow 14704 B ≤ 15000，新增预算断言。
 - 2026-12-25 23:05 PM Studio v5.2 DSH 03 签收版本与证据：`SignoffInput` 新增阅读时 `expected_artifact_digest`/`expected_verification_digest`（缺 `SIGNOFF_VERSION_REQUIRED`，与登记不符或原稿/输入已变报 `SIGNOFF_VERSION_CONFLICT`，且不落签收）；`studio.artifact` 暴露 `artifact_digest`/`verification_digest`，概览/验收单项/批量/放大图签收请求都带这两个摘要；`signoff::view` 同时按产物与验证契约摘要判 stale，新增 `stale_reasons`/`stale_reason`，历史仍可读。概览复用 `deliveryLabel` 状态，机器实测只数 `trust_tier=machine`，规则改称用例关联，无截图不写「已实拍」，缩略图/放大图仅用该 artifact 的截图。

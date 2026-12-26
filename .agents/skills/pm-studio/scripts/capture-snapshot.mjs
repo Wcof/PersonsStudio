@@ -434,7 +434,11 @@ async function main() {
   const skippedOversize = [];
   const canvasPages = [];
   const signedPaths = canvasDir ? await signedCanvasPaths(rootReal, dataRoot) : new Set();
+  let signedCanvas = false;
   if (canvasDir) {
+    const signedPrefix = canvasRel.replace(/\/+$/, '') + '/';
+    signedCanvas = [...signedPaths].some((path) => path.startsWith(signedPrefix));
+    if (signedCanvas) signedPaths.add(signedPrefix + 'canvas.json');
     for (const page of accepted) {
       let locked = hasLockedMarker(page._html || '');
       if (!locked) {
@@ -446,7 +450,7 @@ async function main() {
       }
       const pageRel = relativeTo(rootReal, path.join(canvasDir, page.slug + '.html'));
       if (locked) skippedLocked.push({ route: page.route, slug: page.slug });
-      else if (signedPaths.has(pageRel)) skippedSigned.push({ route: page.route, slug: page.slug });
+      else if (signedCanvas || signedPaths.has(pageRel)) skippedSigned.push({ route: page.route, slug: page.slug });
       else canvasPages.push(page);
     }
   }
@@ -489,7 +493,7 @@ async function main() {
   addText(relativeTo(rootReal, path.join(outDir, 'tokens.json')), tokensText);
   addText(relativeTo(rootReal, path.join(outDir, 'capture-manifest.json')), manifestText);
 
-  if (canvasDir) {
+  if (canvasDir && !signedCanvas) {
     for (const page of canvasPages) {
       addText(relativeTo(rootReal, path.join(canvasDir, page.slug + '.html')), page._html);
     }
@@ -567,6 +571,7 @@ async function main() {
     ...(canvasDir ? { canvas_dir: canvasRel } : {}),
     skipped_locked: skippedLocked,
     skipped_signed: skippedSigned,
+    skipped_signed_canvas: signedCanvas,
     skipped_oversize: skippedOversize,
     operation_id: operationId,
     revision: applied.revision,
