@@ -420,13 +420,27 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                 // v5.2 R2：capture-snapshot 的 sources 快照与画布产物共用 M1 事务入口。
                 let artifacts_prefix = workspace.data_path("artifacts/");
                 let sources_prefix = workspace.data_path("sources/");
+                let deliveries_prefix = workspace.data_path("deliveries/");
+                let in_deliveries =
+                    artifact.path.starts_with(&deliveries_prefix) && artifact.path.ends_with(".md");
+                let valid_run_report = in_deliveries
+                    && crate::doc::run_report::validate_run_report_text(&artifact.content)
+                        .is_empty();
+                if in_deliveries && !valid_run_report {
+                    return Err(StudioError::new(
+                        "AUTOPILOT_REPORT_INVALID",
+                        artifact.path,
+                        "交付报告须使用显式 template: run-report 与六节标准结构",
+                    ));
+                }
                 if !artifact.path.starts_with(&artifacts_prefix)
                     && !snapshot_source_artifact(&artifact.path, &sources_prefix)
+                    && !valid_run_report
                 {
                     return Err(StudioError::new(
                         "PATH_REJECTED",
                         artifact.path,
-                        "公开文件变更仅接受 artifacts/ 目录产物，或 sources/ 下快照文件（screenshots/*.png、pages/*.html、tokens.json、capture-manifest.json）",
+                        "公开文件变更仅接受 artifacts/ 目录产物、sources/ 下快照文件（screenshots/*.png、pages/*.html、tokens.json、capture-manifest.json）或 deliveries/ 下合法 run-report",
                     ));
                 }
                 changes.push(artifact);

@@ -8588,3 +8588,22 @@ fn v52_05a_autopilot_task_requires_explicit_run_identity_and_no_run_conflict() {
     let err = api::execute(project.root(), "task_start", json!({"operation_id":"a3","expected_revision":rev,"_trace":{"task_id":"auto-2","run_id":"run-5a-1"},"input":{"id":"auto-2","contract":contract_json}})).unwrap_err();
     assert_eq!(err.code, "AUTOPILOT_RUN_CONFLICT");
 }
+
+#[test]
+fn v52_05b_run_report_template_and_validation() {
+    let body = "# 交付报告\n\n## 本轮结论\n完成\n\n## 交付物清单\n- 首页\n\n## 待你拍板\n- 无\n\n## 不确定清单\n- 无\n\n## 评审结论\n待评审\n\n## 自检结果\n- 通过\n";
+    let ok = format!("---\ntemplate: run-report\nrun_id: r1\n---\n{body}");
+    assert!(pm_studio::doc::run_report::validate_run_report_text(&ok).is_empty());
+    assert!(!pm_studio::doc::run_report::validate_run_report_text(body).is_empty());
+    let missing = ok.replace("## 评审结论", "## 其他");
+    assert!(
+        pm_studio::doc::run_report::validate_run_report_text(&missing)
+            .iter()
+            .any(|i| i.contains("评审结论"))
+    );
+    let setup = fs::read_to_string(
+        env!("CARGO_MANIFEST_DIR").to_string() + "/.agents/skills/pm-studio/scripts/setup.mjs",
+    )
+    .unwrap();
+    assert!(setup.contains("references/templates/run-report.md"));
+}

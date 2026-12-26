@@ -15,4 +15,5 @@ pub mod observability;
 pub mod studio;
 pub mod workbench;
 pub mod workflow;
+pub mod workflow_autopilot;
 pub mod workspace;

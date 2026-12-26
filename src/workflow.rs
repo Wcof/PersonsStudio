@@ -569,6 +569,7 @@ pub fn finish(
             ));
         }
     }
+    crate::workflow_autopilot::finish_gates(workspace, &task)?;
     task.status = TaskStatus::Completed;
     task.revision += 1;
     let summary = format!(

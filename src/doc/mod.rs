@@ -7,6 +7,7 @@ mod features;
 mod flows;
 mod parse;
 mod read;
+pub mod run_report;
 mod scaffold;
 
 pub use contract::{DocCompileContractInput, doc_compile_contract};
