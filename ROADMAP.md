@@ -4,6 +4,8 @@
 
 **v5.2 接续**　[DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md) 已合并原整改方案与自主交付修订。基线 `e65884c` 已完成 R1–R3 和 M-R，后续从 01 核对，M-A、M-B 待验。讨论先读[产品决策与复议条件](docs/pm-studio-product-consensus.md#decisions)，带新案例回到[待验证问题](docs/pm-studio-product-consensus.md#open)。
 
+2026-12-26 用户调整验收依赖：**M-A 拆为 M-A-Core 与 M-A-Compatibility**。核心能力与生态兼容性分离——钉钉授权、指定网页、Claude Code / Codex 双宿主、跨模型交叉评审都只属兼容性专项，缺环境时独立挂起，不阻塞核心开发与 M-A-Core。04 核心来源验收可用项目内测试材料、本地 Markdown、合成会议纪要、公开可访问网页和隔离测试项目；06 可用当前 DSH 宿主的独立会话或独立 Agent 验证评审机制（相同模型不得冒充不同模型）。M-A-Core 通过后允许继续 09、10 和 M-B。口径已同步到 [DSH 执行方案](docs/pm-studio-v5-2-dsh-execution.md#验收依赖调整2026-12-26-用户明确优先于本文旧口径)。
+
 当前源码与本机调试构建为 5.0.0（v5.1 的 WP1 决策分级、单一实用默认模式、WP0-A 与 WP0-B 已完成）：MCP 默认直出 **10 核心工具**（紧凑 JSON **7,471 B** ≤ 7,500 B），标准 Catalog **41 工具** + **18 隐藏兼容别名**（全部 54 个历史工具名 100% 受理），0 悬空 `$ref`、0 枚举损坏；`pm_tool_search` 升级为完整描述 + 中文同义词分词排序（15/15 Top-1 命中）；`SKILL.md` 3,991 B + `workflow.md` 10,647 B = **14,638 B**（≤ 15,000 B），确立“过程自由、结果强校验”；巨型模块 `src/api` / `src/doc` / `src/workbench` 拆目录并下沉带 PID 锁的 `review_cart.rs`；Studio 前后端硬隔离（浏览器资产 0 处 `node:*` 导入）并拆分 `prd_view` / `verify_view` / `studio.css`；新增常驻 `studio-worker` IPC（`studio-project-summary` **4.9×**、`studio-review-cart read` **19.4×**）；上线 `scripts/check_architecture_guard.mjs` 架构守卫。详见 [v5.0 实施方案](docs/pm-studio-v5-0-decoupling-and-autonomy-plan.md)。
 
 用 `./target/debug/pm-studio studio` 打开工作台，从「项目」进入已安装的项目。人的待办、Agent 任务和派单分别记录进度。工作台通过插件提供概览、调研、清单、流程、文档、原型和验收入口，执行记录在「引擎 / 调试」。详见 [工作台与插件协议](.agents/skills/pm-studio/references/workbench.md)。
