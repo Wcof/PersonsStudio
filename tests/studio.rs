@@ -8850,3 +8850,51 @@ fn v52_06_review_gate_rounds_dispositions_and_immutability() {
     assert_eq!(d[0].kind, "fixed");
     assert_eq!(d[0].evidence, vec!["a".to_string(), "b".to_string()]);
 }
+
+#[test]
+fn v52_07_retro_record_binds_own_source_time_and_dedupes() {
+    let mut project = Project::new();
+    project.changes(vec![source("user", "user_statement", "积分规则")], vec![]);
+    let first =
+        pm_studio::memory::retro_record(project.root(), "积分纠正", "退款回退只记一次").unwrap();
+    let second =
+        pm_studio::memory::retro_record(project.root(), "排班纠正", "员工请假需指定交接人")
+            .unwrap();
+    assert_ne!(first["source_ref"], second["source_ref"]);
+    let first_id = first["id"].as_str().unwrap();
+    let second_id = second["id"].as_str().unwrap();
+    let first_record = project.call("context_read", json!({"id": first_id}));
+    let second_record = project.call("context_read", json!({"id": second_id}));
+    assert_eq!(
+        first_record["record"]["source_refs"],
+        json!([first["source_ref"]])
+    );
+    assert_eq!(
+        second_record["record"]["source_refs"],
+        json!([second["source_ref"]])
+    );
+    assert_eq!(first_record["record"]["status"], "proposed");
+    let first_source = project.call(
+        "context_read",
+        json!({"id": first["source_ref"].as_str().unwrap()}),
+    );
+    assert_eq!(first_source["record"]["source"]["kind"], "user_statement");
+    assert!(
+        first_source["record"]["source"]["captured_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("epoch_ms:")
+    );
+    // 相同内容重复提交：不重复建，修订不变
+    let revision = project.revision();
+    let again =
+        pm_studio::memory::retro_record(project.root(), "积分纠正", "退款回退只记一次").unwrap();
+    assert_eq!(again["exists"], true);
+    assert_eq!(project.revision(), revision);
+    // 关键词补充发现仍可找到
+    let found = project.call(
+        "context_search",
+        json!({"query":"积分纠正","limit":10,"budget":4000}),
+    );
+    assert!(found.to_string().contains("积分纠正"));
+}

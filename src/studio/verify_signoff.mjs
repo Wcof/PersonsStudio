@@ -387,7 +387,7 @@ export function signoffActions({
     state.busy = true;
     try {
       await api('retro_record', { key: data.key, title: title.trim(), body: body.trim() });
-      state.notice = '已沉淀为可复用经验，下一轮调研可直接命中';
+      state.notice = '已保存为候选纠正（已保存 ≠ 已采用）；下次按关联取回，仍需复验';
       draw();
     } catch (e) {
       state.error = e.message;

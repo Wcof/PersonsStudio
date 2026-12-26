@@ -316,7 +316,7 @@ export function verifyView(data, options = {}) {
       'form',
       'verify-retro-form stack',
       el('h3', '', '沉淀为可复用经验'),
-      small('提交后写入项目知识库，供下一轮向内调研直接命中。'),
+      small('提交后保存为候选纠正（已保存 ≠ 已采用），下次按关联取回并复验。'),
       title,
       body,
       el('button', { className: 'button', type: 'submit' }, '沉淀为可复用经验'),
