@@ -5,7 +5,8 @@ pub mod decision;
 pub mod experience;
 
 pub use correction::{
-    attach_linked_corrections, linked_corrections, retro_record, retro_record_linked,
+    attach_linked_corrections, correction_states, linked_corrections, retro_record,
+    retro_record_linked, retro_state_label, retro_supersede, retro_transition,
 };
 pub use decision::{
     DecisionCard, DecisionCardStatus, DecisionImpactScope, DecisionLevel, DecisionOption,

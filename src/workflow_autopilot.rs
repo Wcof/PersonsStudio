@@ -131,11 +131,14 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
             "自主交付收尾必须先在数据根 artifacts/deliveries/<run_id>.md 写 run-report（template: run-report）",
         ));
     }
-    let issues = crate::doc::run_report::validate_run_report_for(
-        &workspace.read(&path)?,
-        run_id,
-        Some(&task.id),
-    );
+    let report_text = workspace.read(&path)?;
+    let mut issues =
+        crate::doc::run_report::validate_run_report_for(&report_text, run_id, Some(&task.id));
+    issues.extend(crate::workflow_report::validate_references(
+        workspace,
+        task,
+        &report_text,
+    ));
     if !issues.is_empty() {
         return Err(StudioError::new(
             "AUTOPILOT_REPORT_INVALID",
@@ -149,6 +152,14 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
             "AUTOPILOT_ANSWERS_UNAPPLIED",
             blocking.join("、"),
             "本轮相关已答卡尚未回写 applied_at / applied_note；按 change_impact 返工并复验后再 task_finish",
+        ));
+    }
+    let applied_gaps = crate::workflow_report::applied_answer_gaps(workspace, task);
+    if !applied_gaps.is_empty() {
+        return Err(StudioError::new(
+            "AUTOPILOT_ANSWERS_UNAPPLIED",
+            applied_gaps.join("；"),
+            "applied_at 只是声明；在 applied_note 中给出当前通过复验的 artifact:<id> 或 case:<id> 依据",
         ));
     }
     let removed = scope_removed_without_basis(workspace, task);
@@ -168,7 +179,7 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
         ));
     }
     // v5.2 DSH-06：06 起强制核对本轮有效评审与重大问题的作者处置。
-    crate::workflow_review::gate(workspace, task, &workspace.read(&path)?)?;
+    crate::workflow_review::gate(workspace, task, &report_text)?;
     Ok(())
 }
 
@@ -211,12 +222,15 @@ pub fn resume_view(workspace: &Workspace, task: &Task) -> Option<serde_json::Val
     let (blocking, unverified) = pending_answer_scope(workspace, task).unwrap_or_default();
     Some(serde_json::json!({
         "run_id": run_id,
+        "state": crate::workflow_report::finishing_state(workspace, task),
         "report": report,
         "report_path": path,
         "pending_answers": blocking,
         "unverified_answers": unverified,
+        "applied_answer_gaps": crate::workflow_report::applied_answer_gaps(workspace, task),
         "scope_removed_without_basis": scope_removed_without_basis(workspace, task),
         "commitment_gaps": commitment_gaps(workspace, task),
         "review": crate::workflow_review::view(workspace, task),
+        "correction_states": crate::memory::correction_states(workspace),
     }))
 }

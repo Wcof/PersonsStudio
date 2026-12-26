@@ -312,18 +312,27 @@ export function verifyView(data, options = {}) {
     element.append(matrix());
     const title = el('input', { type: 'text', placeholder: '一句话结论，如“登录锁定规则需明确异常恢复”', 'aria-label': '复盘标题' });
     const body = el('textarea', { rows: 3, placeholder: '这次踩了什么坑、下次设计怎么做', 'aria-label': '复盘内容' });
+    const targetSelect = el('select', { 'aria-label': '复盘关联对象' });
+    targetSelect.append(el('option', { value: '' }, '关联对象：暂不指定（通用候选）'));
+    for (const artifact of artifacts) {
+      if (artifact?.id) targetSelect.append(el('option', { value: artifact.id }, `关联产物：${artifactDisplayName(artifact)}`));
+    }
+    for (const rule of state.rules || []) {
+      if (rule?.id) targetSelect.append(el('option', { value: rule.id }, `关联规则：${ruleChineseTitle(rule)}`));
+    }
     const form = el(
       'form',
       'verify-retro-form stack',
       el('h3', '', '沉淀为可复用经验'),
-      small('提交后保存为候选纠正（已保存 ≠ 已采用），下次按关联取回并复验。'),
+      small('提交后保存为候选纠正（已保存 ≠ 已采用），并绑定到所选产物或规则；下次按稳定关联取回并复验。'),
+      targetSelect,
       title,
       body,
       el('button', { className: 'button', type: 'submit' }, '沉淀为可复用经验'),
     );
     form.onsubmit = (event) => {
       event.preventDefault();
-      saveRetro(title.value, body.value);
+      saveRetro(title.value, body.value, targetSelect.value);
     };
     element.append(box('verify-retro', form));
     element.append(technical());

@@ -105,7 +105,19 @@ fn dispatch(method: &str, params: &Value) -> StudioResult<Value> {
         "studio-retro-record" => {
             let title = input["title"].as_str().ok_or_else(missing)?;
             let body = input["body"].as_str().ok_or_else(missing)?;
-            pm_studio::memory::retro_record(&root, title, body)
+            pm_studio::memory::retro_record_linked(&root, title, body, input["target"].as_str())
+        }
+        "studio-retro-state" => {
+            let id = input["id"].as_str().ok_or_else(missing)?;
+            let action = input["action"].as_str().ok_or_else(missing)?;
+            let reason = input["reason"].as_str().ok_or_else(missing)?;
+            pm_studio::memory::retro_transition(&root, id, action, reason)
+        }
+        "studio-retro-supersede" => {
+            let old_id = input["old_id"].as_str().ok_or_else(missing)?;
+            let title = input["title"].as_str().ok_or_else(missing)?;
+            let body = input["body"].as_str().ok_or_else(missing)?;
+            pm_studio::memory::retro_supersede(&root, old_id, title, body, input["target"].as_str())
         }
         "ping" => Ok(json!({"ok": true})),
         other => Err(StudioError::new(

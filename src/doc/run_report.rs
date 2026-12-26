@@ -28,12 +28,39 @@ pub fn validate_run_report_text(text: &str) -> Vec<String> {
     if template.as_deref() != Some("run-report") {
         issues.push("template 必须是 run-report".into());
     }
-    for section in RUN_REPORT_SECTIONS {
-        if !text
-            .lines()
-            .any(|line| line.trim_start_matches('#').trim().starts_with(section))
+    let mut headings = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let title = line.trim_start_matches('#').trim();
+        if RUN_REPORT_SECTIONS
+            .iter()
+            .any(|section| title.starts_with(section))
         {
+            headings.push((index, title));
+        }
+    }
+    for section in RUN_REPORT_SECTIONS {
+        let Some((start, _)) = headings
+            .iter()
+            .find(|(_, title)| title.starts_with(section))
+        else {
             issues.push(format!("缺少章节：{section}"));
+            continue;
+        };
+        let end = headings
+            .iter()
+            .map(|(index, _)| *index)
+            .find(|index| *index > *start)
+            .unwrap_or(text.lines().count());
+        let mut body = text.lines().skip(start + 1).take(end - start - 1);
+        let has_content = body.any(|line| {
+            let value = line.trim();
+            !value.is_empty()
+                && (value != "待评审" || section == "评审结论")
+                && !value.starts_with('<')
+                && value.trim_start_matches(['-', '*', '·', ' ']).trim() != "无"
+        });
+        if !has_content {
+            issues.push(format!("章节缺少实质内容：{section}"));
         }
     }
     issues
@@ -49,11 +76,17 @@ pub fn validate_run_report_for(text: &str, run_id: &str, task_id: Option<&str>) 
         }
         _ => {}
     }
-    if let Some(expected) = task_id
-        && let Some(value) = meta_value(text, "task_id")
-        && value != expected
-    {
-        issues.push(format!("task_id 与任务不符：{value} ≠ {expected}"));
+    if let Some(expected) = task_id {
+        match meta_value(text, "task_id") {
+            None => issues.push("缺少 task_id（必须与本轮任务一致）".into()),
+            Some(value) if value != expected => {
+                issues.push(format!("task_id 与任务不符：{value} ≠ {expected}"));
+            }
+            _ => {}
+        }
+    }
+    if meta_value(text, "status") == Some("已签收") {
+        issues.push("报告不能自称已签收；人工签收独立于任务状态".into());
     }
     issues
 }

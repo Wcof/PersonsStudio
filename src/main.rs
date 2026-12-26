@@ -230,10 +230,43 @@ async fn run() -> StudioResult<()> {
             let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
             let title = arguments["title"].as_str().ok_or_else(usage)?;
             let body = arguments["body"].as_str().ok_or_else(usage)?;
+            let target = arguments["target"].as_str();
             println!(
                 "{}",
                 format_json(
-                    &pm_studio::memory::retro_record(&root, title, body)?,
+                    &pm_studio::memory::retro_record_linked(&root, title, body, target)?,
+                    pretty
+                )?
+            );
+        }
+        [command, flag, input] if command == "studio-retro-state" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let id = arguments["id"].as_str().ok_or_else(usage)?;
+            let action = arguments["action"].as_str().ok_or_else(usage)?;
+            let reason = arguments["reason"].as_str().ok_or_else(usage)?;
+            println!(
+                "{}",
+                format_json(
+                    &pm_studio::memory::retro_transition(&root, id, action, reason)?,
+                    pretty
+                )?
+            );
+        }
+        [command, flag, input] if command == "studio-retro-supersede" && flag == "--input" => {
+            let arguments: serde_json::Value = serde_json::from_str(&read_argument(input)?)?;
+            let old_id = arguments["old_id"].as_str().ok_or_else(usage)?;
+            let title = arguments["title"].as_str().ok_or_else(usage)?;
+            let body = arguments["body"].as_str().ok_or_else(usage)?;
+            println!(
+                "{}",
+                format_json(
+                    &pm_studio::memory::retro_supersede(
+                        &root,
+                        old_id,
+                        title,
+                        body,
+                        arguments["target"].as_str(),
+                    )?,
                     pretty
                 )?
             );

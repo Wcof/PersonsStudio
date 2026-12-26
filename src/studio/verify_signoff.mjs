@@ -377,7 +377,7 @@ export function signoffActions({
     }
   }
 
-  async function saveRetro(title, body) {
+  async function saveRetro(title, body, target) {
     if (state.busy) return;
     if (!title.trim() || !body.trim()) {
       state.error = '请填写复盘标题和复盘内容';
@@ -386,7 +386,7 @@ export function signoffActions({
     }
     state.busy = true;
     try {
-      await api('retro_record', { key: data.key, title: title.trim(), body: body.trim() });
+      await api('retro_record', { key: data.key, title: title.trim(), body: body.trim(), ...(target ? { target } : {}) });
       state.notice = '已保存为候选纠正（已保存 ≠ 已采用）；下次按关联取回，仍需复验';
       draw();
     } catch (e) {
