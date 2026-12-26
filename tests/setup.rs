@@ -1869,3 +1869,111 @@ fn v50_wp04_fast_hook_allows_waiting_input_after_new_task_this_round() {
     );
     assert_eq!(hook(root, "codex", "Stop"), json!({}));
 }
+
+#[test]
+fn v52_08_launcher_isolated_record_mutex_and_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/.agents/skills/pm-studio/scripts/launch.mjs"
+    );
+    let run = |name: &str| {
+        Command::new("node")
+            .arg(script)
+            .args([
+                "--root",
+                root.to_str().unwrap(),
+                "--name",
+                name,
+                "--prompt",
+                "继续",
+            ])
+            .output()
+            .unwrap()
+    };
+    // 未配置 → 未配置（不是通用失败）
+    let out = run("none");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("LAUNCHER_NOT_CONFIGURED"));
+
+    let launchers = serde_json::json!({
+        "schema_version": 1,
+        "launchers": {
+            "ok": {"argv": ["node", "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "fail": {"argv": ["node", "-e", "process.exit(2)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "slow": {"argv": ["node", "-e", "setTimeout(() => {}, 5000)"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 0.001}, "trusted": true},
+            "untrusted": {"argv": ["node", "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}}
+        }
+    });
+    fs::create_dir_all(root.join(".pm-studio")).unwrap();
+    fs::write(
+        root.join(".pm-studio/launchers.json"),
+        launchers.to_string(),
+    )
+    .unwrap();
+
+    // 未 trusted → LAUNCHER_UNTRUSTED
+    let out = run("untrusted");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("LAUNCHER_UNTRUSTED"));
+
+    // 成功 → 记录写入 .pm-studio/launches/（不是 .pm-studio/runs），且状态 succeeded
+    let out = run("ok");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let records: Vec<_> = fs::read_dir(root.join(".pm-studio/launches"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    assert_eq!(records.len(), 1);
+    let record: Value = serde_json::from_str(&fs::read_to_string(&records[0]).unwrap()).unwrap();
+    assert_eq!(record["kind"], "launch");
+    assert_eq!(record["status"], "succeeded");
+    assert_eq!(record["exit_code"], 0);
+    assert_eq!(record["role"], "author");
+    assert!(record["declared_model"].is_string());
+    assert!(!root.join(".pm-studio/runs").exists());
+
+    // 非零退出 → failed
+    let out = run("fail");
+    assert!(!out.status.success());
+    // 超时 → timeout
+    let out = run("slow");
+    assert!(!out.status.success());
+    let mut statuses = Vec::new();
+    for path in fs::read_dir(root.join(".pm-studio/launches")).unwrap() {
+        let value: Value =
+            serde_json::from_str(&fs::read_to_string(path.unwrap().path()).unwrap()).unwrap();
+        if let Some(text) = value["status"].as_str() {
+            statuses.push(text.to_string());
+        }
+    }
+    assert!(statuses.contains(&"failed".to_string()));
+    assert!(statuses.contains(&"timeout".to_string()));
+
+    // 活锁 → LAUNCHER_BUSY；死锁可恢复
+    fs::write(
+        root.join(".pm-studio/launches/author.lock"),
+        format!("{{\"pid\":{}}}", std::process::id()),
+    )
+    .unwrap();
+    let out = run("ok");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("LAUNCHER_BUSY"));
+    fs::write(
+        root.join(".pm-studio/launches/author.lock"),
+        "{\"pid\":999999999,\"launch_id\":\"old\",\"started_at\":1}",
+    )
+    .unwrap();
+    let out = run("ok");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

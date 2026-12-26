@@ -109,4 +109,4 @@ Claude Code 项目 `.mcp.json` 的示例为以下结构。
 
 ## 最小启动器（v5.2 DSH-08）
 
-仅在 `.pm-studio/launchers.json`（`schema_version:1`）有名称、`argv[]`、`role:author|reviewer`、`declared_model`、`limits.max_minutes` 的显式可信配置时使用 `scripts/launch.mjs --root <root> --name <name> --prompt <文本>`。缺配置回「未配置」，默认复制继续指令；不自动执行发现的项目脚本，不经 shell。启动记录 `.pm-studio/runs/launch-*.json` 状态只是进程结果，不等于已验证；身份相同或未知说明独立性不足。不可运行真实宿主时记录缺口，不用假进程冒充。
+仅在 `.pm-studio/launchers.json`（`schema_version:1`）有名称、`argv[]`、`role:author|reviewer`、`declared_model`、`limits.max_minutes` 且显式 `trusted:true` 的配置时使用 `scripts/launch.mjs --root <root> --name <name> --prompt <文本>`。缺配置回「未配置」，未 trusted 拒绝；默认复制继续指令，不自动执行发现的项目脚本，不经 shell，占位符仅 `{root}`/`{prompt}`。启动记录在 `.pm-studio/launches/<launch_id>.json`（kind:launch，不进入任务集合与业务修订），`status` 只表示进程结果（running/succeeded/failed/timeout），不等于已验证；身份相同或未知说明独立性不足。author 每次只允许一个并持原子锁 `author.lock`（同 pid 存活判忙，死锁可回收）。不可运行真实宿主时记录缺口，不用假进程冒充。
