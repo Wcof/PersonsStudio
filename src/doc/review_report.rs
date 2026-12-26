@@ -116,6 +116,20 @@ pub fn validate_review_report_for(text: &str, run_id: &str, round: Option<u32>) 
             _ => issues.push(format!("round 只能是 1 或 2：{value}")),
         },
     }
+    if meta_value(text, "reviewer")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        issues.push("缺少 reviewer 身份声明".into());
+    }
+    if meta_value(text, "reviewed_revision")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        issues.push("缺少 reviewed_revision（所审业务版本）".into());
+    }
     if meta_value(text, "scope_violation") == Some("true") {
         issues.push("scope_violation：评审越权，原报告作废".into());
     }

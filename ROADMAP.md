@@ -43,6 +43,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 14:20 v5.2 06 评审原件身份与版本声明：review-report 模板与校验新增必填 `reviewer`（身份声明，不构成独立性证明）与 `reviewed_revision`（所审业务版本）；缺任一即 AUTOPILOT_REVIEW_INVALID。真实隔离证据、只读约束与四态处置仍待接。
 - 2026-12-26 14:00 v5.2 05c 功能清单承诺映射：`commitment_gaps` 扫描数据根功能清单（doc_read features），本期功能引用的 board 页面文件不存在 → AUTOPILOT_COMMITMENT_UNVERIFIED；已标延期/后续/不做/取消/废止 的条目不当作本期承诺；task_resume.autopilot.commitment_gaps 同列。新增 rust 测试。
 - 2026-12-26 13:30 v5.2 07 稳定关联检索：新增 memory/correction.rs（retro_record_linked 绑 target 的 References 关系；linked_corrections 按 relation/source_refs 找纠正；attach_linked_corrections 在 task_start 的 context 中按 context_refs/命中记录补入相关纠正，不靠词面相似）；memory.rs 抽出 correction 子模块以守棘轮；新增 rust 测试。仍缺：替代撤销与四态追踪。
 - 2026-12-26 13:05 v5.2 05c 范围对账基础：TaskReviseInput 可带 basis（写入 contract_basis revise 记录）；workflow_autopilot::scope_removed_without_basis 检测初始契约承诺被 task_revise 无依据删去（AUTOPILOT_SCOPE_SHRUNK 关卡 + task_resume.autopilot.scope_removed_without_basis）；新增 rust 测试。仍缺：功能清单承诺逐项映射。
@@ -102,6 +103,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-26 14:20 v5.2 06 reviewer/reviewed_revision 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 196 项通过（lib 5 / doc 21 / setup 33 / studio 127 / workbench 10）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 14:00 v5.2 05c 功能清单承诺验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 196 项通过（studio 新增 v52_05c_feature_list_commitment_gap_detected）；guard PASS。
 - 2026-12-26 13:30 v5.2 07 关联检索验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 195 项通过（studio 新增 v52_07_linked_correction_is_retrieved_by_relation）；guard PASS。
 - 2026-12-26 13:05 v5.2 05c 范围对账验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 194 项通过（studio 新增 v52_05c_scope_shrink_requires_basis）；`node scripts/check_architecture_guard.mjs` PASS（workflow.rs 942≤943）。

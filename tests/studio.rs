@@ -8741,7 +8741,7 @@ fn v52_05c_autopilot_finish_gate_path_linkage_and_scoped_pending_answers() {
 
 fn v52_06_review(round: u32, issue: &str) -> String {
     format!(
-        "---\ndoc_type: review-report\ntemplate: review-report\nrun_id: run-6\nround: {round}\n---\n# 独立评审报告\n\n## 评审范围与版本\n- 已审来源与业务版本：run-6 第 1 版\n\n## 关键预期与反例\n- 重复撤销只退一次\n\n## 问题\n{issue}\n\n## 已审范围、限制与结果\n- 已审订单页，无其他限制\n"
+        "---\ndoc_type: review-report\ntemplate: review-report\nrun_id: run-6\nround: {round}\nreviewer: test-reviewer\nreviewed_revision: rev-1\n---\n# 独立评审报告\n\n## 评审范围与版本\n- 已审来源与业务版本：run-6 第 1 版\n\n## 关键预期与反例\n- 重复撤销只退一次\n\n## 问题\n{issue}\n\n## 已审范围、限制与结果\n- 已审订单页，无其他限制\n"
     )
 }
 
@@ -8836,11 +8836,34 @@ fn v52_06_review_gate_rounds_dispositions_and_immutability() {
     assert_eq!(err.code, "AUTOPILOT_REVIEW_INVALID");
 
     // 越权报告作废
-    let violated = review1.replace("round: 1\n---", "round: 1\nscope_violation: true\n---");
+    let violated = review1.replace(
+        "reviewed_revision: rev-1\n---",
+        "reviewed_revision: rev-1\nscope_violation: true\n---",
+    );
     assert!(
         pm_studio::doc::review_report::validate_review_report_for(&violated, "run-6", Some(1))
             .iter()
             .any(|issue| issue.contains("scope_violation"))
+    );
+    let missing_reviewer = review1.replace("reviewer: test-reviewer\n", "");
+    assert!(
+        pm_studio::doc::review_report::validate_review_report_for(
+            &missing_reviewer,
+            "run-6",
+            Some(1)
+        )
+        .iter()
+        .any(|issue| issue.contains("reviewer"))
+    );
+    let missing_revision = review1.replace("reviewed_revision: rev-1\n", "");
+    assert!(
+        pm_studio::doc::review_report::validate_review_report_for(
+            &missing_revision,
+            "run-6",
+            Some(1)
+        )
+        .iter()
+        .any(|issue| issue.contains("reviewed_revision"))
     );
     // 处置解析
     let d = pm_studio::doc::review_report::parse_dispositions(

@@ -3,6 +3,8 @@ doc_type: review-report
 template: review-report
 run_id: <本轮 run id>
 round: 1
+reviewer: <评审者身份声明>
+reviewed_revision: <所审业务版本 / 修订>
 ---
 # 独立评审报告
 
