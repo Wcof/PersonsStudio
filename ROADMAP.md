@@ -43,6 +43,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 16:40 v5.2 08 启动器加固：固定 review/continue 模板 + 经验证 task_id/run_id/round，不执行外部输入正文；三类身份关联与前后业务修订、变更路径、delivery_status；reviewer 只读越权即 scope_violation 作废，进程退出 0 不等于业务交付成功；禁 shell 元字符与未知项目命令；本机 Claude Code / Codex CLI 能力只读核实见 `.tmp/v5-2-verify/08/host-cli-capabilities.md`（真实模型会话属兼容性专项）。
 - 2026-12-26 15:40 v5.2 P0-3 交付报告与收尾状态：`run-report` 必填 task_id、六节须有实质正文、禁自称已签收；报告 `artifact:/case:/decision:/review:` 引用须真实且属本轮；`applied_at` 必须有当前通过复验的 `artifact:/case:` 依据；`task_resume.autopilot.state` 区分等待决定／等待能力／执行失败／已验证／已签收。
 - 2026-12-26 16:10 v5.2 07 纠正生命周期：复盘表单与 `studio-retro-record` 传 `target` 并按对象去重；新增 adopt/verify/revoke/supersede 状态迁移与历史事件，verify 要有当前通过复验证据；已撤销或已替代不再命中且重复提交不复活；`correction_states` 输出四态；真实 CLI 入口测试通过。
 - 2026-12-26 15:00 v5.2 P0-1/P0-2 身份与承诺对账：`task_revise` 不可关闭 autopilot 或改换 run_id（AUTOPILOT_IDENTITY_IMMUTABLE），完成前核对初始契约身份；新增 `src/workflow_commitment.rs`，范围缩减与功能清单延期只认明确指向该对象的人类已答决策卡，本期功能须有正式画布登记页与当前通过的有效复验证据，同名文件不得冒充，无关任务功能不阻断。
@@ -107,6 +108,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-26 16:40 v5.2 08 加固验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 203 项通过（setup 33，新增身份/模板/越权/无报告断言）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 15:40 v5.2 P0-3 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 203 项通过（studio 134，新增 3 项）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 15:00 v5.2 P0-1/P0-2 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 199 项通过（studio 130，新增 3 项）；`node scripts/check_architecture_guard.mjs` PASS（workflow.rs 942≤943）。
 - 2026-12-26 14:40 v5.2 06 处置证据验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 197 项通过（studio 128）；`node scripts/check_architecture_guard.mjs` PASS。

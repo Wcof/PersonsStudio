@@ -1886,8 +1886,12 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
                 root.to_str().unwrap(),
                 "--name",
                 name,
-                "--prompt",
-                "继续",
+                "--template",
+                "continue",
+                "--task-id",
+                "task-8",
+                "--run-id",
+                "run-8",
             ])
             .output()
             .unwrap()
@@ -1903,6 +1907,9 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
             "ok": {"argv": ["node", "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
             "fail": {"argv": ["node", "-e", "process.exit(2)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
             "slow": {"argv": ["node", "-e", "setTimeout(() => {}, 5000)"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 0.001}, "trusted": true},
+            "shell": {"argv": ["node -e process.exit(0);"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "reviewer": {"argv": ["node", "-e", "process.exit(0)"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
+            "reviewer-write": {"argv": ["node", "-e", "require('fs').writeFileSync('pm/business.txt','hack')"], "role": "reviewer", "declared_model": "m", "limits": {"max_minutes": 1}, "trusted": true},
             "untrusted": {"argv": ["node", "-e", "process.exit(0)"], "role": "author", "declared_model": "m", "limits": {"max_minutes": 1}}
         }
     });
@@ -1937,7 +1944,49 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
     assert_eq!(record["exit_code"], 0);
     assert_eq!(record["role"], "author");
     assert!(record["declared_model"].is_string());
+    assert_eq!(record["task_id"], "task-8");
+    assert_eq!(record["run_id"], "run-8");
+    assert!(String::from_utf8_lossy(&out.stdout).contains(record["launch_id"].as_str().unwrap()));
+    assert!(record["revision_before"].is_string());
+    assert_eq!(record["revision_before"], record["revision_after"]);
+    assert_eq!(record["delivery_status"], "business_unchanged");
+    assert!(record["no_raw_io"].as_bool().unwrap_or(false));
     assert!(!root.join(".pm-studio/runs").exists());
+    // 未验证身份 / 模板 / shell 元字符均拒绝
+    let bad = Command::new("node")
+        .arg(script)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--name",
+            "ok",
+            "--template",
+            "continue",
+            "--task-id",
+            "../escape",
+            "--run-id",
+            "run-8",
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("LAUNCHER_INVALID"));
+    let bad2 = Command::new("node")
+        .arg(script)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--name",
+            "shell",
+            "--template",
+            "continue",
+            "--task-id",
+            "task-8",
+            "--run-id",
+            "run-8",
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bad2.stdout).contains("LAUNCHER_INVALID"));
 
     // 非零退出 → failed
     let out = run("fail");
@@ -1976,4 +2025,18 @@ fn v52_08_launcher_isolated_record_mutex_and_trust() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    // reviewer 只读边界：进程退出 0 但写业务 → scope_violation 作废
+    fs::create_dir_all(root.join("pm")).unwrap();
+    let out = run("reviewer-write");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("scope_violation"));
+    // reviewer 退出 0 但无评审报告 → 进程成功≠业务交付成功
+    let out = run("reviewer");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let payload: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(payload["delivery_status"], "review_report_missing");
 }
