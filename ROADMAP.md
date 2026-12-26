@@ -43,6 +43,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 15:00 v5.2 P0-1/P0-2 身份与承诺对账：`task_revise` 不可关闭 autopilot 或改换 run_id（AUTOPILOT_IDENTITY_IMMUTABLE），完成前核对初始契约身份；新增 `src/workflow_commitment.rs`，范围缩减与功能清单延期只认明确指向该对象的人类已答决策卡，本期功能须有正式画布登记页与当前通过的有效复验证据，同名文件不得冒充，无关任务功能不阻断。
 - 2026-12-26 14:40 v5.2 06 作者处置证据核验：`fixed` 的 `evidence:` 只接受可核引用（`artifact:<id>` 本轮产物 delivery::status passed；`case:<id>` 已登记用例所属产物通过），引用不存在、非本轮产物、未通过、已过期、跨轮复用都不解除；`to_decision` 须引用真实决策卡。新增 Rust 测试（含真实复验通过）。
 - 2026-12-26 14:20 v5.2 06 评审原件身份与版本声明：review-report 模板与校验新增必填 `reviewer`（身份声明，不构成独立性证明）与 `reviewed_revision`（所审业务版本）；缺任一即 AUTOPILOT_REVIEW_INVALID。真实隔离证据、只读约束与四态处置仍待接。
 - 2026-12-26 14:00 v5.2 05c 功能清单承诺映射：`commitment_gaps` 扫描数据根功能清单（doc_read features），本期功能引用的 board 页面文件不存在 → AUTOPILOT_COMMITMENT_UNVERIFIED；已标延期/后续/不做/取消/废止 的条目不当作本期承诺；task_resume.autopilot.commitment_gaps 同列。新增 rust 测试。
@@ -104,6 +105,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近验证
 
+- 2026-12-26 15:00 v5.2 P0-1/P0-2 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 199 项通过（studio 130，新增 3 项）；`node scripts/check_architecture_guard.mjs` PASS（workflow.rs 942≤943）。
 - 2026-12-26 14:40 v5.2 06 处置证据验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 197 项通过（studio 128）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 14:20 v5.2 06 reviewer/reviewed_revision 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 196 项通过（lib 5 / doc 21 / setup 33 / studio 127 / workbench 10）；`node scripts/check_architecture_guard.mjs` PASS。
 - 2026-12-26 14:00 v5.2 05c 功能清单承诺验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 0；`cargo test --locked -- --test-threads=1` 196 项通过（studio 新增 v52_05c_feature_list_commitment_gap_detected）；guard PASS。

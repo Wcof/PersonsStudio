@@ -467,6 +467,7 @@ pub fn revise(
     validate_scope(workspace, &contract)?;
     let mut task = read_task(workspace, id)?;
     ensure_editable(&task, expected_revision)?;
+    workflow_autopilot::ensure_identity_preserved(&task.contract, &contract)?;
     validate_parent(workspace, id, &contract)?;
     memory::dependency_digests(&memory::records(workspace)?, &contract.context_refs)?;
     task.contract_basis.push(serde_json::json!({
@@ -616,7 +617,6 @@ pub fn read_task(workspace: &Workspace, id: &str) -> StudioResult<Task> {
     }
     Ok(task)
 }
-
 fn save_task(
     workspace: &Workspace,
     task: &Task,

@@ -16,5 +16,6 @@ pub mod studio;
 pub mod workbench;
 pub mod workflow;
 pub mod workflow_autopilot;
+pub mod workflow_commitment;
 pub mod workflow_review;
 pub mod workspace;

@@ -15,6 +15,51 @@ pub fn run_id_of(task: &Task) -> &str {
     task.contract.run_id.as_deref().unwrap_or(task.id.as_str())
 }
 
+/// P0-1：自主任务的 autopilot 标记与 run_id 一经确立不可通过 task_revise 关闭或改换。
+/// 恢复、修改、完成与评审都必须回到同一任务和同一运行归属。
+pub fn ensure_identity_preserved(
+    previous: &crate::workflow::TaskContract,
+    next: &crate::workflow::TaskContract,
+) -> StudioResult<()> {
+    if !previous.autopilot {
+        return Ok(());
+    }
+    if !next.autopilot || next.run_id.as_deref() != previous.run_id.as_deref() {
+        return Err(StudioError::new(
+            "AUTOPILOT_IDENTITY_IMMUTABLE",
+            format!(
+                "{}: {}",
+                previous.run_id.as_deref().unwrap_or(""),
+                next.run_id.as_deref().unwrap_or("")
+            ),
+            "自主任务不能通过 task_revise 关闭 autopilot 或修改 run_id；新需求请用 parent_id 建立关联任务并声明新的 run_id",
+        ));
+    }
+    Ok(())
+}
+
+/// 初始契约与当前契约身份一致（防止历史已改写的数据绕过完成判断）。
+fn ensure_basis_identity(task: &Task) -> StudioResult<()> {
+    let Some(initial) = task.contract_basis.first() else {
+        return Ok(());
+    };
+    let initial_autopilot = initial
+        .get("autopilot")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let initial_run = initial.get("run_id").and_then(|v| v.as_str());
+    if initial_autopilot
+        && (!task.contract.autopilot || task.contract.run_id.as_deref() != initial_run)
+    {
+        return Err(StudioError::new(
+            "AUTOPILOT_IDENTITY_IMMUTABLE",
+            &task.id,
+            "任务初始身份与当前契约不一致；不能通过修改或恢复切换本轮归属",
+        ));
+    }
+    Ok(())
+}
+
 /// 与 `task` 明确相关的未处理人类答案卡。
 /// 关系只取明确引用：`context_refs`、`impact_scope` 与本轮产物/验收文本的对照。
 /// 无法判定关系的卡单列为待核实（`unverified`），不以全局计数阻断本轮。
@@ -55,87 +100,14 @@ pub fn pending_answer_scope(
     Ok((blocking, unverified))
 }
 
-/// v5.2 DSH-05c：初始契约的承诺项被 task_revise 删去且没有任何 revise 带依据 → 静默缩范围的信号。
-pub fn scope_removed_without_basis(task: &Task) -> Vec<String> {
-    let Some(initial) = task.contract_basis.first() else {
-        return Vec::new();
-    };
-    let Some(initial_acceptance) = initial.get("acceptance").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    let removed: Vec<String> = initial_acceptance
-        .iter()
-        .filter_map(|item| item.as_str())
-        .filter(|item| !task.contract.acceptance.iter().any(|now| now == item))
-        .map(str::to_owned)
-        .collect();
-    if removed.is_empty() {
-        return Vec::new();
-    }
-    let has_basis = task.contract_basis.iter().skip(1).any(|entry| {
-        entry.get("kind").and_then(|v| v.as_str()) == Some("revise")
-            && entry
-                .get("basis")
-                .and_then(|v| v.as_str())
-                .is_some_and(|text| !text.trim().is_empty())
-    });
-    if has_basis { Vec::new() } else { removed }
+/// v5.2 DSH-05c / P0-2：初始契约的承诺项被 task_revise 删去且无用户认可依据。
+pub fn scope_removed_without_basis(workspace: &Workspace, task: &Task) -> Vec<String> {
+    crate::workflow_commitment::scope_removed_without_basis(workspace, task)
 }
 
-/// v5.2 DSH-05c：功能清单里本期功能引用的页面文件不存在 → 明确的功能遗漏信号。
-/// 已标「延期 / 后续 / 不做 / 取消」的条目不当作本期承诺。
-pub fn commitment_gaps(workspace: &Workspace) -> StudioResult<Vec<String>> {
-    let data_root = workspace.config().data_root.clone();
-    let files = workspace.files(&data_root)?;
-    let names: std::collections::BTreeSet<String> = files
-        .iter()
-        .filter_map(|path| path.rsplit('/').next().map(str::to_owned))
-        .collect();
-    let mut gaps = Vec::new();
-    for path in &files {
-        if !path.ends_with(".md") {
-            continue;
-        }
-        let Ok(text) = workspace.read(path) else {
-            continue;
-        };
-        if crate::doc::feature_list_summary(&text).is_none() {
-            continue;
-        }
-        let Ok(read) = crate::doc::doc_read(
-            workspace.root(),
-            &crate::doc::DocReadInput {
-                path: path.clone(),
-                mode: Some("features".into()),
-                ..Default::default()
-            },
-        ) else {
-            continue;
-        };
-        let Some(features) = read["features"].as_array() else {
-            continue;
-        };
-        for feature in features {
-            let status = feature["status"].as_str().unwrap_or("");
-            if ["延期", "后续", "不做", "取消", "废止"]
-                .iter()
-                .any(|word| status.contains(word))
-            {
-                continue;
-            }
-            let id = feature["id"].as_str().unwrap_or("?");
-            if let Some(boards) = feature["links"]["boards"].as_array() {
-                for board in boards.iter().filter_map(|item| item.as_str()) {
-                    if !board.is_empty() && !names.contains(board) {
-                        gaps.push(format!("{id}: 引用的页面 {board} 不存在"));
-                    }
-                }
-            }
-        }
-    }
-    gaps.sort();
-    gaps.dedup();
-    Ok(gaps)
+/// v5.2 DSH-05c / P0-2：功能清单中本轮本期功能的承诺缺口。
+pub fn commitment_gaps(workspace: &Workspace, task: &Task) -> Vec<String> {
+    crate::workflow_commitment::commitment_gaps(workspace, task)
 }
 
 /// 自主交付收尾关卡。普通任务（autopilot=false）与旧任务保持原行为。
@@ -143,6 +115,7 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
     if !task.contract.autopilot {
         return Ok(());
     }
+    ensure_basis_identity(task)?;
     let Some(run_id) = task.contract.run_id.as_deref() else {
         return Err(StudioError::new(
             "AUTOPILOT_IDENTITY_REQUIRED",
@@ -178,7 +151,7 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
             "本轮相关已答卡尚未回写 applied_at / applied_note；按 change_impact 返工并复验后再 task_finish",
         ));
     }
-    let removed = scope_removed_without_basis(task);
+    let removed = scope_removed_without_basis(workspace, task);
     if !removed.is_empty() {
         return Err(StudioError::new(
             "AUTOPILOT_SCOPE_SHRUNK",
@@ -186,7 +159,7 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
             "初始契约的承诺项被 task_revise 删去，且没有带依据（basis）的 revise 记录；已承诺项不能静默移出本期",
         ));
     }
-    let gaps = commitment_gaps(workspace)?;
+    let gaps = commitment_gaps(workspace, task);
     if !gaps.is_empty() {
         return Err(StudioError::new(
             "AUTOPILOT_COMMITMENT_UNVERIFIED",
@@ -242,8 +215,8 @@ pub fn resume_view(workspace: &Workspace, task: &Task) -> Option<serde_json::Val
         "report_path": path,
         "pending_answers": blocking,
         "unverified_answers": unverified,
-        "scope_removed_without_basis": scope_removed_without_basis(task),
-        "commitment_gaps": commitment_gaps(workspace).unwrap_or_default(),
+        "scope_removed_without_basis": scope_removed_without_basis(workspace, task),
+        "commitment_gaps": commitment_gaps(workspace, task),
         "review": crate::workflow_review::view(workspace, task),
     }))
 }

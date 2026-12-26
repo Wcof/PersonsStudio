@@ -9066,6 +9066,58 @@ fn v52_07_retro_record_binds_own_source_time_and_dedupes() {
 }
 
 #[test]
+fn v52_05c_autopilot_identity_cannot_be_bypassed_by_revise() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "用户要求积分退还")],
+        vec![],
+    );
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-identity");
+    c["acceptance"] = json!(["积分退还"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-05i-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-identity","run_id":"run-identity"},"input":{"id":"auto-identity","contract":c.clone()}})).unwrap();
+    let rev = project.call("task_resume", json!({"id":"auto-identity"}))["task"]["revision"]
+        .as_u64()
+        .unwrap();
+    // 反例 1：修订关闭 autopilot → 绕过完成关卡
+    let mut off = c.clone();
+    off["autopilot"] = json!(false);
+    let err = api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05i-off","expected_revision":project.revision(),"input":{"id":"auto-identity","task_revision":rev,"contract":off}})).unwrap_err();
+    assert_eq!(err.code, "AUTOPILOT_IDENTITY_IMMUTABLE");
+    // 反例 2：修订改换 run_id → 换本轮归属
+    let mut moved = c.clone();
+    moved["run_id"] = json!("run-other");
+    let err = api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05i-move","expected_revision":project.revision(),"input":{"id":"auto-identity","task_revision":rev,"contract":moved}})).unwrap_err();
+    assert_eq!(err.code, "AUTOPILOT_IDENTITY_IMMUTABLE");
+    // 正例：保持身份的修订仍可用；初始契约与当前契约身份一致
+    let mut same = c.clone();
+    same["acceptance"] = json!(["积分退还", "原流水保留"]);
+    api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05i-same","expected_revision":project.revision(),"input":{"id":"auto-identity","task_revision":rev,"contract":same}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-identity"}))["task"].clone(),
+    )
+    .unwrap();
+    assert_eq!(task.contract.run_id.as_deref(), Some("run-identity"));
+    assert!(task.contract.autopilot);
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        let err = pm_studio::workflow_autopilot::finish_gates(&ws, &task).unwrap_err();
+        assert_eq!(err.code, "AUTOPILOT_REPORT_MISSING");
+    }
+    // 普通任务修订不回归
+    let mut plain = contract("deliver", "project", "model_first");
+    plain["acceptance"] = json!(["普通验收"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-05i-plain","expected_revision":project.revision(),"input":{"id":"plain-identity","contract":plain.clone()}})).unwrap();
+    let plain_rev = project.call("task_resume", json!({"id":"plain-identity"}))["task"]["revision"]
+        .as_u64()
+        .unwrap();
+    let mut plain2 = plain.clone();
+    plain2["acceptance"] = json!(["普通验收调整"]);
+    api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05i-plain2","expected_revision":project.revision(),"input":{"id":"plain-identity","task_revision":plain_rev,"contract":plain2}})).unwrap();
+}
+
+#[test]
 fn v52_05c_scope_shrink_requires_basis() {
     let mut project = Project::new();
     project.changes(
@@ -9085,7 +9137,10 @@ fn v52_05c_scope_shrink_requires_basis() {
         project.call("task_resume", json!({"id":"auto-5d"}))["task"].clone(),
     )
     .unwrap();
-    assert!(pm_studio::workflow_autopilot::scope_removed_without_basis(&task).is_empty());
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert!(pm_studio::workflow_autopilot::scope_removed_without_basis(&ws, &task).is_empty());
+    }
     // task_revise 无依据地删去初始承诺 → scope_removed_without_basis 报出
     let mut shrunk = c.clone();
     shrunk["acceptance"] = json!(["另一个验收"]);
@@ -9097,20 +9152,56 @@ fn v52_05c_scope_shrink_requires_basis() {
         project.call("task_resume", json!({"id":"auto-5d"}))["task"].clone(),
     )
     .unwrap();
-    assert_eq!(
-        pm_studio::workflow_autopilot::scope_removed_without_basis(&task),
-        vec!["orders 页面显示正确".to_string()]
-    );
-    // 带依据的 revise → 不再报
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert_eq!(
+            pm_studio::workflow_autopilot::scope_removed_without_basis(&ws, &task),
+            vec!["orders 页面显示正确".to_string()]
+        );
+    }
+    // AI 自由文本「用户同意」不能证明用户认可
     let rev = project.call("task_resume", json!({"id":"auto-5d"}))["task"]["revision"]
         .as_u64()
         .unwrap();
-    api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05d-revise2","expected_revision":project.revision(),"input":{"id":"auto-5d","task_revision":rev,"contract":shrunk,"basis":"用户同意把该承诺延期到二期"}})).unwrap();
+    api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05d-revise-free","expected_revision":project.revision(),"input":{"id":"auto-5d","task_revision":rev,"contract":shrunk,"basis":"用户同意把该承诺延期到二期"}})).unwrap();
     let task: pm_studio::workflow::Task = serde_json::from_value(
         project.call("task_resume", json!({"id":"auto-5d"}))["task"].clone(),
     )
     .unwrap();
-    assert!(pm_studio::workflow_autopilot::scope_removed_without_basis(&task).is_empty());
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert_eq!(
+            pm_studio::workflow_autopilot::scope_removed_without_basis(&ws, &task),
+            vec!["orders 页面显示正确".to_string()]
+        );
+    }
+    // 真实人类已答决策卡明确指向被移出项，才构成认可依据
+    let mut card = v51_decision_card_record("v52-05d-defer", "L3");
+    card["decision_card"]["options"] = json!([
+        {"id":"A","label":"本期完成 orders 页面显示正确"},
+        {"id":"B","label":"用户认可：把 orders 页面显示正确延期到二期"}
+    ]);
+    project.changes(vec![card], vec![]);
+    pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-05d-defer",
+        "answer",
+        Some("B"),
+        None,
+    )
+    .unwrap();
+    let rev = project.call("task_resume", json!({"id":"auto-5d"}))["task"]["revision"]
+        .as_u64()
+        .unwrap();
+    api::execute(project.root(), "task_revise", json!({"operation_id":"v52-05d-revise2","expected_revision":project.revision(),"input":{"id":"auto-5d","task_revision":rev,"contract":shrunk,"basis":"decision:v52-05d-defer"}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-5d"}))["task"].clone(),
+    )
+    .unwrap();
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert!(pm_studio::workflow_autopilot::scope_removed_without_basis(&ws, &task).is_empty());
+    }
     assert_eq!(
         project.call("task_resume", json!({"id":"auto-5d"}))["autopilot"]["scope_removed_without_basis"],
         json!([])
@@ -9174,22 +9265,114 @@ fn v52_05c_feature_list_commitment_gap_detected() {
     c["run_id"] = json!("run-5e");
     c["acceptance"] = json!(["积分退还"]);
     api::execute(project.root(), "task_start", json!({"operation_id":"v52-05e-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-5e","run_id":"run-5e"},"input":{"id":"auto-5e","contract":c}})).unwrap();
-    let ws = Workspace::open(project.root()).unwrap();
-    let gaps = pm_studio::workflow_autopilot::commitment_gaps(&ws).unwrap();
-    assert_eq!(gaps, vec!["F01: 引用的页面 absent.html 不存在".to_string()]);
-    drop(ws);
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-5e"}))["task"].clone(),
+    )
+    .unwrap();
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        let gaps = pm_studio::workflow_autopilot::commitment_gaps(&ws, &task);
+        assert_eq!(
+            gaps,
+            vec!["F01: 引用的页面 absent.html 不存在或未登记在正式画布".to_string()]
+        );
+    }
     let resumed = project.call("task_resume", json!({"id":"auto-5e"}));
     assert_eq!(
         resumed["autopilot"]["commitment_gaps"][0],
-        "F01: 引用的页面 absent.html 不存在"
+        "F01: 引用的页面 absent.html 不存在或未登记在正式画布"
     );
-    // 已标「延期」的条目不当作本期承诺
+    // 单方面把状态改为「已延期」不能解除阻断
     let deferred = feature_list.replace("待开始", "已延期");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05e-list2","expected_revision":project.revision(),"reason":"功能清单标延期","records":[],"artifacts":[{"path":"product/pm/artifacts/feature-list.md","content":deferred}],"auto_apply":true})).unwrap();
-    let ws = Workspace::open(project.root()).unwrap();
-    assert!(
-        pm_studio::workflow_autopilot::commitment_gaps(&ws)
-            .unwrap()
-            .is_empty()
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert_eq!(
+            pm_studio::workflow_autopilot::commitment_gaps(&ws, &task),
+            vec!["F01: 标为延期但缺少用户认可的范围变更依据".to_string()]
+        );
+    }
+    // 人类已答决策卡明确认可 F01 延期，才解除
+    let mut card = v51_decision_card_record("v52-05e-defer", "L3");
+    card["decision_card"]["options"] = json!([
+        {"id":"A","label":"本期完成 F01 积分退还"},
+        {"id":"B","label":"用户认可：F01 积分退还延期到二期"}
+    ]);
+    project.changes(vec![card], vec![]);
+    pm_studio::memory::record_decide_with_answer(
+        project.root(),
+        "v52-05e-defer",
+        "answer",
+        Some("B"),
+        None,
+    )
+    .unwrap();
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert!(pm_studio::workflow_autopilot::commitment_gaps(&ws, &task).is_empty());
+    }
+}
+
+#[test]
+fn v52_05c_commitment_requires_real_board_and_unrelated_features_do_not_block() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "用户要求积分退还")],
+        vec![],
     );
+    let feature_list = "---
+doc_type: feature-list
+template: feature-list
+---
+# 功能清单
+
+## 功能清单
+
+| ID | 端 | 模块 | 功能 / 子功能 | 一句话说明 | 优先级 | 关联 | 状态 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F01 | Web | 积分 | 积分退还 | 退还积分 | P0 | story:US01; board:orders.html | 待开始 |
+| F99 | Web | 排班 | 排班调整 |  unrelated | P2 | board:missing-shift.html | 待开始 |
+";
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05f-list","expected_revision":project.revision(),"reason":"功能清单","records":[],"artifacts":[{"path":"product/pm/artifacts/feature-list.md","content":feature_list}],"auto_apply":true})).unwrap();
+    // 同名页面放在别处冒充正式画布，不算登记
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05f-impersonate","expected_revision":project.revision(),"reason":"无关同名页面","records":[],"artifacts":[{"path":"product/pm/sources/pages/orders.html","content":"<h1>假页面</h1>"}],"auto_apply":true})).unwrap();
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-5f");
+    c["acceptance"] = json!(["积分退还"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-05f-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-5f","run_id":"run-5f"},"input":{"id":"auto-5f","contract":c}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-5f"}))["task"].clone(),
+    )
+    .unwrap();
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert_eq!(
+            pm_studio::workflow_autopilot::commitment_gaps(&ws, &task),
+            vec!["F01: 引用的页面 orders.html 不存在或未登记在正式画布".to_string()]
+        );
+    }
+    // 正式画布目录登记 orders.html，但尚未有通过的复验证据
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05f-canvas","expected_revision":project.revision(),"reason":"正式画布","records":[],"artifacts":[{"path":"product/pm/artifacts/prototype/canvas.json","content":"{\"version\":1}"},{"path":"product/pm/artifacts/prototype/orders.html","content":"<h1>积分退还</h1>"}],"auto_apply":true})).unwrap();
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert_eq!(
+            pm_studio::workflow_autopilot::commitment_gaps(&ws, &task),
+            vec!["F01: 页面 orders.html 缺少当前通过的有效复验证据".to_string()]
+        );
+    }
+    // 登记并通过针对该页面的产物检查
+    project.write(
+        "artifact_register",
+        json!({"id":"orders-proto","kind":"document","path":"product/pm/artifacts/prototype/orders.html","inputs":["user"],"checks":["business_review"]}),
+    );
+    project.review_document("orders-proto");
+    assert_eq!(
+        project.call("artifact_status", json!({"id":"orders-proto"}))["passed"],
+        true
+    );
+    {
+        let ws = Workspace::open(project.root()).unwrap();
+        assert!(pm_studio::workflow_autopilot::commitment_gaps(&ws, &task).is_empty());
+    }
 }
