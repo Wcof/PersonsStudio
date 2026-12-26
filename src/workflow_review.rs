@@ -9,6 +9,7 @@ use crate::{
         Disposition, ReviewIssue, parse_dispositions, parse_review_issues,
         validate_review_report_for,
     },
+    doc::run_report::meta_value,
     workflow::Task,
     workspace::Workspace,
 };
@@ -56,6 +57,37 @@ fn disposition<'a>(
     dispositions
         .iter()
         .find(|item| item.round == round && item.issue_id == issue_id)
+}
+
+/// 身份声明与真实隔离证据分别记录：作者不能自行写一份 reviewer 报告冒充独立评审。
+/// 仅接受经 launch.mjs 产生、角色为 reviewer、无越权且属本轮本任务的启动记录。
+fn isolation_gap(workspace: &Workspace, task: &Task, text: &str) -> Option<String> {
+    let evidence = meta_value(text, "isolation_evidence")?.trim();
+    let launch_id = evidence.strip_prefix("launch:")?;
+    if crate::contracts::validate_id(launch_id).is_err() {
+        return Some(format!("隔离证据标识无效：{evidence}"));
+    }
+    let path = format!(".pm-studio/launches/{launch_id}.json");
+    if !workspace.exists(&path).unwrap_or(false) {
+        return Some(format!("隔离证据不存在：{evidence}"));
+    }
+    let Ok(record) = workspace.read(&path).and_then(|text| {
+        serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|_| StudioError::new("INVALID_INPUT", &path, "启动记录格式无效"))
+    }) else {
+        return Some(format!("隔离证据不可读：{evidence}"));
+    };
+    let run_id = crate::workflow_autopilot::run_id_of(task);
+    if record["kind"] != "launch"
+        || record["role"] != "reviewer"
+        || record["status"] != "succeeded"
+        || record["scope_violation"] == true
+        || record["run_id"] != run_id
+        || record["task_id"] != task.id
+    {
+        return Some(format!("隔离证据与本轮独立评审身份不符：{evidence}"));
+    }
+    None
 }
 
 /// v5.2 DSH-06：fixed 的 evidence 必须指到真实存在、当前有效的复验证据。
@@ -219,6 +251,13 @@ pub fn gate(workspace: &Workspace, task: &Task, report_text: &str) -> StudioResu
                 "AUTOPILOT_REVIEW_INVALID",
                 format!("{}：{}", round.path, issues.join("；")),
                 "评审原件须使用 template: review-report 四节结构，run_id/round 与文件名一致，问题逐项给 severity 与依据",
+            ));
+        }
+        if let Some(gap) = isolation_gap(workspace, task, &round.text) {
+            return Err(StudioError::new(
+                "AUTOPILOT_REVIEW_ISOLATION_INVALID",
+                format!("{}：{}", round.path, gap),
+                "评审原件须关联真实独立 reviewer 启动记录（isolation_evidence: launch:<launch_id>）；作者声明不能代替隔离证据",
             ));
         }
     }

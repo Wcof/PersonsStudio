@@ -8750,9 +8750,24 @@ fn v52_05c_autopilot_finish_gate_path_linkage_and_scoped_pending_answers() {
     );
 }
 
+fn v52_06_review_launch(root: &std::path::Path, task_id: &str, run_id: &str, launch_id: &str) {
+    let dir = root.join(".pm-studio/launches");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{launch_id}.json")),
+        json!({
+            "kind": "launch", "schema_version": 1, "launch_id": launch_id,
+            "role": "reviewer", "status": "succeeded", "scope_violation": false,
+            "task_id": task_id, "run_id": run_id, "declared_model": "independent-reviewer"
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
 fn v52_06_review(round: u32, issue: &str) -> String {
     format!(
-        "---\ndoc_type: review-report\ntemplate: review-report\nrun_id: run-6\nround: {round}\nreviewer: test-reviewer\nreviewed_revision: rev-1\n---\n# 独立评审报告\n\n## 评审范围与版本\n- 已审来源与业务版本：run-6 第 1 版\n\n## 关键预期与反例\n- 重复撤销只退一次\n\n## 问题\n{issue}\n\n## 已审范围、限制与结果\n- 已审订单页，无其他限制\n"
+        "---\ndoc_type: review-report\ntemplate: review-report\nrun_id: run-6\nround: {round}\nreviewer: test-reviewer\nreviewed_revision: rev-1\nbefore_revision: rev-1\nafter_revision: rev-1\nisolation_evidence: launch:launch-r6\n---\n# 独立评审报告\n\n## 评审范围与版本\n- 已审来源与业务版本：run-6 第 1 版\n\n## 关键预期与反例\n- 重复撤销只退一次\n\n## 问题\n{issue}\n\n## 已审范围、限制与结果\n- 已审订单页，无其他限制\n"
     )
 }
 
@@ -8788,6 +8803,7 @@ fn v52_06_review_gate_rounds_dispositions_and_immutability() {
         project.call("artifact_status", json!({"id":"spec"}))["passed"],
         true
     );
+    v52_06_review_launch(project.root(), "auto-6", "run-6", "launch-r6");
     let report_path = "product/pm/artifacts/deliveries/run-6.md";
     let report = v52_05c_run_report("run-6", "auto-6", "完成 orders 页面");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06-report","expected_revision":project.revision(),"reason":"写 run-6 报告","records":[],"artifacts":[{"path":report_path,"content":report}],"auto_apply":true})).unwrap();
@@ -8861,8 +8877,8 @@ fn v52_06_review_gate_rounds_dispositions_and_immutability() {
 
     // 越权报告作废
     let violated = review1.replace(
-        "reviewed_revision: rev-1\n---",
-        "reviewed_revision: rev-1\nscope_violation: true\n---",
+        "isolation_evidence: launch:launch-r6\n---",
+        "isolation_evidence: launch:launch-r6\nscope_violation: true\n---",
     );
     assert!(
         pm_studio::doc::review_report::validate_review_report_for(&violated, "run-6", Some(1))
@@ -8930,11 +8946,13 @@ fn v52_06_fixed_evidence_must_be_real_current_and_same_round() {
     let report_path = "product/pm/artifacts/deliveries/run-6e.md";
     let report = v52_05c_run_report("run-6e", "auto-6e", "完成 orders 页面");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-report","expected_revision":project.revision(),"reason":"写 run-6e 报告","records":[],"artifacts":[{"path":report_path,"content":report}],"auto_apply":true})).unwrap();
+    v52_06_review_launch(project.root(), "auto-6e", "run-6e", "launch-r6e");
     let review = v52_06_review(
         1,
         "- R1 | wrong_judgment | blocker | 订单页 | 复现：重复撤销多退一笔",
     )
-    .replace("run-6", "run-6e");
+    .replace("run-6", "run-6e")
+    .replace("launch:launch-r6", "launch:launch-r6e");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-review1","expected_revision":project.revision(),"reason":"提交 r1 评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-6e-r1.md","content":review}],"auto_apply":true})).unwrap();
     for (suffix, disposition, code, needle) in [
         (
@@ -9016,7 +9034,8 @@ fn v52_06_fixed_evidence_must_be_real_current_and_same_round() {
         2,
         "- R2 | wrong_judgment | blocker | 订单页 | 第二轮发现另一个问题",
     )
-    .replace("run-6", "run-6e");
+    .replace("run-6", "run-6e")
+    .replace("launch:launch-r6", "launch:launch-r6e");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-06e-review2","expected_revision":project.revision(),"reason":"提交 r2 评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-6e-r2.md","content":review2}],"auto_apply":true})).unwrap();
     let cross = report.replace(
         "## 评审结论\n待评审",
@@ -9267,9 +9286,13 @@ fn v52_05c_finishing_state_distinguishes_waiting_verified_and_signed() {
     clean["decision_card"]["status"] = json!("superseded");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-p03-l3-gone","expected_revision":project.revision(),"reason":"撤销 L3","records":[clean],"artifacts":[],"auto_apply":true})).unwrap();
     let report = v52_05c_run_report("run-state", "auto-state", "完成积分退还");
+    v52_06_review_launch(project.root(), "auto-state", "run-state", "launch-rstate");
     let review = v52_06_review(1, "- 无发现")
         .replace("run-6", "run-state")
-        .replace("reviewed_revision: rev-1", "reviewed_revision: rev-2");
+        .replace("reviewed_revision: rev-1", "reviewed_revision: rev-2")
+        .replace("before_revision: rev-1", "before_revision: rev-2")
+        .replace("after_revision: rev-1", "after_revision: rev-2")
+        .replace("launch:launch-r6", "launch:launch-rstate");
     api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-p03-state-artifacts","expected_revision":project.revision(),"reason":"报告与评审","records":[],"artifacts":[{"path":"product/pm/artifacts/deliveries/run-state.md","content":report},{"path":"product/pm/artifacts/reviews/run-state-r1.md","content":review}],"auto_apply":true})).unwrap();
     {
         let ws = Workspace::open(project.root()).unwrap();
@@ -9500,6 +9523,64 @@ fn v52_07_linked_correction_is_retrieved_by_relation() {
             .iter()
             .any(|hit| hit["id"] == retro_id)
     );
+}
+
+#[test]
+fn v52_06_isolation_evidence_must_link_real_reviewer_launch() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "用户要求积分退还")],
+        vec![],
+    );
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-iso");
+    c["acceptance"] = json!(["积分退还"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-iso-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-iso","run_id":"run-iso"},"input":{"id":"auto-iso","contract":c}})).unwrap();
+    let task: pm_studio::workflow::Task = serde_json::from_value(
+        project.call("task_resume", json!({"id":"auto-iso"}))["task"].clone(),
+    )
+    .unwrap();
+    let report = v52_05c_run_report("run-iso", "auto-iso", "完成积分退还");
+    let review = v52_06_review(1, "- 无发现")
+        .replace("run-6", "run-iso")
+        .replace("launch:launch-r6", "launch:author-self");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-iso-artifacts","expected_revision":project.revision(),"reason":"写入报告与自造评审","records":[],"artifacts":[{"path":"product/pm/artifacts/deliveries/run-iso.md","content":report},{"path":"product/pm/artifacts/reviews/run-iso-r1.md","content":review}],"auto_apply":true})).unwrap();
+    assert_eq!(
+        v52_05c_finish_gate_code(project.root(), &task).as_deref(),
+        Some("AUTOPILOT_REVIEW_ISOLATION_INVALID")
+    );
+    // 真实 reviewer 启动记录且无越权 → 通过
+    v52_06_review_launch(project.root(), "auto-iso", "run-iso", "launch-riso");
+    let clean = v52_06_review(1, "- 无发现")
+        .replace("run-6", "run-iso")
+        .replace("launch:launch-r6", "launch:launch-r6-invalid")
+        .replace(
+            "isolation_evidence: launch:launch-r6-invalid",
+            "isolation_evidence: launch:launch-riso",
+        );
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-iso-clean","expected_revision":project.revision(),"reason":"替换评审原件","records":[],"artifacts":[{"path":"product/pm/artifacts/reviews/run-iso-r1.md","content":clean}],"auto_apply":true})).unwrap_err();
+    // 原件不可覆盖，改用新项目验证正例
+    let mut ok = Project::new();
+    ok.changes(
+        vec![source("user", "user_statement", "用户要求积分退还")],
+        vec![],
+    );
+    let mut c2 = contract("deliver", "project", "model_first");
+    c2["autopilot"] = json!(true);
+    c2["run_id"] = json!("run-iso2");
+    c2["acceptance"] = json!(["积分退还"]);
+    api::execute(ok.root(), "task_start", json!({"operation_id":"v52-iso2-start","expected_revision":ok.revision(),"_trace":{"task_id":"auto-iso2","run_id":"run-iso2"},"input":{"id":"auto-iso2","contract":c2}})).unwrap();
+    v52_06_review_launch(ok.root(), "auto-iso2", "run-iso2", "launch-riso2");
+    let report2 = v52_05c_run_report("run-iso2", "auto-iso2", "完成积分退还");
+    let review2 = v52_06_review(1, "- 无发现")
+        .replace("run-6", "run-iso2")
+        .replace("launch:launch-r6", "launch:launch-riso2");
+    api::execute(ok.root(), "changes_prepare", json!({"operation_id":"v52-iso2-artifacts","expected_revision":ok.revision(),"reason":"写入报告与独立评审","records":[],"artifacts":[{"path":"product/pm/artifacts/deliveries/run-iso2.md","content":report2},{"path":"product/pm/artifacts/reviews/run-iso2-r1.md","content":review2}],"auto_apply":true})).unwrap();
+    let task2: pm_studio::workflow::Task =
+        serde_json::from_value(ok.call("task_resume", json!({"id":"auto-iso2"}))["task"].clone())
+            .unwrap();
+    assert_eq!(v52_05c_finish_gate_code(ok.root(), &task2), None);
 }
 
 #[test]

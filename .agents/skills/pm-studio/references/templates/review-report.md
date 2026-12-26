@@ -5,6 +5,9 @@ run_id: <本轮 run id>
 round: 1
 reviewer: <评审者身份声明>
 reviewed_revision: <所审业务版本 / 修订>
+before_revision: <评审前业务修订摘要>
+after_revision: <评审后业务修订摘要；无并发改动时与 before_revision 相同>
+isolation_evidence: launch:<独立 reviewer 启动记录 ID>
 ---
 # 独立评审报告
 

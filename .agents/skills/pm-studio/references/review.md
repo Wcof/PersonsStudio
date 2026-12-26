@@ -8,7 +8,7 @@
 
 ## 评审原件与轮次（v5.2 DSH-06）
 
-- 文件名固定 `<run_id>-r<n>.md`，frontmatter 必填 `template: review-report`、`run_id`（与文件名一致）、`round`（1 或 2，与文件名一致）、`reviewer`（身份声明，声明不构成独立性证明）、`reviewed_revision`（所审业务版本）。四节：评审范围与版本 / 关键预期与反例 / 问题 / 已审范围、限制与结果。
+- 文件名固定 `<run_id>-r<n>.md`，frontmatter 必填 `template: review-report`、`run_id`（与文件名一致）、`round`（1 或 2，与文件名一致）、`reviewer`（身份声明，声明不构成独立性证明）、`reviewed_revision`（所审业务版本）、`before_revision` / `after_revision`（评审前后摘要，须与所审版本一致；并发改动导致基线变化须重新评审）与 `isolation_evidence: launch:<launch_id>`（真实独立 reviewer 启动记录，作者不能自行创建报告冒充）。四节：评审范围与版本 / 关键预期与反例 / 问题 / 已审范围、限制与结果；无发现须明确写「无发现」。
 - 「问题」每行：`- <ID> | <category> | <blocker|major|minor> | <位置> | <引文或截图依据>`；无发现写「无发现」。
 - 历史原件不可覆盖或删除（`REVIEW_IMMUTABLE`）；作者只能在 run-report 的「评审结论」一节引用原问题，不得回写原件或重抄问题正文。
 - 最多两轮独立评审（r1、r2）。两轮后仍有未结争议交给人，不发起第三轮（`AUTOPILOT_REVIEW_ROUND_LIMIT`）。

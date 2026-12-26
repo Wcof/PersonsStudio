@@ -130,6 +130,21 @@ pub fn validate_review_report_for(text: &str, run_id: &str, round: Option<u32>) 
     {
         issues.push("缺少 reviewed_revision（所审业务版本）".into());
     }
+    for field in ["isolation_evidence", "before_revision", "after_revision"] {
+        if meta_value(text, field)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            issues.push(format!("缺少 {field}（隔离证据与评审前后摘要）"));
+        }
+    }
+    let reviewed = meta_value(text, "reviewed_revision").unwrap_or("");
+    let before = meta_value(text, "before_revision").unwrap_or("");
+    let after = meta_value(text, "after_revision").unwrap_or("");
+    if reviewed != before || after != before {
+        issues.push("reviewed_revision / before_revision / after_revision 不一致：评审基线变化或并发改动，须重新评审".into());
+    }
     if meta_value(text, "scope_violation") == Some("true") {
         issues.push("scope_violation：评审越权，原报告作废".into());
     }
