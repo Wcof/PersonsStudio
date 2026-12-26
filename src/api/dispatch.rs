@@ -326,8 +326,10 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
         Request::TaskList(_) => {
             let mut tasks = Vec::new();
             for path in workspace.files(".pm-studio/runs")? {
-                if path.ends_with(".json") {
-                    let task: workflow::Task = serde_json::from_str(&workspace.read(&path)?)?;
+                if path.ends_with(".json")
+                    && let Ok(text) = workspace.read(&path)
+                    && let Ok(task) = serde_json::from_str::<workflow::Task>(&text)
+                {
                     tasks.push(json!({"id":task.id,"goal":task.contract.goal,"status":task.status,"stage":task.stage,"revision":task.revision}));
                 }
             }

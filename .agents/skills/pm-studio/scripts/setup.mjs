@@ -266,7 +266,7 @@ async function main() {
   };
   const jsonPlan = (relative, content) => plan(relative, `${JSON.stringify(content, null, 2)}\n`);
   const skillRoot = projectPath(root, '.agents/skills/pm-studio');
-  const skillFiles = ['SKILL.md', 'references/install.md', 'references/hosts.md', 'references/workflow.md', 'references/workbench.md', 'references/design-baseline.md', 'references/design-reuse.md', 'references/verification.md', 'scripts/setup.mjs', 'scripts/hook.mjs', 'scripts/verify-browser.mjs', 'scripts/verify-editability.mjs', 'scripts/capture-snapshot.mjs', 'scripts/request-example.py', 'agents/openai.yaml',
+  const skillFiles = ['SKILL.md', 'references/install.md', 'references/hosts.md', 'references/workflow.md', 'references/workbench.md', 'references/design-baseline.md', 'references/design-reuse.md', 'references/verification.md', 'scripts/setup.mjs', 'scripts/hook.mjs', 'scripts/verify-browser.mjs', 'scripts/verify-editability.mjs', 'scripts/capture-snapshot.mjs', 'scripts/launch.mjs', 'scripts/request-example.py', 'agents/openai.yaml',
     'references/canvas.md', 'references/canvas-advanced.md', 'references/autopilot.md', 'references/reverse.md', 'references/ingest.md', 'references/templates/prd-feature.md', 'references/templates/prd-full.md', 'references/templates/prd-logic.md', 'references/templates/research-external.md', 'references/templates/decision-card.md', 'references/templates/feature-list.md', 'references/templates/business-flow.md', 'references/templates/run-report.md', 'references/templates/review-report.md'];
   // Skill 安装器也能从源码或宿主的独立 Skill 副本运行。
   for (const relative of skillFiles) {
