@@ -1118,7 +1118,8 @@ test(
     assert.equal(await frame.locator('#home-edit').count(), 0);
     const shot = page.waitForResponse((res) => res.url().endsWith('/api/cover'), { timeout: 25000 });
     await click('生成封面');
-    assert.equal((await shot).status(), 200);
+    const coverRes = await shot;
+    assert.equal(coverRes.status(), 200, await coverRes.text());
     await button('更新封面').waitFor();
     for (const [width, host] of [
       [1920, 0],
