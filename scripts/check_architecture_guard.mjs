@@ -17,16 +17,8 @@ const RATCHET_WHITELIST = {
   'src/canvas/studio.css': 1604,
   'src/canvas/studio.mjs': 1901,
   'src/canvas/viewport.mjs': 845,
-  'src/delivery.rs': 1102,
-  'src/delivery/verification.rs': 1318,
-  'src/design.rs': 1512,
-  'src/memory.rs': 1246,
-  'src/observability.rs': 834,
   'src/studio/app.mjs': 879,
   'src/studio/projects.mjs': 776,
-  'src/workbench/requests.rs': 1227,
-  'src/workflow.rs': 943,
-  'src/workspace.rs': 1088,
 };
 
 function walk(dir) {

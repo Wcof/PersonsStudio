@@ -46,7 +46,7 @@ export async function acquireCanvas({ key, dir, owner = 'window', root }) {
   const child = spawn(
     process.execPath,
     [
-      path.join(import.meta.dirname, 'canvas/server.mjs'),
+      path.join(import.meta.dirname, '../canvas/server.mjs'),
       '--root',
       root,
       '--studio-origin',

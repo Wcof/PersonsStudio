@@ -1,0 +1,23 @@
+{
+  "name": "persons-studio",
+  "version": "5.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Persons Studio (B-side workbench) — visual review, editing, canvas, and decision workspace for PM Agent",
+  "bin": {
+    "persons-studio": "./bin/persons-studio.mjs"
+  },
+  "scripts": {
+    "start": "node ./bin/persons-studio.mjs",
+    "test": "node tests/project_studio.mjs && node tests/project_studio_views.mjs && node tests/workbench.mjs",
+    "guard": "node scripts/check_architecture_guard.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Wcof/PersonsStudio.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
+}

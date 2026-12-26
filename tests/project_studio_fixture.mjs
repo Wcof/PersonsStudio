@@ -8,7 +8,10 @@ import { createInterface } from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
 
 const repo = path.resolve(import.meta.dirname, '..');
-const bin = process.env.PM_STUDIO_BIN || path.join(repo, 'target/debug/pm-studio');
+const bin =
+  process.env.PM_AGENT_BIN ||
+  process.env.PM_STUDIO_BIN ||
+  path.resolve(repo, '../Agent/PM/target/debug/pm-studio');
 
 function write(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });

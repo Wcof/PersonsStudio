@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "pm-studio": {
-      "type": "stdio",
-      "command": "/absolute/path/to/pm-studio",
-      "args": ["--root", "/absolute/path/to/product-project", "serve"]
-    }
-  }
-}
