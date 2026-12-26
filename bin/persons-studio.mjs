@@ -101,7 +101,7 @@ function resolveBinary() {
 
 async function withInstanceLock(run) {
   fs.mkdirSync(workbench, { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 20000;
   let descriptor = null;
   while (descriptor === null) {
     try {
@@ -174,27 +174,43 @@ function readInstance() {
   }
 }
 
-async function probe(record) {
+async function probeInstance(record) {
+  if (!alive(record.pid)) return { state: "dead" };
   try {
     const response = await fetch(record.origin + "/api/health", {
       signal: AbortSignal.timeout(800),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      return alive(record.pid)
+        ? { state: "unresponsive", reason: "HTTP " + response.status }
+        : { state: "dead" };
+    }
     const health = await response.json();
     if (
-      health?.ok !== true ||
-      health.pid !== record.pid ||
-      health.version !== record.version ||
-      health.binary_sha256 !== record.binary_sha256 ||
-      health.origin !== record.origin ||
-      !alive(record.pid)
+      health?.ok === true &&
+      health.pid === record.pid &&
+      health.version === record.version &&
+      health.binary_sha256 === record.binary_sha256 &&
+      health.origin === record.origin
     ) {
-      return null;
+      return alive(record.pid) ? { state: "healthy", health } : { state: "dead" };
     }
-    return health;
-  } catch {
-    return null;
+    return { state: "mismatch", health };
+  } catch (error) {
+    if (!alive(record.pid)) return { state: "dead" };
+    return { state: "unresponsive", reason: error?.message || "timeout" };
   }
+}
+
+async function inspectInstanceWithRetry(record, { maxWaitMs = 2500, retryDelayMs = 250 } = {}) {
+  const deadline = Date.now() + maxWaitMs;
+  let last = await probeInstance(record);
+  while (last.state === "unresponsive" && Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    await sleep(Math.min(retryDelayMs, Math.max(20, remaining)));
+    last = await probeInstance(record);
+  }
+  return last;
 }
 
 const executable = resolveBinary();
@@ -236,13 +252,11 @@ async function launchWithSnapshot() {
       instanceToken: randomBytes(16).toString("hex"),
       originalBinary: executable,
       onReady: async ({ origin, pid }) => {
-        const health = await probe({
-          origin,
-          pid,
-          version,
-          binary_sha256: binarySha256,
-        });
-        if (!health) {
+        const result = await inspectInstanceWithRetry(
+          { origin, pid, version, binary_sha256: binarySha256 },
+          { maxWaitMs: 2000, retryDelayMs: 100 },
+        );
+        if (result.state !== "healthy") {
           throw Error("工作台启动后健康检查未通过");
         }
       },
@@ -257,14 +271,25 @@ if (process.env.PM_STUDIO_SINGLETON !== "0") {
   await withInstanceLock(async () => {
     const record = readInstance();
     if (record) {
-      const health = await probe(record);
-      if (!health) {
+      const checked = await inspectInstanceWithRetry(record);
+      if (checked.state === "dead") {
         try {
           fs.unlinkSync(instanceFile);
         } catch {
           /* 已回收 */
         }
-      } else if (health.version === version && health.binary_sha256 === binarySha256) {
+      } else if (checked.state === "unresponsive") {
+        // 进程仍存活但短暂/持续无响应：保留登记，禁止误杀或启动第二个实例。
+        throw Error(
+          `运行中的 Persons Studio (PID ${record.pid}) 暂时无响应，已保留原实例登记，请稍后重试`,
+        );
+      } else if (checked.state === "mismatch") {
+        // 实例身份无法确认：禁止误杀或覆盖。
+        throw Error("实例登记与当前监听服务身份不一致，已拒绝覆盖或重启");
+      } else if (
+        checked.health.version === version &&
+        checked.health.binary_sha256 === binarySha256
+      ) {
         reused = record;
         return;
       } else {

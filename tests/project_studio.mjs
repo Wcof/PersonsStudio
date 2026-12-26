@@ -1899,9 +1899,225 @@ test('F02: onboardCreate fails cleanly without partial project.json when setup.m
           runCoreInput: async () => { coreCalled = true; return {}; },
         },
       ),
-    /未找到 PM Studio 安装脚本/,
+    /未找到可信的 PM Studio 安装脚本/,
   );
   assert.equal(coreCalled, false, 'should pre-check setup.mjs before initializing project');
   assert.equal(fs.existsSync(path.join(target, '.pm-studio', 'project.json')), false);
   assert.equal(fs.existsSync(path.join(target, '.pm-studio', 'setup.json')), false);
+});
+
+test('F01-B: paused/unresponsive, dead, and mismatched instances are handled safely without spawning duplicates', { timeout: 180000, skip: process.platform === 'win32' }, async (t) => {
+  const launcherPath = path.join(repo, 'bin', 'persons-studio.mjs');
+  const waitLine = (child, timeoutMs = 20000) =>
+    new Promise((resolve, reject) => {
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      const rl = createInterface({ input: child.stdout });
+      const timer = setTimeout(() => { rl.close(); reject(Error(`timeout stderr=${stderr}`)); }, timeoutMs);
+      rl.once('line', (line) => {
+        clearTimeout(timer);
+        rl.close();
+        try { resolve(JSON.parse(line)); }
+        catch { reject(Error(`invalid json: ${line} stderr=${stderr}`)); }
+      });
+      child.once('exit', (code, sig) => {
+        clearTimeout(timer);
+        rl.close();
+        if (code !== 0) reject(Error(`exit code=${code} sig=${sig} stderr=${stderr}`));
+      });
+    });
+  const stopChild = (child) =>
+    new Promise((resolve) => {
+      if (!child || child.exitCode !== null || child.signalCode !== null) return resolve();
+      try { child.kill('SIGCONT'); } catch {}
+      const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 3000);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+      try { child.kill('SIGTERM'); } catch { clearTimeout(timer); resolve(); }
+    });
+
+  const makeEnv = (dir, home) => {
+    const env = {
+      ...process.env,
+      HOME: dir,
+      USERPROFILE: dir,
+      PM_STUDIO_HOME: home,
+      PM_AGENT_BIN: bin,
+      PM_STUDIO_BIN: bin,
+      PERSONS_STUDIO_DIR: repo,
+    };
+    delete env.PM_STUDIO_PORT;
+    return env;
+  };
+
+  // 10 轮暂停 1.4s + 第二入口 + 恢复；5 轮暂停 1.4s + 4 入口并发 + 恢复
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-f01b-'));
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const env = makeEnv(dir, home);
+  const primary = spawn(process.execPath, [launcherPath, '--no-open'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(async () => {
+    await stopChild(primary);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const first = await waitLine(primary);
+  const instanceFile = path.join(home, 'workbench', 'studio-instance.json');
+  const lockFile = path.join(home, 'workbench', 'studio-instance.lock');
+  const record = JSON.parse(fs.readFileSync(instanceFile, 'utf8'));
+  assert.equal(record.origin + '/', first.studio);
+
+  for (let round = 1; round <= 15; round++) {
+    const count = round <= 10 ? 1 : 4;
+    const cmds = Array.from({ length: count }, (_, idx) =>
+      idx % 2 === 0 ? [bin, ['studio', '--no-open']] : [process.execPath, [launcherPath, '--no-open']],
+    );
+    const waiters = [];
+    try {
+      process.kill(record.pid, 'SIGSTOP');
+      for (const [cmd, cmdArgs] of cmds) {
+        const child = spawn(cmd, cmdArgs, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        waiters.push({ child, result: waitLine(child, 25000) });
+      }
+      await new Promise((r) => setTimeout(r, 1400));
+    } finally {
+      try { process.kill(record.pid, 'SIGCONT'); } catch {}
+    }
+    const outcomes = await Promise.all(waiters.map((w) => w.result));
+    await Promise.all(waiters.map((w) => stopChild(w.child)));
+    for (const outcome of outcomes) {
+      assert.equal(outcome.studio, first.studio, `round ${round} spawned duplicate`);
+      assert.equal(outcome.reused, true, `round ${round} did not reuse`);
+      assert.equal(outcome.pid, record.pid);
+    }
+    const afterRec = JSON.parse(fs.readFileSync(instanceFile, 'utf8'));
+    assert.equal(afterRec.pid, record.pid);
+    assert.equal(fs.existsSync(lockFile), false);
+    const health = await (await fetch(record.origin + '/api/health')).json();
+    assert.equal(health.ok, true);
+    assert.equal(health.pid, record.pid);
+  }
+
+  // 长期无响应：超过重试预算后返回明确错误，不删登记、不误杀、不启动第二实例
+  let unrespStderr = '';
+  let unrespCode = null;
+  try {
+    process.kill(record.pid, 'SIGSTOP');
+    const second = spawn(process.execPath, [launcherPath, '--no-open'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    second.stderr.on('data', (chunk) => { unrespStderr += chunk; });
+    unrespCode = await new Promise((resolve) => second.once('exit', (code) => resolve(code)));
+  } finally {
+    try { process.kill(record.pid, 'SIGCONT'); } catch {}
+  }
+  assert.notEqual(unrespCode, 0);
+  assert.match(unrespStderr, /暂时无响应|保留原实例登记/);
+  const kept = JSON.parse(fs.readFileSync(instanceFile, 'utf8'));
+  assert.equal(kept.pid, record.pid);
+  assert.equal(fs.existsSync(lockFile), false);
+  const recovered = await (await fetch(record.origin + '/api/health')).json();
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.pid, record.pid);
+
+  // 身份不一致：拒绝覆盖或误杀
+  const mismatchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-f01b-mismatch-'));
+  const mismatchHome = path.join(mismatchDir, 'home');
+  fs.mkdirSync(path.join(mismatchHome, 'workbench'), { recursive: true });
+  t.after(() => fs.rmSync(mismatchDir, { recursive: true, force: true }));
+  const wrongRec = { ...record, binary_sha256: '0'.repeat(64) };
+  const mismatchFile = path.join(mismatchHome, 'workbench', 'studio-instance.json');
+  fs.writeFileSync(mismatchFile, JSON.stringify(wrongRec));
+  const mismatchRes = spawnSync(process.execPath, [launcherPath, '--no-open'], {
+    cwd: mismatchDir,
+    env: makeEnv(mismatchDir, mismatchHome),
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.notEqual(mismatchRes.status, 0);
+  assert.match(mismatchRes.stderr, /身份不一致|拒绝覆盖/);
+  assert.equal(JSON.parse(fs.readFileSync(mismatchFile, 'utf8')).binary_sha256, '0'.repeat(64));
+  const stillAlive = await (await fetch(record.origin + '/api/health')).json();
+  assert.equal(stillAlive.ok, true);
+  await stopChild(primary);
+
+  // 真实已死亡 PID 登记残留：回收并正常启动新实例
+  const deadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-f01b-dead-'));
+  const deadHome = path.join(deadDir, 'home');
+  fs.mkdirSync(path.join(deadHome, 'workbench'), { recursive: true });
+  const deadEnv = makeEnv(deadDir, deadHome);
+  fs.writeFileSync(
+    path.join(deadHome, 'workbench', 'studio-instance.json'),
+    JSON.stringify({ ...record, pid: 99999999 }),
+  );
+  const replacement = spawn(process.execPath, [launcherPath, '--no-open'], { cwd: deadDir, env: deadEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(async () => {
+    await stopChild(replacement);
+    fs.rmSync(deadDir, { recursive: true, force: true });
+  });
+  const started = await waitLine(replacement);
+  assert.match(started.studio, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  const newRec = JSON.parse(fs.readFileSync(path.join(deadHome, 'workbench', 'studio-instance.json'), 'utf8'));
+  assert.notEqual(newRec.pid, 99999999);
+  await stopChild(replacement);
+});
+
+test('F02-B: locateSetup rejects untrusted source/target/recent scripts and escaping symlinks', async (t) => {
+  const { locateSetup, trustedSetupCandidates } = await import('../src/studio/onboarding_host.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-f02b-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writeScript = (base, rel = '.agents/skills/pm-studio/scripts/setup.mjs') => {
+    const file = path.join(base, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '// marker only, never executed\n');
+    return file;
+  };
+  const sourceDir = path.join(dir, 'untrusted-source');
+  const targetDir = path.join(dir, 'untrusted-target');
+  const recentDir = path.join(dir, 'untrusted-recent');
+  const fakeBinDir = path.join(dir, 'bin');
+  const fakeBin = path.join(fakeBinDir, 'pm-studio');
+  fs.mkdirSync(fakeBinDir, { recursive: true });
+  fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeScript(sourceDir);
+  writeScript(targetDir);
+  writeScript(recentDir);
+
+  const saved = {
+    PM_STUDIO_SKILL_DIR: process.env.PM_STUDIO_SKILL_DIR,
+    PM_AGENT_DIR: process.env.PM_AGENT_DIR,
+    PM_AGENT_BIN: process.env.PM_AGENT_BIN,
+    PM_STUDIO_BIN: process.env.PM_STUDIO_BIN,
+  };
+  const savedArgv1 = process.argv[1];
+  delete process.env.PM_STUDIO_SKILL_DIR;
+  delete process.env.PM_AGENT_DIR;
+  delete process.env.PM_AGENT_BIN;
+  delete process.env.PM_STUDIO_BIN;
+  process.argv[1] = path.join(dir, 'isolated-launcher.mjs');
+  t.after(() => {
+    process.argv[1] = savedArgv1;
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const deps = { program: fakeBin, originalProgram: fakeBin, recent: () => [recentDir] };
+  assert.throws(() => locateSetup(targetDir, sourceDir, deps), /未找到可信的 PM Studio 安装脚本/);
+  assert.equal(
+    trustedSetupCandidates(deps).some((c) => [sourceDir, targetDir, recentDir].some((u) => c.file.startsWith(u))),
+    false,
+  );
+
+  // 符号链接逃逸出可信根目录也必须被拒绝
+  const skillRoot = path.join(dir, 'trusted-skill');
+  fs.mkdirSync(path.join(skillRoot, 'scripts'), { recursive: true });
+  const outside = path.join(dir, 'outside-setup.mjs');
+  fs.writeFileSync(outside, '// outside\n');
+  fs.symlinkSync(outside, path.join(skillRoot, 'scripts', 'setup.mjs'));
+  process.env.PM_STUDIO_SKILL_DIR = skillRoot;
+  assert.throws(() => locateSetup(targetDir, sourceDir, deps), /未找到可信的 PM Studio 安装脚本/);
+
+  // 显式可信 Skill 目录内真实文件正常选中
+  fs.unlinkSync(path.join(skillRoot, 'scripts', 'setup.mjs'));
+  const valid = path.join(skillRoot, 'scripts', 'setup.mjs');
+  fs.writeFileSync(valid, '// trusted\n');
+  assert.equal(locateSetup(targetDir, sourceDir, deps), fs.realpathSync(valid));
 });

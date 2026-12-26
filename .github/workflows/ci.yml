@@ -50,12 +50,13 @@ jobs:
       - name: Install Playwright and Chromium
         working-directory: PersonsStudio
         run: |
-          mkdir -p "$RUNNER_TEMP/pw" "$RUNNER_TEMP/pw-browsers"
-          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright@latest
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/pw-browsers" "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
-          echo "PM_STUDIO_PLAYWRIGHT=$RUNNER_TEMP/pw/node_modules/playwright" >> "$GITHUB_ENV"
+          npm ci --ignore-scripts
+          mkdir -p "$RUNNER_TEMP/pw-browsers"
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/pw-browsers" npx playwright install --with-deps chromium
+          echo "PM_STUDIO_PLAYWRIGHT=$(pwd)/node_modules/playwright" >> "$GITHUB_ENV"
           echo "PM_STUDIO_BROWSER=chromium" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/pw-browsers" >> "$GITHUB_ENV"
+          node -e 'console.log("Playwright version:", require("./node_modules/playwright/package.json").version)'
 
       - name: Setup Rust
         run: rustup toolchain install 1.89.0 --profile minimal

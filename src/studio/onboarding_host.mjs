@@ -75,16 +75,32 @@ export async function onboardPreview(input, deps) {
   };
 }
 
-function candidateSetups(target, source, deps) {
+function realDir(dir) {
+  try {
+    const resolved = fs.realpathSync(dir);
+    return fs.statSync(resolved).isDirectory() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function insideRoot(file, root) {
+  return file === root || file.startsWith(root + path.sep);
+}
+
+/**
+ * 仅收集显式配置或官方分发/同级仓库的可信安装脚本候选。
+ * 绝不把最近项目、目标项目或待纳管来源目录纳入自动执行列表。
+ */
+export function trustedSetupCandidates(deps = {}) {
   const candidates = [];
-  const pushSkillRoot = (root) => {
-    if (!root) return;
-    candidates.push(path.join(root, 'scripts', 'setup.mjs'));
+  const push = (root, relPath) => {
+    const base = realDir(root);
+    if (!base) return;
+    candidates.push({ root: base, file: path.join(base, relPath) });
   };
-  const pushRepoRoot = (root) => {
-    if (!root) return;
-    candidates.push(path.join(root, '.agents', 'skills', 'pm-studio', 'scripts', 'setup.mjs'));
-  };
+  const pushSkillRoot = (root) => push(root, path.join('scripts', 'setup.mjs'));
+  const pushRepoRoot = (root) => push(root, path.join('.agents', 'skills', 'pm-studio', 'scripts', 'setup.mjs'));
   const pushFromBinary = (binary) => {
     if (!binary) return;
     let resolved = binary;
@@ -102,37 +118,44 @@ function candidateSetups(target, source, deps) {
     pushSkillRoot(path.resolve(dir, '..', 'share', 'pm-studio', 'skill'));
   };
 
+  // A 类：用户或宿主显式指定的可信安装来源
   pushSkillRoot(process.env.PM_STUDIO_SKILL_DIR);
   pushRepoRoot(process.env.PM_AGENT_DIR);
+
+  // B 类：官方核心程序相对分发结构与同级 PM Agent 仓库
   pushFromBinary(process.env.PM_AGENT_BIN);
   pushFromBinary(process.env.PM_STUDIO_BIN);
   pushFromBinary(deps.originalProgram);
   pushFromBinary(process.argv[1]);
   pushFromBinary(deps.program);
-
-  // 兼容标准同级开发目录布局：<workspace>/PersonsStudio 与 <workspace>/Agent/PM
   const launcherDir = process.argv[1] ? path.dirname(path.resolve(process.argv[1])) : '';
   if (launcherDir) {
     pushRepoRoot(path.resolve(launcherDir, '..', '..', 'Agent', 'PM'));
   }
 
-  for (const root of [...deps.recent(), target, source].filter(Boolean)) {
-    pushRepoRoot(root);
-  }
-  return [...new Set(candidates)];
+  const seen = new Set();
+  return candidates.filter((entry) => {
+    const key = `${entry.root}\0${entry.file}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
-/** setup.mjs 多级定位链：显式环境变量 → 原始/分发二进制 → 同级仓库 → 最近/当前项目。 */
-export function locateSetup(target, source, deps) {
-  for (const candidate of candidateSetups(target, source, deps)) {
+/** setup.mjs 可信定位：校验真实路径未通过符号链接逃逸出对应可信根目录。 */
+export function locateSetup(_target, _source, deps = {}) {
+  for (const { root, file } of trustedSetupCandidates(deps)) {
     try {
-      if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate);
+      if (!fs.statSync(file).isFile()) continue;
+      const realFile = fs.realpathSync(file);
+      if (!insideRoot(realFile, root)) continue;
+      return realFile;
     } catch {
-      /* 继续下一个候选 */
+      /* 继续下一个可信候选 */
     }
   }
   throw Error(
-    '未找到 PM Studio 安装脚本（setup.mjs）：请设置 PM_STUDIO_SKILL_DIR 或 PM_AGENT_DIR，或从已安装项目目录重试',
+    '未找到可信的 PM Studio 安装脚本（setup.mjs）：请设置 PM_STUDIO_SKILL_DIR 或 PM_AGENT_DIR（已拒绝自动执行来源项目或最近项目中的脚本）',
   );
 }
 
