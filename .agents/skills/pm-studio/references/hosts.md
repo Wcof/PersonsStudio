@@ -106,3 +106,7 @@ Claude Code 项目 `.mcp.json` 的示例为以下结构。
 - [DeepSeek Harness 工作区与命令](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/index.md)
 - [DeepSeek Harness MCP 插件](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)
 - [DeepSeek Harness Hook 桥接插件](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/hooks-claude-code/README.md)
+
+## 最小启动器（v5.2 DSH-08）
+
+仅在 `.pm-studio/launchers.json`（`schema_version:1`）有名称、`argv[]`、`role:author|reviewer`、`declared_model`、`limits.max_minutes` 的显式可信配置时使用 `scripts/launch.mjs --root <root> --name <name> --prompt <文本>`。缺配置回「未配置」，默认复制继续指令；不自动执行发现的项目脚本，不经 shell。启动记录 `.pm-studio/runs/launch-*.json` 状态只是进程结果，不等于已验证；身份相同或未知说明独立性不足。不可运行真实宿主时记录缺口，不用假进程冒充。
