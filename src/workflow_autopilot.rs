@@ -82,6 +82,62 @@ pub fn scope_removed_without_basis(task: &Task) -> Vec<String> {
     if has_basis { Vec::new() } else { removed }
 }
 
+/// v5.2 DSH-05c：功能清单里本期功能引用的页面文件不存在 → 明确的功能遗漏信号。
+/// 已标「延期 / 后续 / 不做 / 取消」的条目不当作本期承诺。
+pub fn commitment_gaps(workspace: &Workspace) -> StudioResult<Vec<String>> {
+    let data_root = workspace.config().data_root.clone();
+    let files = workspace.files(&data_root)?;
+    let names: std::collections::BTreeSet<String> = files
+        .iter()
+        .filter_map(|path| path.rsplit('/').next().map(str::to_owned))
+        .collect();
+    let mut gaps = Vec::new();
+    for path in &files {
+        if !path.ends_with(".md") {
+            continue;
+        }
+        let Ok(text) = workspace.read(path) else {
+            continue;
+        };
+        if crate::doc::feature_list_summary(&text).is_none() {
+            continue;
+        }
+        let Ok(read) = crate::doc::doc_read(
+            workspace.root(),
+            &crate::doc::DocReadInput {
+                path: path.clone(),
+                mode: Some("features".into()),
+                ..Default::default()
+            },
+        ) else {
+            continue;
+        };
+        let Some(features) = read["features"].as_array() else {
+            continue;
+        };
+        for feature in features {
+            let status = feature["status"].as_str().unwrap_or("");
+            if ["延期", "后续", "不做", "取消", "废止"]
+                .iter()
+                .any(|word| status.contains(word))
+            {
+                continue;
+            }
+            let id = feature["id"].as_str().unwrap_or("?");
+            if let Some(boards) = feature["links"]["boards"].as_array() {
+                for board in boards.iter().filter_map(|item| item.as_str()) {
+                    if !board.is_empty() && !names.contains(board) {
+                        gaps.push(format!("{id}: 引用的页面 {board} 不存在"));
+                    }
+                }
+            }
+        }
+    }
+    gaps.sort();
+    gaps.dedup();
+    Ok(gaps)
+}
+
 /// 自主交付收尾关卡。普通任务（autopilot=false）与旧任务保持原行为。
 pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
     if !task.contract.autopilot {
@@ -128,6 +184,14 @@ pub fn finish_gates(workspace: &Workspace, task: &Task) -> StudioResult<()> {
             "AUTOPILOT_SCOPE_SHRUNK",
             removed.join("、"),
             "初始契约的承诺项被 task_revise 删去，且没有带依据（basis）的 revise 记录；已承诺项不能静默移出本期",
+        ));
+    }
+    let gaps = commitment_gaps(workspace)?;
+    if !gaps.is_empty() {
+        return Err(StudioError::new(
+            "AUTOPILOT_COMMITMENT_UNVERIFIED",
+            gaps.join("；"),
+            "功能清单中的本期功能引用了不存在的页面；补齐实现或取得用户认可的范围变更依据",
         ));
     }
     // v5.2 DSH-06：06 起强制核对本轮有效评审与重大问题的作者处置。
@@ -179,6 +243,7 @@ pub fn resume_view(workspace: &Workspace, task: &Task) -> Option<serde_json::Val
         "pending_answers": blocking,
         "unverified_answers": unverified,
         "scope_removed_without_basis": scope_removed_without_basis(task),
+        "commitment_gaps": commitment_gaps(workspace).unwrap_or_default(),
         "review": crate::workflow_review::view(workspace, task),
     }))
 }

@@ -8993,3 +8993,37 @@ fn v52_07_linked_correction_is_retrieved_by_relation() {
             .any(|hit| hit["id"] == retro_id)
     );
 }
+
+#[test]
+fn v52_05c_feature_list_commitment_gap_detected() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "用户要求积分退还")],
+        vec![],
+    );
+    let feature_list = "---\ndoc_type: feature-list\ntemplate: feature-list\n---\n# 功能清单\n\n## 功能清单\n\n| ID | 端 | 模块 | 功能 / 子功能 | 一句话说明 | 优先级 | 关联 | 状态 |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| F01 | Web | 积分 | 积分退还 | 退还积分 | P0 | story:US01; board:absent.html | 待开始 |\n";
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05e-list","expected_revision":project.revision(),"reason":"功能清单","records":[],"artifacts":[{"path":"product/pm/artifacts/feature-list.md","content":feature_list}],"auto_apply":true})).unwrap();
+    let mut c = contract("deliver", "project", "model_first");
+    c["autopilot"] = json!(true);
+    c["run_id"] = json!("run-5e");
+    c["acceptance"] = json!(["积分退还"]);
+    api::execute(project.root(), "task_start", json!({"operation_id":"v52-05e-start","expected_revision":project.revision(),"_trace":{"task_id":"auto-5e","run_id":"run-5e"},"input":{"id":"auto-5e","contract":c}})).unwrap();
+    let ws = Workspace::open(project.root()).unwrap();
+    let gaps = pm_studio::workflow_autopilot::commitment_gaps(&ws).unwrap();
+    assert_eq!(gaps, vec!["F01: 引用的页面 absent.html 不存在".to_string()]);
+    drop(ws);
+    let resumed = project.call("task_resume", json!({"id":"auto-5e"}));
+    assert_eq!(
+        resumed["autopilot"]["commitment_gaps"][0],
+        "F01: 引用的页面 absent.html 不存在"
+    );
+    // 已标「延期」的条目不当作本期承诺
+    let deferred = feature_list.replace("待开始", "已延期");
+    api::execute(project.root(), "changes_prepare", json!({"operation_id":"v52-05e-list2","expected_revision":project.revision(),"reason":"功能清单标延期","records":[],"artifacts":[{"path":"product/pm/artifacts/feature-list.md","content":deferred}],"auto_apply":true})).unwrap();
+    let ws = Workspace::open(project.root()).unwrap();
+    assert!(
+        pm_studio::workflow_autopilot::commitment_gaps(&ws)
+            .unwrap()
+            .is_empty()
+    );
+}
