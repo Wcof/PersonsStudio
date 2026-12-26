@@ -41,6 +41,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 10:10 v5.2 06 首版：新增 references/review.md、templates/review-report.md、src/doc/review_report.rs（template + 四节最小校验）并在 setup 登记；独立评审真正执行/越权回执/作者答复状态机仍待补。
 - 2026-12-26 10:00 v5.2 05b/05c（首版）：新增 references/templates/run-report.md 与 src/doc/run_report.rs 六节+template 校验，setup 登记；changes_prepare 允许 data_root/deliveries/*.md 合法 run-report（invalid → AUTOPILOT_REPORT_INVALID）；workflow_autopilot::finish_gates 在 autopilot task_finish 前检查报告存在（AUTOPILOT_REPORT_MISSING）/结构（AUTOPILOT_REPORT_INVALID）/needs_apply（AUTOPILOT_ANSWERS_UNAPPLIED）。
 - 2026-12-26 09:50 v5.2 05a 任务身份与承诺依据补全：TaskContract.run_id（显式） + Task.contract_basis 初版/修订前契约快照；autopilot task_start 必须有 _trace.task_id/run_id 且一致，缺身份 AUTOPILOT_IDENTITY_REQUIRED，同 run 冲突 AUTOPILOT_RUN_CONFLICT，同 task 重开 TASK_EXISTS；新增 Rust 测试。
 - 2026-12-26 09:40 v5.2 补正（01–04）：签收使用读取前 revision 提交（并发窗口归零）并核 verification_issues；概览复用 `reviewStatsFor` 与验收页统一逐项打回/待复核；调研页与概览一样有作答/入篮失败提示与 per-card localStorage 重试（刷新失败不清记录、多卡互不覆盖）；accept 特例限无选项 L1；capture-snapshot 对已签收画布整包保护（含 canvas.json，`skipped_signed_canvas`）；04 真实来源验证记待验（无获准钉钉/网页环境）；修掉 clippy literal-bool 断言。

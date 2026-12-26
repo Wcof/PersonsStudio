@@ -7,6 +7,7 @@ mod features;
 mod flows;
 mod parse;
 mod read;
+pub mod review_report;
 pub mod run_report;
 mod scaffold;
 
