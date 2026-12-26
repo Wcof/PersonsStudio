@@ -45,6 +45,8 @@ const assets = {
   "/features_view.mjs": "text/javascript",
   "/flows_view.mjs": "text/javascript",
   "/decision_cards.mjs": "text/javascript",
+  "/reject_tags.mjs": "text/javascript",
+  "/delivery_card.mjs": "text/javascript",
   "/onboarding_dialog.mjs": "text/javascript",
 };
 function reply(res, status, data, type = "application/json") {

@@ -41,6 +41,7 @@ Rust 本地核心已经提供八个模块（新增 `workbench`，见 [3.0 工作
 
 ## 最近完成
 
+- 2026-12-26 10:20 v5.2 09 首版：新增 reject_tags.mjs（五类归因+旧标签映射）与 delivery_card.mjs（latest_delivery 缺失/错误/等待/过期/正常区分）并注册 server assets；A 面 latest_delivery 生产投影与完整 UI 仍待接。
 - 2026-12-26 10:10 v5.2 06 首版：新增 references/review.md、templates/review-report.md、src/doc/review_report.rs（template + 四节最小校验）并在 setup 登记；独立评审真正执行/越权回执/作者答复状态机仍待补。
 - 2026-12-26 10:00 v5.2 05b/05c（首版）：新增 references/templates/run-report.md 与 src/doc/run_report.rs 六节+template 校验，setup 登记；changes_prepare 允许 data_root/deliveries/*.md 合法 run-report（invalid → AUTOPILOT_REPORT_INVALID）；workflow_autopilot::finish_gates 在 autopilot task_finish 前检查报告存在（AUTOPILOT_REPORT_MISSING）/结构（AUTOPILOT_REPORT_INVALID）/needs_apply（AUTOPILOT_ANSWERS_UNAPPLIED）。
 - 2026-12-26 09:50 v5.2 05a 任务身份与承诺依据补全：TaskContract.run_id（显式） + Task.contract_basis 初版/修订前契约快照；autopilot task_start 必须有 _trace.task_id/run_id 且一致，缺身份 AUTOPILOT_IDENTITY_REQUIRED，同 run 冲突 AUTOPILOT_RUN_CONFLICT，同 task 重开 TASK_EXISTS；新增 Rust 测试。
