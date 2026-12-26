@@ -201,3 +201,39 @@ export function answerCartItemId(recordId, chosenId, answeredAt) {
   for (let index = 0; index < raw.length; index += 1) hash = Math.imul(hash ^ raw.charCodeAt(index), 16777619) >>> 0;
   return 'decision-choice-' + hash.toString(16) + '-' + String(answeredAt ?? 'na');
 }
+
+/** 作答-入篮的跨页待重试存储（按卡片 id）。概览/调研共用，刷新失败不清，旧单对象兼容。 */
+export function createAnswerEnqueueStore(dataKey) {
+  const storageKey = 'pm-studio-answer-enqueue:' + dataKey;
+  let values = {};
+  try {
+    const stored = JSON.parse(localStorage.getItem(storageKey) || 'null');
+    if (stored && typeof stored === 'object') values = typeof stored.recordId === 'string' ? { [stored.recordId]: stored } : stored;
+  } catch { values = {}; }
+  const save = () => {
+    try { if (Object.keys(values).length) localStorage.setItem(storageKey, JSON.stringify(values)); else localStorage.removeItem(storageKey); } catch {}
+  };
+  return {
+    values: () => values,
+    set(value) { values = { ...values, [value.recordId]: value }; save(); },
+    clear(recordId) { const next = { ...values }; delete next[recordId]; values = next; save(); },
+  };
+}
+
+/** 统一的重试判定：先刷新核当前作答版本，再只补入篮；返回 outcome 供两个视图共用文案。 */
+export async function retryAnswerEnqueue({ api, dataKey, pendingStore, recordId, payloadFor }) {
+  const pending = pendingStore.values()[recordId];
+  if (!pending) return { outcome: 'none' };
+  let latest;
+  try { latest = await api('refresh', { key: dataKey }); } catch { return { outcome: 'refresh_failed' }; }
+  const wrapper = (latest?.records || []).find((item) => (item.record?.id || item.id) === pending.recordId);
+  const current = wrapper?.record?.decision_card || wrapper?.decision_card;
+  if (!current || current.answered_at !== pending.answeredAt || current.answer !== pending.chosenId) {
+    pendingStore.clear(recordId);
+    return { outcome: 'stale', remaining: Object.keys(pendingStore.values()).length };
+  }
+  const record = wrapper?.record || wrapper;
+  await api('review_cart_add', payloadFor(record, pending));
+  pendingStore.clear(recordId);
+  return { outcome: 'ok', remaining: Object.keys(pendingStore.values()).length };
+}

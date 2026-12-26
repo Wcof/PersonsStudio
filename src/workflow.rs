@@ -53,7 +53,6 @@ pub enum Stage {
     Validation,
     Finish,
 }
-
 /// 明确任务目标和交付集合，三种选择分别保存。
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -78,27 +77,24 @@ pub struct TaskContract {
     pub change_tier: ChangeTier,
     #[serde(default, skip_serializing_if = "crate::contracts::is_false")]
     pub autopilot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
-
 fn default_steps() -> u64 {
     64
 }
-
 fn default_change_tier() -> ChangeTier {
     ChangeTier::FullDelivery
 }
-
 fn is_full_delivery(tier: &ChangeTier) -> bool {
     *tier == ChangeTier::FullDelivery
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptanceEvidence {
     pub criterion: String,
     pub evidence_refs: Vec<String>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityOutcome {
@@ -107,7 +103,6 @@ pub enum ActivityOutcome {
     Unavailable,
     Skipped,
 }
-
 /// 模型对外部工具使用的阶段声明；不冒充 Studio 的传输层观测。
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -116,7 +111,6 @@ pub struct ToolActivity {
     pub outcome: ActivityOutcome,
     pub evidence_refs: Vec<String>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StageResult {
@@ -131,7 +125,6 @@ pub struct StageResult {
     #[serde(default)]
     pub activities: Vec<ToolActivity>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -144,8 +137,9 @@ pub struct Task {
     pub inputs: BTreeMap<String, String>,
     pub results: BTreeMap<String, StageResult>,
     pub history: Vec<StageResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contract_basis: Vec<serde_json::Value>,
 }
-
 pub(crate) fn completion_issues(workspace: &Workspace, task: &Task) -> Vec<String> {
     if task.status == TaskStatus::Completed {
         validate_delivery(workspace, task)
@@ -157,7 +151,6 @@ pub(crate) fn completion_issues(workspace: &Workspace, task: &Task) -> Vec<Strin
         Vec::new()
     }
 }
-
 fn completion_issues_with_statuses(
     workspace: &Workspace,
     task: &Task,
@@ -173,7 +166,6 @@ fn completion_issues_with_statuses(
         Vec::new()
     }
 }
-
 /// 每次接续返回当前任务及失效依据，宿主根据材料继续执行。
 pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value> {
     let task = read_task(workspace, id)?;
@@ -207,7 +199,6 @@ pub fn resume(workspace: &Workspace, id: &str) -> StudioResult<serde_json::Value
         "project_revision":workspace.snapshot()?.revision
     }))
 }
-
 /// 创建任务并真实检索内部知识，保存召回记录及摘要。
 pub fn start(
     workspace: &Workspace,
@@ -242,7 +233,7 @@ pub fn start(
     let task = Task {
         schema_version: 1,
         id: id.into(),
-        contract,
+        contract: contract.clone(),
         status: TaskStatus::Running,
         stage,
         revision: 1,
@@ -260,13 +251,17 @@ pub fn start(
             },
         )]),
         history: Vec::new(),
+        contract_basis: vec![serde_json::json!({
+            "kind": "initial", "autopilot": contract.autopilot, "run_id": contract.run_id,
+            "artifacts": contract.artifacts, "acceptance": contract.acceptance,
+            "context_refs": contract.context_refs
+        })],
     };
     save_task(workspace, &task, operation_id, "创建任务并检索内部知识")?;
     Ok(
         serde_json::json!({"task":task,"context":context,"next_action":next_action(&task,false),"project_revision":workspace.snapshot()?.revision}),
     )
 }
-
 /// 检查点只接受当前阶段、任务修订及可解析来源，失败保留当前状态。
 pub fn checkpoint(
     workspace: &Workspace,
@@ -457,7 +452,6 @@ pub fn checkpoint(
     save_task(workspace, &task, operation_id, "保存阶段检查点")?;
     resume(workspace, id)
 }
-
 /// 修改范围后重新核对上下文，旧结果保留到历史。
 pub fn revise(
     workspace: &Workspace,
@@ -472,6 +466,10 @@ pub fn revise(
     ensure_editable(&task, expected_revision)?;
     validate_parent(workspace, id, &contract)?;
     memory::dependency_digests(&memory::records(workspace)?, &contract.context_refs)?;
+    task.contract_basis.push(serde_json::json!({
+        "kind": "revise", "revision": task.revision,
+        "previous": task.contract, "next": contract
+    }));
     task.contract = contract;
     task.history
         .extend(std::mem::take(&mut task.results).into_values());
@@ -487,7 +485,6 @@ pub fn revise(
     )?;
     resume(workspace, id)
 }
-
 /// 等待、失败和取消保存明确原因，恢复不会抹去已有结果。
 pub fn set_status(
     workspace: &Workspace,
@@ -528,7 +525,6 @@ pub fn set_status(
     save_task(workspace, &task, operation_id, "更新任务运行状态")?;
     resume(workspace, id)
 }
-
 /// 完成前核对输入修订、实际产物和验收记录，再生成可读接续摘要。
 pub fn finish(
     workspace: &Workspace,
@@ -607,7 +603,6 @@ pub fn finish(
     })?;
     Ok(serde_json::json!({"task":task,"receipt":receipt}))
 }
-
 pub fn read_task(workspace: &Workspace, id: &str) -> StudioResult<Task> {
     validate_id(id)?;
     let task: Task = serde_json::from_str(&workspace.read(&format!(".pm-studio/runs/{id}.json"))?)?;

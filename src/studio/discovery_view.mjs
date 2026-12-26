@@ -3,28 +3,23 @@
 import { api } from './client.mjs';
 import { el, box, btn, small, chip, label, markdown } from './elements.mjs';
 import { openLightbox, closeLightbox } from './lightbox.mjs';
-import { confidenceOf, parseDecisionOptions, normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText, answerCartItemId } from './decision_cards.mjs';
+import { confidenceOf, parseDecisionOptions, normalizeDecisionEntry, partitionDecisionEntries, levelBadge, shouldEnqueueCartOnAnswer, impactScopeText, answerDisplayText, answerCartItemId, createAnswerEnqueueStore, retryAnswerEnqueue } from './decision_cards.mjs';
 export { confidenceOf, parseDecisionOptions } from './decision_cards.mjs';
-
 const UI_DOMAIN_PATTERN = /design\s*system|ant\s*design|carbon|组件规范|样式|配色|\btoken\b|\bui\b|布局/i;
-
 /** 旧记录没有 domain 时，按关键词启发式归类为 business / ui（只影响 B 面分组，不改写 A 面记录）。 */
 export function domainOf(record) {
   if (record?.domain === 'ui' || record?.domain === 'business') return record.domain;
   const text = [record?.title, record?.body, record?.rationale].filter(Boolean).join('\n');
   return UI_DOMAIN_PATTERN.test(text) ? 'ui' : 'business';
 }
-
 function textOf(value) {
   return String(value || '').replace(/\r\n/g, '\n');
 }
-
 function cleanTitle(record) {
   let title = textOf(record.title || record.id).replace(/^#+\s*/, '').trim();
   title = title.replace(/^(?:外部实证|外部资料|外部输入|模型推断[^：:]*|调研)[：:]\s*/, '');
   return title.replace(/^[：:]\s*/, '').trim() || textOf(record.id);
 }
-
 // L1 清洗只作用于默认卡片；原始正文完整保留在脚注抽屉里。
 const URL_CHARS = '[^\\s（）()《》「」『』【】“”‘’，。；、！？：]';
 const MACHINE_LEAD = new RegExp(
@@ -35,7 +30,6 @@ const URL_ANY = new RegExp('https?:\\/\\/' + URL_CHARS + '+', 'gi');
 const META_SENTENCE =
   /^(?:以上|上述|所有|本段|该结论)(?:均|都|内容|推断|结论|说法|为)?[^。；]{0,24}?(?:模型推断|AI\s*推断|待(?:人|您|用户)确认|不写成已确认|不改变既有)/;
 const GENERIC_LEAD = /^(?:外部|模型推断|调研|结论|资料|输入)/;
-
 /** 老数据智能清洗：去掉抓取前缀、裸 URL、HTTP 状态、机器记录 ID 与自述性尾句。 */
 export function sanitizeForHumans(value) {
   let text = textOf(value).replace(/\r/g, '').trim();
@@ -58,7 +52,6 @@ export function sanitizeForHumans(value) {
     .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '');
   return text.trim();
 }
-
 function headOf(value, max = 140) {
   const flat = value.replace(/\s+/g, ' ').replace(/^[，,、；;\s]+/, '').trim();
   if (flat.length <= max) return flat;
@@ -66,7 +59,6 @@ function headOf(value, max = 140) {
   const stop = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('；'), cut.lastIndexOf('，'));
   return (stop >= max * 0.5 ? cut.slice(0, stop) : cut).trim() + '…';
 }
-
 function splitSentences(text) {
   return textOf(text)
     .replace(/\*\*/g, '')
@@ -74,7 +66,6 @@ function splitSentences(text) {
     .map((item) => item.replace(/^(?:模型推断|推断|结论)[^：:]{0,24}[：:]\s*/, '').trim())
     .filter((item) => item.length >= 4 && !META_SENTENCE.test(item));
 }
-
 const NUMBERED = /(?=(?:推断|结论|要点|建议)\s*[一二三四五六七八九十]\s*[：:])/;
 const POINTER_LEAD = /^(?:来源|出处|原记录|参见|详见|原始记录)\s*[:：]?\s*\S/;
 const PATH_LIKE = /[/\\]|\.(?:md|json|ya?ml|ts|js|toml|txt)\b|@[0-9a-f]{7,}/i;
@@ -85,7 +76,6 @@ const stripMeta = (item) =>
     .filter((sentence) => !META_SENTENCE.test(sentence.trim()))
     .join('')
     .replace(/[，,、；;\s]+$/, '');
-
 /** 多段落取各段首句；项目符号取各条；带「推断一 / 推断二」标记的整条保留；单段自由文本按句切分。 */
 function conclusionUnits(text) {
   const entries = [];
@@ -112,7 +102,6 @@ function conclusionUnits(text) {
   if (firstBullet > 0 && /[：:]$/.test(entries[firstBullet - 1].item)) entries.splice(firstBullet - 1, 1);
   return entries.map((entry) => entry.item).filter((item) => item && !isPointer(item));
 }
-
 /** 调研对象：标题里冒号或括号前的主体；前缀只是「外部实证」这类归类词时取其后的对象名。 */
 function subjectFromTitle(record) {
   const title = cleanTitle(record);
@@ -121,7 +110,6 @@ function subjectFromTitle(record) {
   subject = subject.split(/[（(]/)[0].trim();
   return subject || title;
 }
-
 const APPROACH_MARKS = ['适配本产品：', '适配本产品', '落地到本产品：', '本次做法：', '用于本产品：'];
 function approachOf(text) {
   let index = -1;
@@ -139,7 +127,6 @@ function approachOf(text) {
     approach: text.slice(index + mark.length).replace(/\s*\n\s*/g, ' ').trim(),
   };
 }
-
 function headingSection(body, words) {
   const lines = textOf(body).split('\n');
   let start = -1;
@@ -155,14 +142,12 @@ function headingSection(body, words) {
   }
   return start >= 0 ? lines.slice(start + 1).join('\n').trim() : '';
 }
-
 function bulletLines(text) {
   return textOf(text)
     .split('\n')
     .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)、])\s*/, '').trim())
     .filter(Boolean);
 }
-
 /** 兼容两种来源：WP6 推荐的小标题结构，以及 v4.2 旧 web_fetch 流水记录。 */
 export function parseResearchRecord(record) {
   const body = textOf(record.body);
@@ -226,19 +211,8 @@ export function discoveryView(data, options = {}) {
   let alternativeFor = null;
   let alternativeText = '';
   const openedFootnotes = new Set();
-  const PENDING_KEY = 'pm-studio-answer-enqueue:' + data.key;
-  let pendingEnqueues = {};
-  try {
-    const stored = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
-    if (stored && typeof stored === 'object') pendingEnqueues = typeof stored.recordId === 'string' ? { [stored.recordId]: stored } : stored;
-  } catch { pendingEnqueues = {}; }
-  if (Object.keys(pendingEnqueues).length) notice = '已记录你的选择，加入变更篮失败';
-  function savePendingEnqueues(value) {
-    pendingEnqueues = value;
-    try { if (Object.keys(value).length) localStorage.setItem(PENDING_KEY, JSON.stringify(value)); else localStorage.removeItem(PENDING_KEY); } catch {}
-  }
-  function setPending(value) { savePendingEnqueues({ ...pendingEnqueues, [value.recordId]: value }); }
-  function clearPending(recordId) { const next = { ...pendingEnqueues }; delete next[recordId]; savePendingEnqueues(next); }
+  const pendingStore = createAnswerEnqueueStore(data.key);
+  if (Object.keys(pendingStore.values()).length) notice = '已记录你的选择，加入变更篮失败';
 
   function assetUrl(record, asset) {
     const filename = String(asset).split('/').pop();
@@ -478,79 +452,38 @@ export function discoveryView(data, options = {}) {
   }
 
   function answerEnqueuePayload(record, entry, chosenId, note, answeredAt, itemId) {
-    return {
-      key: data.key, id: itemId, kind: 'decision_choice', title: '已拍板：' + entry.question,
-      summary: note || entry.rationale || entry.question, record_id: record.id, source_ref: record.id,
-      choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
-      meta: { answer_version: answeredAt, operation_id: itemId },
-    };
+    return { key: data.key, id: itemId, kind: 'decision_choice', title: '已拍板：' + entry.question, summary: note || entry.rationale || entry.question,
+      record_id: record.id, source_ref: record.id, choice: chosenId, proceeded_with: entry.proceededWith, impact_scope: entry.impactScope,
+      meta: { answer_version: answeredAt, operation_id: itemId } };
   }
-
   async function answerStructured(record, chosenId, note) {
-    if (busy) return;
-    busy = true;
+    if (busy) return; busy = true;
     try {
       const entry = normalizeDecisionEntry({ record });
       const decided = await api('record_decide', { key: data.key, id: record.id, decision: 'answer', answer: chosenId, rationale: note });
       const enqueue = shouldEnqueueCartOnAnswer(entry, chosenId);
       if (enqueue) {
-        const answeredAt = decided?.decision_card?.answered_at ?? null;
-        const itemId = answerCartItemId(record.id, chosenId, answeredAt);
-        setPending({ recordId: record.id, question: entry.question, chosenId, note: note || '',
-          answeredAt, itemId, proceededWith: entry.proceededWith || '', impactScope: entry.impactScope || {},
-          rationale: entry.rationale || '' });
-        try {
-          await api('review_cart_add', answerEnqueuePayload(record, entry, chosenId, note, answeredAt, itemId));
-          clearPending(record.id);
-          announce();
-        } catch (e) {
-          notice = '已记录你的选择，加入变更篮失败';
-          error = '';
-          draw();
-          busy = false;
-          return;
-        }
+        const answeredAt = decided?.decision_card?.answered_at ?? null, itemId = answerCartItemId(record.id, chosenId, answeredAt);
+        pendingStore.set({ recordId: record.id, question: entry.question, chosenId, note: note || '', answeredAt, itemId,
+          proceededWith: entry.proceededWith || '', impactScope: entry.impactScope || {}, rationale: entry.rationale || '' });
+        try { await api('review_cart_add', answerEnqueuePayload(record, entry, chosenId, note, answeredAt, itemId)); pendingStore.clear(record.id); announce(); }
+        catch (e) { notice = '已记录你的选择，加入变更篮失败'; error = ''; draw(); return; }
       }
-      notice = enqueue ? '已记下你的选择，并自动加入变更篮' : '已记下你的选择';
-      await reload(notice);
-    } catch (e) {
-      error = e.message;
-      draw();
-    } finally {
-      busy = false;
-    }
+      notice = enqueue ? '已记下你的选择，并自动加入变更篮' : '已记下你的选择'; await reload(notice);
+    } catch (e) { error = e.message; draw(); } finally { busy = false; }
   }
-
-  async function retryPendingEnqueue(recordId = Object.keys(pendingEnqueues)[0]) {
-    const pending = pendingEnqueues[recordId];
-    if (busy || !pending) return;
-    busy = true;
+  async function retryPendingEnqueue(recordId = Object.keys(pendingStore.values())[0]) {
+    if (busy || !pendingStore.values()[recordId]) return; busy = true;
     try {
-      let latest;
-      try { latest = await api('refresh', { key: data.key }); } catch (e) {
-        error = '刷新失败，已保留你的选择，请稍后重试';
-        draw();
-        busy = false;
-        return;
-      }
-      const wrapper = (latest?.records || []).find((item) => (item.record?.id || item.id) === pending.recordId);
-      const current = wrapper?.record?.decision_card || wrapper?.decision_card;
-      if (!current || current.answered_at !== pending.answeredAt || current.answer !== pending.chosenId) {
-        clearPending(recordId);
-        notice = Object.keys(pendingEnqueues).length ? '已记录你的选择，加入变更篮失败' : '旧答案已被新选择替代，未加入变更篮';
-        draw();
-        busy = false;
-        return;
-      }
-      const record = wrapper?.record || wrapper;
-      const entry = normalizeDecisionEntry({ record });
-      await api('review_cart_add', answerEnqueuePayload(record, entry, pending.chosenId, pending.note, pending.answeredAt, pending.itemId));
-      clearPending(recordId);
-      announce();
-      notice = Object.keys(pendingEnqueues).length ? '已记录你的选择，加入变更篮失败' : '已记下你的选择，并自动加入变更篮';
-      await reload(notice);
-    } catch (e) { error = e.message; draw(); }
-    busy = false;
+      const result = await retryAnswerEnqueue({ api, dataKey: data.key, pendingStore, recordId, payloadFor: (record, pending) => {
+        const entry = normalizeDecisionEntry({ record });
+        return answerEnqueuePayload(record, entry, pending.chosenId, pending.note, pending.answeredAt, pending.itemId);
+      } });
+      if (result.outcome === 'refresh_failed') error = '刷新失败，已保留你的选择，请稍后重试';
+      else if (result.outcome === 'stale') notice = result.remaining ? '已记录你的选择，加入变更篮失败' : '旧答案已被新选择替代，未加入变更篮';
+      else if (result.outcome === 'ok') { announce(); notice = result.remaining ? '已记录你的选择，加入变更篮失败' : '已记下你的选择，并自动加入变更篮'; await reload(notice); }
+      draw();
+    } catch (e) { error = e.message; draw(); } finally { busy = false; }
   }
 
   function structuredDecisionArea(record) {
@@ -736,7 +669,7 @@ export function discoveryView(data, options = {}) {
     top.append(filters);
     if (notice) {
       const noticeBox = box('notice', notice);
-      for (const [recordId, pending] of Object.entries(pendingEnqueues)) {
+      for (const [recordId, pending] of Object.entries(pendingStore.values())) {
         const button = btn('重试加入变更篮：' + String(pending.question || recordId).slice(0, 24), () => retryPendingEnqueue(recordId), 'link discovery-retry-cart');
         button.dataset.recordId = recordId;
         noticeBox.append(button);

@@ -8564,3 +8564,27 @@ fn v52_03_signoff_requires_read_version_and_rejects_stale_concurrent_requests() 
     assert_eq!(stale_view["history"].as_array().unwrap().len(), 1);
     assert_eq!(stale_view["history"][0]["decision"], "approved");
 }
+
+#[test]
+fn v52_05a_autopilot_task_requires_explicit_run_identity_and_no_run_conflict() {
+    let mut project = Project::new();
+    project.changes(
+        vec![source("user", "user_statement", "自主交付来源")],
+        vec![],
+    );
+    let mut contract_json = contract("discuss", "project", "model_first");
+    contract_json["autopilot"] = json!(true);
+    contract_json["run_id"] = json!("run-5a-1");
+    let rev = project.revision();
+    let err = api::execute(project.root(), "task_start", json!({"operation_id":"a1","expected_revision":rev,"input":{"id":"auto-1","contract":contract_json}})).unwrap_err();
+    assert_eq!(err.code, "AUTOPILOT_IDENTITY_REQUIRED");
+    let rev = project.revision();
+    let started = api::execute(project.root(), "task_start", json!({"operation_id":"a2","expected_revision":rev,"_trace":{"task_id":"auto-1","run_id":"run-5a-1"},"input":{"id":"auto-1","contract":contract_json}})).unwrap();
+    assert_eq!(started["operation_id"], "a2");
+    let resumed = project.call("task_resume", json!({"id":"auto-1"}));
+    assert_eq!(resumed["task"]["contract"]["run_id"], "run-5a-1");
+    assert_eq!(resumed["task"]["contract_basis"][0]["kind"], "initial");
+    let rev = project.revision();
+    let err = api::execute(project.root(), "task_start", json!({"operation_id":"a3","expected_revision":rev,"_trace":{"task_id":"auto-2","run_id":"run-5a-1"},"input":{"id":"auto-2","contract":contract_json}})).unwrap_err();
+    assert_eq!(err.code, "AUTOPILOT_RUN_CONFLICT");
+}

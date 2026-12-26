@@ -120,7 +120,7 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
     if let Request::PmToolCall(input) = &request {
         return dispatch_tool_call(root, input, trace.as_ref());
     }
-    if let Some(trace) = trace {
+    if let Some(trace) = trace.as_ref() {
         let target = arguments
             .pointer("/input/id")
             .or_else(|| arguments.get("id"))
@@ -147,6 +147,46 @@ pub fn execute(root: &Path, name: &str, mut arguments: Value) -> StudioResult<Va
                     "产物不属于关联任务",
                     "核对 task_id 与任务交付集合",
                 ));
+            }
+        }
+    }
+    if let Request::TaskStart(input) = &request
+        && input.input.contract.autopilot
+    {
+        let Some(trace) = trace.as_ref() else {
+            return Err(StudioError::new(
+                "AUTOPILOT_IDENTITY_REQUIRED",
+                input.input.id.clone(),
+                "自主交付 task_start 必须显式带 _trace.task_id 与 _trace.run_id",
+            ));
+        };
+        let Some(run_id) = input.input.contract.run_id.as_deref() else {
+            return Err(StudioError::new(
+                "AUTOPILOT_IDENTITY_REQUIRED",
+                input.input.id.clone(),
+                "自主交付合同必须写明 run_id，不能靠自由文本或 full_delivery 推断归属",
+            ));
+        };
+        if trace.task_id != input.input.id || trace.run_id != run_id {
+            return Err(StudioError::new(
+                "INVALID_TRACE",
+                input.input.id.clone(),
+                "task_id 与 run_id 必须同时等于 _trace 的显式身份",
+            ));
+        }
+        if let Ok(workspace) = Workspace::open_readonly(root) {
+            for path in workspace.files(".pm-studio/runs").unwrap_or_default() {
+                if let Ok(text) = workspace.read(&path)
+                    && let Ok(task) = serde_json::from_str::<workflow::Task>(&text)
+                    && task.id != input.input.id
+                    && task.contract.run_id.as_deref() == Some(run_id)
+                {
+                    return Err(StudioError::new(
+                        "AUTOPILOT_RUN_CONFLICT",
+                        run_id,
+                        "同一 run_id 已关联另一个任务；本轮不能重复开张或改变归属",
+                    ));
+                }
             }
         }
     }
